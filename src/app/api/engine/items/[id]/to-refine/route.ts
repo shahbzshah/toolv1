@@ -8,6 +8,7 @@ import {
   parseIdeaReview,
   reviewToSpec,
 } from "@/lib/scout/review-brief";
+import { cleanIdeaTitle } from "@/lib/ideas/title";
 import type { EngineAnalysis } from "@/lib/engine/sources";
 
 export const runtime = "nodejs";
@@ -70,7 +71,11 @@ export async function POST(
   } catch {
     tags = [];
   }
-  const title = (source.idea || source.summary || item.title || "Engine idea")
+  const title = (
+    cleanIdeaTitle(source.idea || source.summary) ||
+    cleanIdeaTitle(item.title) ||
+    String(item.title || "Engine idea")
+  )
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 240);

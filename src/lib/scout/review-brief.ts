@@ -81,7 +81,16 @@ export function oneLine(raw: unknown, max: number): string {
 const AUDIENCE_Q =
   /(^who\b|\bwho\b|\btarget (?:user|audience|customer|segment|market)\b|\bprimary (?:user|audience|customer)\b|\baudience\b|\bfor whom\b|\bwhich (?:users|people|customers)\b|\bcustomer (?:segment|base)\b|\bpersona\b|\bpaying (?:user|customer)\b)/i;
 const MONEY_Q =
-  /\b(monet\w*|pric\w*|paywall|revenue|subscri\w*|tier\w*|charge|earn\w*|upsell|in-app|iap|how much|free vs|paid|ads?|make money)\b/i;
+  /\b(monet\w*|pric\w*|pay|pays|paying|payment\w*|paywall|revenue|subscri\w*|tier\w*|charge\w*|earn\w*|upsell|credits?|in-app|iap|how much|free vs|paid|ads?|make money|business model|willing to pay)\b/i;
+/** Strong pricing vocabulary in an answer — used when the question wording is loose. */
+const PRICING_TEXT =
+  /\b(subscri\w*|paywall|credit packs?|credit\b|freemium|free trial|tier\w*|per month|\/mo\b|per shop|per seat|pricing|price point|monet\w*|ksh\s?\d|usd\s?\d|\$\s?\d|€\s?\d|£\s?\d)\b/i;
+/** Questions that are about the audience, not the money ("Who is the paying user?"). */
+const AUDIENCE_ONLY_Q =
+  /^(?:who\b|which (?:users|people|customers)\b|\btarget (?:user|audience|customer|segment)\b)/i;
+/** A "who…" question only counts as money when it asks how/what they pay. */
+const ASKS_HOW_THEY_PAY =
+  /\b(how much|pric\w*|paywall|subscri\w*|tier\w*|charge\w*|cost|model|plan|fee)\b/i;
 
 /** Pick the founder answer that decides `topic` (latest answer wins). */
 export function answerForTopic(
@@ -89,13 +98,37 @@ export function answerForTopic(
   topic: "audience" | "money"
 ): string | null {
   const list = [...(answers ?? [])].reverse();
+  if (topic === "audience") {
+    const matches: { q: string; ans: string }[] = [];
+    for (const a of list) {
+      const q = String(a?.question ?? "").replace(/\s+/g, " ").trim();
+      const ans = String(a?.answer ?? "").replace(/\s+/g, " ").trim();
+      if (!q || !ans) continue;
+      if (AUDIENCE_Q.test(q)) matches.push({ q, ans });
+    }
+    if (matches.length === 0) return null;
+    // Prefer the target-user answer over a "who is the paying user?" one.
+    const preferred = matches.find((m) => !/\bpaying\b/i.test(m.q)) ?? matches[0];
+    return preferred.ans;
+  }
+  // Money, pass 1: the question itself is about pricing/payment.
   for (const a of list) {
     const q = String(a?.question ?? "").replace(/\s+/g, " ").trim();
     const ans = String(a?.answer ?? "").replace(/\s+/g, " ").trim();
     if (!q || !ans) continue;
-    const startsWho = /^who\b/i.test(q);
-    if (topic === "audience" && (startsWho || AUDIENCE_Q.test(q))) return ans;
-    if (topic === "money" && !startsWho && MONEY_Q.test(q)) return ans;
+    if (!MONEY_Q.test(q)) continue;
+    // "Who is the paying user?" is an audience question unless it asks how they pay.
+    if (AUDIENCE_ONLY_Q.test(q) && !ASKS_HOW_THEY_PAY.test(q)) continue;
+    return ans;
+  }
+  // Money, pass 2: the answer clearly names a pricing model even though its
+  // question was worded loosely (e.g. "What would fans pay for?" / "What
+  // should the first test look like?").
+  for (const a of list) {
+    const q = String(a?.question ?? "").replace(/\s+/g, " ").trim();
+    const ans = String(a?.answer ?? "").replace(/\s+/g, " ").trim();
+    if (!q || !ans) continue;
+    if (PRICING_TEXT.test(ans)) return ans;
   }
   return null;
 }
@@ -149,7 +182,7 @@ export function reviewToSpec(review: IdeaReview | null | undefined): ReviewSpec 
     targetAudience ? `Target user: ${targetAudience}` : "",
     monetization ? `Monetization: ${monetization}` : "",
   ].filter(Boolean);
-  const pitch = pitchLines.join("\n\n").slice(0, 1200);
+  const pitch = pitchLines.join("\n\n").slice(0, 1600);
 
   const lines: string[] = [];
   lines.push(
@@ -160,12 +193,12 @@ export function reviewToSpec(review: IdeaReview | null | undefined): ReviewSpec 
   lines.push(`Headline: ${headline || "(none)"}`);
   if (Array.isArray(review.changes) && review.changes.length > 0) {
     lines.push("What changed in this revision:");
-    for (const c of review.changes.slice(0, 6)) lines.push(`- ${oneLine(c, 240)}`);
+    for (const c of review.changes.slice(0, 6)) lines.push(`- ${oneLine(c, 300)}`);
   }
   if (answers.length > 0) {
     lines.push("Founder answers (authoritative facts — the idea must follow these):");
     for (const a of answers.slice(0, 8)) {
-      lines.push(`- Q: ${oneLine(a.question, 220)} → A: ${oneLine(a.answer, 500)}`);
+      lines.push(`- Q: ${oneLine(a.question, 300)} → A: ${oneLine(a.answer, 800)}`);
     }
   }
   if (plan.length > 0) {
@@ -173,8 +206,8 @@ export function reviewToSpec(review: IdeaReview | null | undefined): ReviewSpec 
     for (const f of plan.slice(0, 8)) {
       if (!f) continue;
       lines.push(
-        `- ${String(f.action ?? "add").toUpperCase()}: ${oneLine(f.feature, 140)}${
-          f.why ? ` — ${oneLine(f.why, 240)}` : ""
+        `- ${String(f.action ?? "add").toUpperCase()}: ${oneLine(f.feature, 200)}${
+          f.why ? ` — ${oneLine(f.why, 420)}` : ""
         }`
       );
     }
@@ -183,15 +216,15 @@ export function reviewToSpec(review: IdeaReview | null | undefined): ReviewSpec 
     lines.push("Panel disagreements still open:");
     for (const d of review.disagreements.slice(0, 3)) {
       lines.push(
-        `- ${oneLine(d.topic, 120)}: ${d.sides
-          .map((s) => `${s.agent} — ${oneLine(s.view, 140)}`)
+        `- ${oneLine(d.topic, 160)}: ${d.sides
+          .map((s) => `${s.agent} — ${oneLine(s.view, 240)}`)
           .join(" | ")}`
       );
     }
   }
   if (Array.isArray(review.questions) && review.questions.length > 0) {
     lines.push("Open questions:");
-    for (const q of review.questions.slice(0, 4)) lines.push(`- ${oneLine(q, 240)}`);
+    for (const q of review.questions.slice(0, 4)) lines.push(`- ${oneLine(q, 300)}`);
   }
   lines.push(
     "Any earlier brief statement that contradicts the founder answers or this plan is superseded — never repeat it (old pitch, old audience, cut scope)."
@@ -205,6 +238,6 @@ export function reviewToSpec(review: IdeaReview | null | undefined): ReviewSpec 
     targetAudience,
     monetization,
     features,
-    brief: lines.join("\n").slice(0, 6000),
+    brief: lines.join("\n").slice(0, 9500),
   };
 }

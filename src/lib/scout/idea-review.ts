@@ -177,7 +177,7 @@ function sanitizeClaims(raw: unknown, valid: Set<number>, max = 4): IdeaReviewCl
   const out: IdeaReviewClaim[] = [];
   for (const entry of raw) {
     const o = (entry ?? {}) as { text?: unknown; sources?: unknown };
-    const text = cleanText(o.text, 320);
+    const text = cleanText(o.text, 400);
     if (text.length < 8) continue;
     out.push({ text, sources: validSourceIds(o.sources, valid) });
     if (out.length >= max) break;
@@ -190,12 +190,12 @@ function sanitizeFeatures(raw: unknown, valid: Set<number>, max = 4): IdeaReview
   const out: IdeaReviewFeature[] = [];
   for (const entry of raw) {
     const o = (entry ?? {}) as { action?: unknown; feature?: unknown; why?: unknown; sources?: unknown };
-    const feature = cleanText(o.feature, 90);
+    const feature = cleanText(o.feature, 120);
     if (feature.length < 3) continue;
     out.push({
       action: normAction(o.action),
       feature,
-      why: cleanText(o.why, 280),
+      why: cleanText(o.why, 360),
       sources: validSourceIds(o.sources, valid),
     });
     if (out.length >= max) break;
@@ -264,7 +264,7 @@ function sanitizeQuestions(raw: unknown, max = 3, avoid: string[] = []): string[
   const out: string[] = [];
   const seen = [...avoid];
   for (const entry of raw) {
-    const q = cleanText(entry, 220);
+    const q = cleanText(entry, 240);
     if (q.length < 8) continue;
     if (seen.some((s) => isDuplicateQuestion(q, s))) continue;
     seen.push(q);
@@ -279,12 +279,12 @@ function sanitizeDisagreements(raw: unknown): IdeaReviewDisagreement[] {
   const out: IdeaReviewDisagreement[] = [];
   for (const entry of raw) {
     const o = (entry ?? {}) as { topic?: unknown; sides?: unknown };
-    const topic = cleanText(o.topic, 120);
+    const topic = cleanText(o.topic, 160);
     if (topic.length < 4) continue;
     const sides = (Array.isArray(o.sides) ? o.sides : [])
       .map((s) => {
         const side = (s ?? {}) as { agent?: unknown; view?: unknown };
-        return { agent: cleanText(side.agent, 40), view: cleanText(side.view, 240) };
+        return { agent: cleanText(side.agent, 40), view: cleanText(side.view, 260) };
       })
       .filter((s) => s.agent && s.view);
     if (sides.length < 2) continue;
@@ -437,7 +437,7 @@ async function runLens(
       label: lens.label,
       lens: lens.lens,
       verdict: normVerdict(j.verdict),
-      summary: cleanText(j.summary, 520),
+      summary: cleanText(j.summary, 600),
       claims: sanitizeClaims(j.claims, valid),
       features: sanitizeFeatures(j.features, valid),
       questions: sanitizeQuestions(j.questions),
@@ -605,7 +605,7 @@ async function synthesise(
     }
     const questions = sanitizeQuestions(j.questions, 3);
     return {
-      headline: cleanText(j.headline, 400) || merged.headline,
+      headline: cleanText(j.headline, 500) || merged.headline,
       verdict: normVerdict(j.verdict ?? merged.verdict),
       featurePlan,
       disagreements: sanitizeDisagreements(j.disagreements),
@@ -714,7 +714,7 @@ function sanitizeChanges(raw: unknown, max = 5): string[] {
   if (!Array.isArray(raw)) return [];
   const out: string[] = [];
   for (const entry of raw) {
-    const t = cleanText(entry, 200);
+    const t = cleanText(entry, 260);
     if (t.length < 6 || out.includes(t)) continue;
     out.push(t);
     if (out.length >= max) break;
@@ -731,8 +731,8 @@ export function normalizeAnswers(raw: unknown): IdeaReviewAnswer[] {
   const out: IdeaReviewAnswer[] = [];
   for (const entry of raw) {
     const o = (entry ?? {}) as { question?: unknown; answer?: unknown };
-    const question = String(o.question ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
-    const answer = String(o.answer ?? "").replace(/\s+/g, " ").trim().slice(0, 800);
+    const question = cleanText(o.question, 300);
+    const answer = cleanText(o.answer, 800);
     if (question.length < 5 || answer.length < 1) continue;
     if (out.some((x) => x.question === question)) continue;
     out.push({ question, answer });
@@ -850,7 +850,7 @@ export async function reviseIdeaReview(
     revision,
     answers: [...(prev.answers ?? []), ...answers],
     changes: sanitizeChanges(j.changes, 5),
-    headline: cleanText(j.headline, 400) || prev.headline,
+    headline: cleanText(j.headline, 500) || prev.headline,
     verdict: normVerdict(j.verdict ?? prev.verdict),
     featurePlan: leadFeatures.length ? leadFeatures : prev.featurePlan,
     disagreements: Array.isArray(j.disagreements)

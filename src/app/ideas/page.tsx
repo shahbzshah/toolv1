@@ -113,6 +113,10 @@ export default function IdeasPage() {
   const [feed, setFeed] = useState<FeedResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [feedFailed, setFeedFailed] = useState(false);
+  // True while the feed request has been waiting unusually long — shows an
+  // honest hint + a manual Retry instead of a silent "Gathering ideas…".
+  const [feedSlow, setFeedSlow] = useState(false);
+  const feedReqRef = useRef(0);
   const [chip, setChip] = useState<FeedChipId>("all");
   const [q, setQ] = useState("");
   const [busyKey, setBusyKey] = useState("");
@@ -126,17 +130,49 @@ export default function IdeasPage() {
   const [addOpen, setAddOpen] = useState(false);
   const intentsDone = useRef(false);
 
+  // The feed aggregates every source server-side; if that call stalls we must
+  // not sit on "Gathering ideas…" for minutes. Each attempt is bounded by its
+  // own timeout, with one automatic retry, then the Retry-able error state.
   const loadFeed = useCallback(async () => {
+    const reqId = ++feedReqRef.current;
+    setLoading(true);
+    setFeedFailed(false);
+    setFeedSlow(false);
+    const slowTimer = window.setTimeout(() => {
+      if (feedReqRef.current === reqId) setFeedSlow(true);
+    }, 9000);
+    const fetchOnce = async (timeoutMs: number) => {
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        const res = await apiFetch(
+          "/api/ideas/feed",
+          { signal: ctrl.signal },
+          { redirectOn401: false }
+        );
+        const j = (await readJson(res)) as FeedResponse | null;
+        if (!res.ok || !j || !j.counts) throw new Error("feed");
+        return j;
+      } finally {
+        window.clearTimeout(timer);
+      }
+    };
     try {
-      const res = await apiFetch("/api/ideas/feed", undefined, { redirectOn401: false });
-      const j = (await readJson(res)) as FeedResponse | null;
-      if (!res.ok || !j || !j.counts) throw new Error("feed");
+      let j: FeedResponse;
+      try {
+        j = await fetchOnce(12000);
+      } catch {
+        // One automatic retry for a slow cold start / transient 5xx.
+        j = await fetchOnce(15000);
+      }
+      if (feedReqRef.current !== reqId) return; // superseded by a newer request
       setFeed(j);
       setFeedFailed(false);
     } catch {
-      setFeedFailed(true);
+      if (feedReqRef.current === reqId) setFeedFailed(true);
     } finally {
-      setLoading(false);
+      window.clearTimeout(slowTimer);
+      if (feedReqRef.current === reqId) setLoading(false);
     }
   }, []);
 
@@ -475,7 +511,16 @@ export default function IdeasPage() {
         ) : null}
 
         {loading ? (
-          <p className="sc-empty-note">Gathering ideas from every source…</p>
+          <p className="sc-empty-note">
+            {feedSlow
+              ? "Still gathering ideas — the server is slow to answer. "
+              : "Gathering ideas from every source…"}
+            {feedSlow ? (
+              <button type="button" className="sc-mini" onClick={() => void loadFeed()}>
+                Retry now
+              </button>
+            ) : null}
+          </p>
         ) : feedFailed || !feed || !counts ? (
           <p className="sc-empty-note">
             Couldn&rsquo;t load your ideas.{" "}
