@@ -9,6 +9,35 @@ import { saveDocWithSnapshot } from "@/lib/docgen";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+/** Per-field change entry the client shows in the decisions log. */
+type AppliedDecision = { key: string; summary: string };
+
+/** Words that signal the user explicitly asked to change the feature scope. */
+const ADD_INTENT =
+  /\b(add|adds|adding|include|including|also (?:want|need|like)|another feature|extra feature|new feature|more features|bring back|re-add|readd|expand (?:the )?(?:scope|features|mvp))\b/i;
+
+function clipText(raw: unknown, max: number): string {
+  const t = String(raw ?? "").replace(/\s+/g, " ").trim();
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max);
+  const sp = cut.lastIndexOf(" ");
+  return (sp > max * 0.6 ? cut.slice(0, sp) : cut).replace(/[\s,;:.!?–—-]+$/u, "") + "…";
+}
+
+function normaliseFeature(s: string): string {
+  return s.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+/** True when every previous feature still appears in the new list (someone appended). */
+function appendsToExisting(oldList: string[], nextList: string[]): boolean {
+  const next = nextList.map(normaliseFeature).filter(Boolean);
+  if (oldList.length === 0) return false;
+  return oldList.every((f) => {
+    const n = normaliseFeature(f);
+    return n.length > 0 && next.some((x) => x.includes(n) || n.includes(x));
+  });
+}
+
 const SYSTEM_PROMPT = `You are a product strategist helping refine a mobile app idea before it goes to visual design. The user has an AI market analysis of a real Play Store opportunity and wants to discuss it with you: add features, cut scope, sharpen the audience, decide the MVP.
 
 You have the full analysis and the current idea definition below. Talk like a sharp product partner: concrete, opinionated, brief. Ask one good question at a time when something is genuinely undecided. Don't lecture.
@@ -30,6 +59,7 @@ When the conversation reaches a concrete decision (a feature added/cut, audience
 Rules for the update block:
 - Only include it when something actually changed. Never include it just to echo.
 - CRITICAL: "features" must be the COMPLETE list — copy EVERY feature from the "Current features" line in your context above, then apply the change (add/remove/reword). If you list only the new or changed items, every feature you omit gets PERMANENTLY DELETED from the user's idea. When in doubt, copy the full list verbatim and make your edit to that copy.
+- SCOPE LOCK: the "Current features" list is the agreed MVP scope. Do NOT add, split or rename features unless the user explicitly asks to add or remove a feature. If the user answers a question with a rule, constraint or decision (e.g. "no SMS scraping", "auto-match only on amount + reference"), fold it into the wording of the relevant existing feature or into the brief — never as a new feature entry. When you update features without an explicit add/remove request, the list must contain the same number of items as the current list.
 - Omit keys that didn't change.
 - The user sees your words, not the JSON — keep the visible reply natural and mention what you updated in one line.
 - DIRECT ORDERS: when the user explicitly says "add this to the idea", "put X in the idea", "update the idea with...", or similar — that IS the decision. Emit the update block immediately in that same reply. Do not ask follow-up questions first, do not discuss it further. Just do it and confirm in one line.
@@ -227,28 +257,40 @@ export async function POST(req: Request) {
   let updatedIdea: any = null;
   let briefSaved = false;
   let savedBriefContent: string | null = null;
+  // Server-side timestamp of the saved brief (DB value) — the client shows
+  // this instead of its own clock so the "saved" time never drifts on reload.
+  let briefUpdatedAt: string | null = null;
   // M21: the fields the update block actually applied — returned to the
   // client so the decisions log doesn't depend on parsing persisted messages.
   let appliedUpdates: string[] = [];
+  // Per-field detail for the decisions log (what actually changed).
+  let decisionDetails: AppliedDecision[] = [];
+  // Set when the scope-lock guard rejected an unrequested feature expansion.
+  let scopeGuardNote = "";
   // True only when a history snapshot was written — lets the client keep the
   // version badge in sync without re-fetching the list.
   let versionCreated = false;
 
-  const briefMatch = reply.match(/```brief\s*([\s\S]*?)\s*```/);
+  // Case-insensitive + tolerant of CRLF/extra info words: a "```Brief" block
+  // used to slip through and show raw fence markers in the chat.
+  const briefMatch =
+    reply.match(/```[ \t]*brief\b[^\r\n]*[\r\n]+([\s\S]*?)[\r\n]*```/i) ||
+    reply.match(/~~~[ \t]*brief\b[^\r\n]*[\r\n]+([\s\S]*?)[\r\n]*~~~/i);
   if (briefMatch && briefMatch[1].trim().length > 50) {
     const briefContent = briefMatch[1].trim().slice(0, 20000);
     // Snapshot the previous brief so updates stay revertible (atomic with
     // the write — see saveDocWithSnapshot).
-    await saveDocWithSnapshot(idea.id, "REFINED_BRIEF", briefContent);
+    const saved = await saveDocWithSnapshot(idea.id, "REFINED_BRIEF", briefContent);
     briefSaved = true;
     savedBriefContent = briefContent;
+    briefUpdatedAt = saved.doc.updatedAt.toISOString();
     cleaned = cleaned.replace(briefMatch[0], "").trim();
   }
 
   // D4: find the ```update block anywhere in the reply (not only trailing —
   // the model sometimes adds prose after it). Take the last one, which is
   // where the system prompt tells the model to put it.
-  const updateMatches = [...cleaned.matchAll(/```update\s*([\s\S]*?)\s*```/g)];
+  const updateMatches = [...cleaned.matchAll(/```[ \t]*update\b\s*([\s\S]*?)\s*```/gi)];
   const match =
     updateMatches.length > 0 ? updateMatches[updateMatches.length - 1] : null;
   if (match && match.index != null) {
@@ -264,32 +306,93 @@ export async function POST(req: Request) {
       const upd = JSON.parse(blockJson);
       const data: any = {};
       const applied: string[] = [];
+      const decisions: AppliedDecision[] = [];
       if (Array.isArray(upd.features)) {
+        const nextFeatures = upd.features
+          .map((x: unknown) => String(x ?? "").trim())
+          .filter((x: string) => x.length > 0);
         // Safety net: if the new list is less than half the size of the
         // current one, the model almost certainly sent a partial list by
         // mistake — applying it would wipe the user's idea. Keep the old
         // list and log the rejection instead of deleting their work.
-        if (upd.features.length < features.length / 2 && features.length >= 3) {
+        if (nextFeatures.length < features.length / 2 && features.length >= 3) {
           console.warn(
             `[refine] rejected destructive features update for idea ${idea.id}: ` +
-              `got ${upd.features.length} features, current has ${features.length}`
+              `got ${nextFeatures.length} features, current has ${features.length}`
           );
-        } else {
-          data.features = JSON.stringify(upd.features);
+        } else if (
+          nextFeatures.length > features.length &&
+          features.length > 0 &&
+          !ADD_INTENT.test(message) &&
+          appendsToExisting(features, nextFeatures)
+        ) {
+          // SCOPE LOCK: the user did not ask for new features — an expanded
+          // list here is decision detail split out of existing features
+          // (e.g. "auto-match only on amount + reference" turned into a new
+          // row instead of being folded into the existing feature).
+          console.warn(
+            `[refine] rejected scope-expanding features update for idea ${idea.id}: ` +
+              `${features.length} -> ${nextFeatures.length} without an explicit add request`
+          );
+          scopeGuardNote =
+            `Kept the MVP feature list at ${features.length} features — the extra items read as details of existing features. Ask to add a feature explicitly if you want a new one.`;
+        } else if (JSON.stringify(nextFeatures) !== JSON.stringify(features)) {
+          data.features = JSON.stringify(nextFeatures);
           applied.push("features");
+          const added = nextFeatures.filter((f: string) => !features.includes(f));
+          const removed = features.filter((f) => !nextFeatures.includes(f));
+          const bits = [`MVP features ${features.length} → ${nextFeatures.length}`];
+          if (added.length) {
+            bits.push(
+              `added: ${added
+                .slice(0, 3)
+                .map((f: string) => clipText(f, 60))
+                .join("; ")}${added.length > 3 ? ` +${added.length - 3} more` : ""}`
+            );
+          }
+          if (removed.length) {
+            bits.push(
+              `removed: ${removed
+                .slice(0, 3)
+                .map((f) => clipText(f, 60))
+                .join("; ")}${removed.length > 3 ? ` +${removed.length - 3} more` : ""}`
+            );
+          }
+          decisions.push({ key: "features", summary: bits.join(" · ") });
         }
       }
-      if (typeof upd.pitch === "string" && upd.pitch.trim()) {
+      if (
+        typeof upd.pitch === "string" &&
+        upd.pitch.trim() &&
+        upd.pitch.trim() !== String(idea.pitch ?? "").trim()
+      ) {
         data.pitch = upd.pitch.trim();
         applied.push("pitch");
+        decisions.push({ key: "pitch", summary: `Pitch → “${clipText(upd.pitch, 90)}”` });
       }
-      if (typeof upd.targetAudience === "string" && upd.targetAudience.trim()) {
+      if (
+        typeof upd.targetAudience === "string" &&
+        upd.targetAudience.trim() &&
+        upd.targetAudience.trim() !== String(idea.targetAudience ?? "").trim()
+      ) {
         data.targetAudience = upd.targetAudience.trim();
         applied.push("targetAudience");
+        decisions.push({
+          key: "targetAudience",
+          summary: `Target audience → ${clipText(upd.targetAudience, 110)}`,
+        });
       }
-      if (typeof upd.monetization === "string" && upd.monetization.trim()) {
+      if (
+        typeof upd.monetization === "string" &&
+        upd.monetization.trim() &&
+        upd.monetization.trim() !== String(idea.monetization ?? "").trim()
+      ) {
         data.monetization = upd.monetization.trim();
         applied.push("monetization");
+        decisions.push({
+          key: "monetization",
+          summary: `Monetization → ${clipText(upd.monetization, 110)}`,
+        });
       }
       if (Object.keys(data).length > 0) {
         // Snapshot the CURRENT idea fields before the AI update applies, so
@@ -328,10 +431,22 @@ export async function POST(req: Request) {
           data,
         });
         appliedUpdates = applied;
+        decisionDetails = decisions;
       }
     } catch {
       // Malformed update block — leave the idea untouched.
     }
+  }
+
+  // Safety net: a malformed or unterminated ```brief / ```update fence must
+  // never leak into the visible reply (the client also strips at render time
+  // for older saved messages).
+  cleaned = cleaned
+    .replace(/```[ \t]*(?:brief|update)\b[\s\S]*?(?:```|$)/gi, "")
+    .replace(/~~~[ \t]*(?:brief|update)\b[\s\S]*?(?:~~~|$)/gi, "")
+    .trim();
+  if (scopeGuardNote) {
+    cleaned = cleaned ? `${cleaned}\n\n${scopeGuardNote}` : scopeGuardNote;
   }
 
   // Persist the assistant side of the exchange (the user side was saved
@@ -359,7 +474,9 @@ export async function POST(req: Request) {
     reply: cleaned,
     briefSaved,
     brief: savedBriefContent,
+    briefUpdatedAt,
     appliedUpdates,
+    decisions: decisionDetails,
     versionCreated,
     model: await getModel(auth.user.id),
     idea: updatedIdea

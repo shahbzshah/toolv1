@@ -503,10 +503,29 @@ export default function HistoryPage() {
       params.set("limit", "30");
       if (append) setLoadingMore(true);
       else setLoading(true);
-      try {
+      const fetchOnce = async () => {
         const res = await apiFetch(`/api/projects?${params}`);
-        if (res.status === 401) return; // redirect already fired
-        const data = await res.json();
+        if (res.status === 401) return null; // redirect already fired
+        if (!res.ok) {
+          const d = await res.json().catch(() => null);
+          throw new Error(
+            typeof d?.error === "string" && d.error
+              ? d.error
+              : `Couldn't load projects (HTTP ${res.status}).`
+          );
+        }
+        return res.json();
+      };
+      try {
+        let data: { projects?: HistoryProject[]; hasMore?: boolean } | null = null;
+        try {
+          data = await fetchOnce();
+        } catch {
+          // One quick automatic retry for a transient blip (cold start, 503).
+          await new Promise((r) => setTimeout(r, 900));
+          data = await fetchOnce();
+        }
+        if (data === null) return; // 401 — apiFetch already redirected
         const fetched: HistoryProject[] = data.projects ?? [];
         setProjects((prev) =>
           append
@@ -518,8 +537,15 @@ export default function HistoryPage() {
         );
         setHasMore(data.hasMore ?? false);
         setPage(p);
-      } catch {
-        setError("Failed to load projects.");
+        setError(null);
+      } catch (err) {
+        // Never present a failed load as an empty account: keep whatever is
+        // already on screen and surface an error with a Retry button.
+        setError(
+          err instanceof Error && err.message
+            ? err.message
+            : "Failed to load projects — please retry."
+        );
       } finally {
         setLoading(false);
         setLoadingMore(false);
@@ -588,10 +614,20 @@ export default function HistoryPage() {
         </div>
       </header>
 
-      {error && (
-        <p className="mx-auto mb-6 max-w-xl rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-center text-sm text-destructive">
-          {error}
-        </p>
+      {error && projects.length > 0 && (
+        <div
+          role="alert"
+          className="mx-auto mb-6 flex max-w-xl items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+        >
+          <span className="flex-1">{error}</span>
+          <button
+            type="button"
+            onClick={reload}
+            className="shrink-0 rounded border border-destructive/40 px-2.5 py-1 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10"
+          >
+            Retry
+          </button>
+        </div>
       )}
 
       {/* Search + filters in one ledger row */}
@@ -665,7 +701,7 @@ export default function HistoryPage() {
         </div>
       )}
 
-      {!loading && projects.length === 0 && (
+      {!loading && !error && projects.length === 0 && (
         <EmptyState
           icon="history"
           title={
@@ -684,6 +720,23 @@ export default function HistoryPage() {
                 Go to Hunter
               </Link>
             ) : undefined
+          }
+        />
+      )}
+      {/* A failed load is an error, not an empty account — say so and offer Retry. */}
+      {!loading && error && projects.length === 0 && (
+        <EmptyState
+          icon="cloud_off"
+          title="Couldn't load your projects"
+          description="Nothing was lost — the server just didn't answer in time. Retry in a moment."
+          action={
+            <button
+              type="button"
+              onClick={reload}
+              className="btn-primary min-h-[44px] px-4 py-2 text-sm"
+            >
+              Retry
+            </button>
           }
         />
       )}

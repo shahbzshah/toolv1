@@ -13,6 +13,7 @@ import { useFocusTrap } from "@/lib/useFocusTrap";
 import { usePageTitle } from "@/lib/usePageTitle";
 import QuotaIndicator from "@/components/QuotaIndicator";
 import ConfirmDialog from "@/components/ConfirmDialog";
+import ScoutMarkdown from "@/components/scout/ScoutMarkdown";
 import { timeAgo } from "@/lib/hunter/ui";
 import { Card, EmptyState, Expander, Modal, Spinner, toast } from "@/components/ui";
 import { PIPELINE_STEPS } from "@/components/ui/stepper";
@@ -61,7 +62,21 @@ const REFINE_STAGE = PIPELINE_STEPS.indexOf("Refine") + 1;
 type Decision = {
   createdAt?: string | null;
   keys: string[];
+  /** Human summary of what changed ("Target audience → …"). */
+  summary?: string | null;
 };
+
+/**
+ * Strip leftover ```brief / ```update directive fences from an assistant
+ * message before rendering — the server strips them, but older saved
+ * messages (or a malformed block) may still carry raw fence markers.
+ */
+function stripDirectives(text: string): string {
+  return String(text ?? "")
+    .replace(/```[ \t]*(?:brief|update)\b[\s\S]*?(?:```|$)/gi, "")
+    .replace(/~~~[ \t]*(?:brief|update)\b[\s\S]*?(?:~~~|$)/gi, "")
+    .trim();
+}
 
 /**
  * Normalise the persisted decisions log (Project.decisions, a JSON array
@@ -78,6 +93,7 @@ function parseDecisions(raw: unknown): Decision[] {
       .map((d) => ({
         createdAt: typeof d.createdAt === "string" ? d.createdAt : null,
         keys: Array.isArray(d.keys) ? d.keys.map(String) : [],
+        summary: typeof d.summary === "string" ? d.summary : null,
       }));
   } catch {
     return [];
@@ -127,6 +143,7 @@ export default function RefinePage({
   const [draftError, setDraftError] = useState("");
   const [briefUpdatedAt, setBriefUpdatedAt] = useState<string | null>(null);
   const [briefContent, setBriefContent] = useState<string | null>(null);
+  const [briefSaving, setBriefSaving] = useState(false);
   const [saveContinueBusy, setSaveContinueBusy] = useState(false);
   const [analysisText, setAnalysisText] = useState<string | null>(null);
   const [ideaJustUpdated, setIdeaJustUpdated] = useState(false);
@@ -313,6 +330,48 @@ export default function RefinePage({
     ]);
   }, [ideaId, projectId]);
 
+  // Item 9 follow-up: the header token counter must move after each exchange,
+  // not only on reload — re-read the project total after every AI call.
+  const refreshTokens = useCallback(() => {
+    apiFetch(`/api/usage?projectId=${projectId}`)
+      .then(async (r) => {
+        if (!r.ok) return;
+        const d = await readJson(r);
+        if (d && typeof d.display === "string") setTokensUsed(d.display);
+      })
+      .catch(() => {
+        // advisory — ignore
+      });
+  }, [projectId]);
+
+  /**
+   * Append the decisions from one chat response to the log. Per-field
+   * `decisions` entries (with human summaries of what changed) are preferred;
+   * older responses only carried the changed field names in `appliedUpdates`.
+   */
+  function appendDecisions(data: any) {
+    const now = new Date().toISOString();
+    if (Array.isArray(data?.decisions) && data.decisions.length > 0) {
+      setDecisions((prev) => [
+        ...prev,
+        ...data.decisions
+          .filter((d: any) => d && typeof d.key === "string")
+          .map((d: any) => ({
+            createdAt: now,
+            keys: [String(d.key)],
+            summary: typeof d.summary === "string" ? d.summary : null,
+          })),
+      ]);
+      return;
+    }
+    if (Array.isArray(data?.appliedUpdates) && data.appliedUpdates.length > 0) {
+      setDecisions((prev) => [
+        ...prev,
+        { createdAt: now, keys: data.appliedUpdates.map(String) },
+      ]);
+    }
+  }
+
   useEffect(() => {
     // Pull any snapshot saved before a login redirect and restore the draft.
     const saved = consumeSavedState(locationKey()) as {
@@ -323,16 +382,8 @@ export default function RefinePage({
     if (saved?.messages?.length) savedStateRef.current = saved;
     loadIdea();
     // Item 9: project-wide AI token usage (advisory — the page works without it).
-    apiFetch(`/api/usage?projectId=${projectId}`)
-      .then(async (r) => {
-        if (!r.ok) return;
-        const d = await readJson(r);
-        if (d && typeof d.display === "string") setTokensUsed(d.display);
-      })
-      .catch(() => {
-        // ignore
-      });
-  }, [loadIdea, projectId]);
+    refreshTokens();
+  }, [loadIdea, projectId, refreshTokens]);
 
   // M8: restore an autosaved draft from before a refresh or navigation.
   // The login-redirect snapshot above is newer and wins if both exist.
@@ -471,22 +522,22 @@ export default function RefinePage({
         if (versionsLoadedRef.current) loadVersions();
       }
       if (data.briefSaved) {
-        setBriefUpdatedAt(new Date().toISOString());
+        // Use the DB timestamp the server returned — the client clock drifted
+        // a couple of seconds vs the stored doc.updatedAt on reload.
+        setBriefUpdatedAt(
+          typeof data.briefUpdatedAt === "string"
+            ? data.briefUpdatedAt
+            : new Date().toISOString()
+        );
         // Keep the brief panel in sync with what the server just saved —
         // previously only the timestamp moved and the text stayed stale.
         if (typeof data.brief === "string") setBriefContent(data.brief);
       }
-      // M21-client: build the decisions log from the response's
-      // `appliedUpdates` — no parsing of persisted messages.
-      if (Array.isArray(data.appliedUpdates) && data.appliedUpdates.length > 0) {
-        setDecisions((prev) => [
-          ...prev,
-          {
-            createdAt: new Date().toISOString(),
-            keys: data.appliedUpdates.map(String),
-          },
-        ]);
-      }
+      // M21-client: build the decisions log from the response (per-field
+      // `decisions` with what changed; older responses only had field names).
+      appendDecisions(data);
+      // Item 9 follow-up: the token counter moves with every exchange.
+      refreshTokens();
     } catch {
       setMessages([
         ...next,
@@ -513,8 +564,106 @@ export default function RefinePage({
     await send(undefined, text);
   }
 
-  function saveBrief() {
-    send(undefined, "Save the refined brief now — write the complete file with everything we've decided.");
+  /** Save the deterministic server-built brief (idea fields → REFINED_BRIEF). */
+  async function saveDeterministicBrief() {
+    const res = await apiFetch("/api/refine/save-brief", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ projectId, ideaId }),
+    });
+    if (res.status === 401) return null; // redirect already fired
+    const data = (await readJson(res)) as {
+      brief?: string;
+      updatedAt?: string;
+      designUrl?: string;
+      error?: string;
+    } | null;
+    if (!res.ok) throw new Error(data?.error || "Could not save the brief.");
+    if (data?.brief) setBriefContent(data.brief);
+    if (data?.updatedAt) setBriefUpdatedAt(data.updatedAt);
+    setDecisions((prev) => [
+      ...prev,
+      {
+        createdAt: data?.updatedAt ?? new Date().toISOString(),
+        keys: ["brief"],
+        summary: "Refined brief saved",
+      },
+    ]);
+    return data;
+  }
+
+  /**
+   * Save / update the Refined Brief. Talks to the chat endpoint directly
+   * instead of going through send(): saving must never touch the conversation
+   * UI (it used to re-open the closed chat dialog). Falls back to the
+   * deterministic brief if the model doesn't return a brief block.
+   */
+  async function saveBrief() {
+    if (!ideaId || briefSaving) return;
+    setBriefSaving(true);
+    setError("");
+    try {
+      const prompt =
+        "Save the refined brief now — write the complete file with everything we've decided.";
+      const res = await apiFetch("/api/refine/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projectId, ideaId, message: prompt }),
+      });
+      if (res.status === 401) return; // redirect already fired
+      const data = (await readJson(res)) ?? {};
+      if (!res.ok) throw new Error(data.error || "Could not save the brief.");
+      // Mirror the persisted exchange in the visible conversation (the
+      // server already saved both sides) without opening any dialog.
+      if (typeof data.reply === "string") {
+        const now = new Date().toISOString();
+        setMessages((prev) => [
+          ...prev,
+          { role: "user", content: prompt, createdAt: now },
+          { role: "assistant", content: data.reply, createdAt: now },
+        ]);
+      }
+      if (data.model) setModelName(String(data.model).split("/").pop() ?? "");
+      if (data.idea) {
+        setIdea({
+          ...data.idea,
+          updatedAt: data.idea.updatedAt ?? new Date().toISOString(),
+        });
+        if (data.versionCreated) setVersionCount((c) => (c == null ? c : c + 1));
+        if (versionsLoadedRef.current) loadVersions();
+      }
+      appendDecisions(data);
+      refreshTokens();
+      if (data.briefSaved) {
+        if (typeof data.brief === "string") setBriefContent(data.brief);
+        setBriefUpdatedAt(
+          typeof data.briefUpdatedAt === "string"
+            ? data.briefUpdatedAt
+            : new Date().toISOString()
+        );
+        setDecisions((prev) => [
+          ...prev,
+          {
+            createdAt:
+              typeof data.briefUpdatedAt === "string"
+                ? data.briefUpdatedAt
+                : new Date().toISOString(),
+            keys: ["brief"],
+            summary: "Refined brief saved",
+          },
+        ]);
+        toast("Refined brief saved", "success");
+        return;
+      }
+      // The model answered without a brief block — save the deterministic
+      // brief so the button always saves something.
+      await saveDeterministicBrief();
+      toast("Refined brief saved", "success");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save the brief.");
+    } finally {
+      setBriefSaving(false);
+    }
   }
 
   /** Save a deterministic brief, approve the idea, and open Design (which
@@ -524,23 +673,10 @@ export default function RefinePage({
     setSaveContinueBusy(true);
     setError("");
     try {
-      const res = await apiFetch("/api/refine/save-brief", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ projectId, ideaId }),
-      });
-      if (res.status === 401) return;
-      const data = (await readJson(res)) as {
-        brief?: string;
-        updatedAt?: string;
-        designUrl?: string;
-        error?: string;
-      } | null;
-      if (!res.ok) throw new Error(data?.error || "Could not save the brief.");
-      if (data?.brief) setBriefContent(data.brief);
-      if (data?.updatedAt) setBriefUpdatedAt(data.updatedAt);
+      const data = await saveDeterministicBrief();
+      if (!data) return; // 401 redirect
       toast("Brief saved — opening Design to generate your prompt.", "success");
-      window.location.href = data?.designUrl || `/stitch/${projectId}/${ideaId}`;
+      window.location.href = data.designUrl || `/stitch/${projectId}/${ideaId}`;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save the brief.");
       setSaveContinueBusy(false);
@@ -610,6 +746,7 @@ export default function RefinePage({
         ...prev,
         { role: "assistant", content: data.summary, createdAt: new Date().toISOString() },
       ]);
+      refreshTokens();
     } catch (err) {
       setDraftError(err instanceof Error ? err.message : "Draft failed.");
     } finally {
@@ -818,9 +955,16 @@ export default function RefinePage({
                     <span className="label-caps text-primary">
                       {m.role === "user" ? "You" : "Editorial Analyst"}
                     </span>
-                    <p className="mt-0.5 whitespace-pre-wrap text-sm leading-relaxed text-foreground">
-                      {m.content}
-                    </p>
+                    {m.role === "user" ? (
+                      <p className="mt-0.5 whitespace-pre-wrap text-sm leading-relaxed text-foreground">
+                        {m.content}
+                      </p>
+                    ) : (
+                      <ScoutMarkdown
+                        text={stripDirectives(m.content)}
+                        className="md-token mt-0.5 text-sm leading-relaxed text-foreground"
+                      />
+                    )}
                   </div>
                 ))}
                 {sending && <p className="text-sm text-muted-foreground">Thinking…</p>}
@@ -951,7 +1095,10 @@ export default function RefinePage({
                         <span className="font-mono text-[11px] text-muted-foreground">{fmtTime(m.createdAt)}</span>
                       )}
                     </div>
-                    <p className="whitespace-pre-wrap text-sm leading-relaxed">{m.content}</p>
+                    <ScoutMarkdown
+                      text={stripDirectives(m.content)}
+                      className="md-token text-sm leading-relaxed"
+                    />
                     {/* Item 7: retry the failed AI request */}
                     {failedAt === i && failedText && (
                       <button
@@ -1216,11 +1363,16 @@ export default function RefinePage({
             label="Refined Synthesis Note"
             actions={
               <button
+                type="button"
                 onClick={saveBrief}
-                disabled={sending}
+                disabled={briefSaving}
                 className="font-mono text-[11px] text-primary hover:underline disabled:opacity-50"
               >
-                {briefUpdatedAt ? "Update saved brief" : "Save refined brief"}
+                {briefSaving
+                  ? "Saving…"
+                  : briefUpdatedAt
+                    ? "Update saved brief"
+                    : "Save refined brief"}
               </button>
             }
           >
@@ -1267,7 +1419,9 @@ export default function RefinePage({
                       <span>
                         {d.createdAt ? fmtTime(d.createdAt) : ""}
                         {d.createdAt ? " — " : ""}
-                        Updated: {d.keys.length > 0 ? d.keys.join(", ") : "idea"}
+                        {d.summary
+                          ? d.summary
+                          : `Updated: ${d.keys.length > 0 ? d.keys.join(", ") : "idea"}`}
                       </span>
                     </li>
                   ))}
@@ -1352,7 +1506,7 @@ export default function RefinePage({
               <button
                 type="button"
                 onClick={() => void saveBriefAndContinue()}
-                disabled={saveContinueBusy || sending}
+                disabled={saveContinueBusy || sending || briefSaving}
                 className="btn-primary w-full !flex-col !items-stretch !gap-0.5 !px-5 !py-4 text-left"
               >
                 <span className="flex items-center justify-between gap-2 font-serif text-lg font-medium leading-tight">

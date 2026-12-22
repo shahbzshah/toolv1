@@ -493,6 +493,19 @@ html { scrollbar-color: rgba(255, 255, 255, 0.16) transparent; }
 .sc-md strong { color: #fff; font-weight: 600; }
 .sc-copy-btn { position: absolute; top: 8px; right: 8px; font-size: 10.5px; padding: 3px 8px; border-radius: 7px; background: rgba(255, 255, 255, 0.07); color: #a1a1aa; display: inline-flex; gap: 4px; align-items: center; cursor: pointer; }
 .sc-copy-btn:hover { color: #fff; background: rgba(255, 255, 255, 0.14); }
+/* Markdown on theme-token surfaces (Refine chat bubbles): follow the app's
+   UI tokens instead of Scout's dark-only palette. */
+.sc-md.md-token { color: var(--foreground); font-size: 14px; line-height: 1.6; }
+.sc-md.md-token h1, .sc-md.md-token h2, .sc-md.md-token h3, .sc-md.md-token h4, .sc-md.md-token strong { color: var(--foreground); }
+.sc-md.md-token h2 { border-top-color: var(--border); }
+.sc-md.md-token a { color: var(--primary); }
+.sc-md.md-token code { background: var(--muted); color: var(--foreground); }
+.sc-md.md-token pre { background: var(--background); border-color: var(--border); }
+.sc-md.md-token th, .sc-md.md-token td { border-color: var(--border); }
+.sc-md.md-token th { background: var(--muted); color: var(--foreground); }
+.sc-md.md-token hr { border-top-color: var(--border); }
+.sc-md.md-token blockquote { border-left-color: var(--primary); color: var(--muted-foreground); }
+.sc-md.md-token p:last-child { margin-bottom: 0; }
 .sc-crawler-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
 .sc-crawler-card { display: flex; flex-direction: column; gap: 10px; padding: 18px 18px 14px; border-radius: 18px; text-align: left; cursor: pointer; }
 .sc-crawler-card.all { border-color: rgba(93, 214, 44, 0.32); background: linear-gradient(180deg, rgba(93, 214, 44, 0.07), rgba(20, 23, 30, 0.72)); }
