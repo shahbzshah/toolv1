@@ -4,7 +4,7 @@ import { requireUser } from "@/lib/auth";
 import { aiErrorMessage, chat, getModel } from "@/lib/ai";
 import { checkAiAccess } from "@/lib/ai-quota";
 import { completeAiUsage, estimateTokens, logAiUsage } from "@/lib/usage";
-import { snapshotDocVersion } from "@/lib/docgen";
+import { saveDocWithSnapshot } from "@/lib/docgen";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -228,17 +228,16 @@ export async function POST(req: Request) {
   // M21: the fields the update block actually applied — returned to the
   // client so the decisions log doesn't depend on parsing persisted messages.
   let appliedUpdates: string[] = [];
+  // True only when a history snapshot was written — lets the client keep the
+  // version badge in sync without re-fetching the list.
+  let versionCreated = false;
 
   const briefMatch = reply.match(/```brief\s*([\s\S]*?)\s*```/);
   if (briefMatch && briefMatch[1].trim().length > 50) {
     const briefContent = briefMatch[1].trim().slice(0, 20000);
-    // Snapshot the previous brief so updates stay revertible.
-    await snapshotDocVersion(idea.id, "REFINED_BRIEF");
-    await prisma.document.upsert({
-      where: { ideaId_kind: { ideaId: idea.id, kind: "REFINED_BRIEF" } },
-      create: { ideaId: idea.id, kind: "REFINED_BRIEF", content: briefContent },
-      update: { content: briefContent },
-    });
+    // Snapshot the previous brief so updates stay revertible (atomic with
+    // the write — see saveDocWithSnapshot).
+    await saveDocWithSnapshot(idea.id, "REFINED_BRIEF", briefContent);
     briefSaved = true;
     savedBriefContent = briefContent;
     cleaned = cleaned.replace(briefMatch[0], "").trim();
@@ -317,6 +316,7 @@ export async function POST(req: Request) {
                 note: `before AI update: ${applied.join(", ")}`,
               },
             });
+            versionCreated = true;
           } catch (err) {
             console.error("[refine/chat] failed to snapshot idea version:", err);
           }
@@ -358,6 +358,7 @@ export async function POST(req: Request) {
     briefSaved,
     brief: savedBriefContent,
     appliedUpdates,
+    versionCreated,
     model: await getModel(auth.user.id),
     idea: updatedIdea
       ? {
@@ -367,6 +368,7 @@ export async function POST(req: Request) {
           features: refreshedFeatures,
           targetAudience: updatedIdea.targetAudience,
           monetization: updatedIdea.monetization,
+          updatedAt: updatedIdea.updatedAt,
         }
       : null,
   });

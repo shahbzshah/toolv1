@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
 import { trackEvent } from "@/lib/analytics";
+import { ensurePrdDoc } from "@/lib/scout/project";
 import type { EngineAnalysis } from "@/lib/engine/sources";
 
 export const runtime = "nodejs";
@@ -118,6 +119,17 @@ export async function POST(
     select: { id: true },
   });
 
+  // Same funnel as every other idea: the PRD lives in Docs as PRD.md from
+  // the start, so the idea walks 1 Ideas → 2 Refine → 3 Design → 4 Docs →
+  // 5 Export with its document already in place.
+  await ensurePrdDoc(idea.id, {
+    idea: `${title}\n\n${pitch}`,
+    name: title,
+    context: `From ${item.sourceKey} — ${item.url}${source.summary ? `\n\n${source.summary}` : ""}`,
+    sourceUrl: item.url || undefined,
+    ownerName: auth.user.name?.trim() || undefined,
+  });
+
   await trackEvent({
     userId: auth.user.id,
     name: "engine_item_sent_to_refine",
@@ -132,5 +144,7 @@ export async function POST(
     projectId: project.id,
     ideaId: idea.id,
     refineUrl: `/refine/${project.id}/${idea.id}`,
+    docsUrl: `/docs/${idea.id}`,
+    exportUrl: `/export/${idea.id}`,
   });
 }

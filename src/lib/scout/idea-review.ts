@@ -1,0 +1,726 @@
+/**
+ * Idea review panel — phase 1 of the "Idea Room".
+ *
+ * One idea candidate (a scanned Play Store opportunity, later any source)
+ * goes through five specialist lenses in parallel. Each specialist gathers a
+ * little fresh evidence with the research team's own tools (web search, Play
+ * Store apps + helpful reviews, Hacker News), reads the deterministic evidence
+ * packet facts, and returns a structured review: verdict, evidence-cited
+ * claims, proposed feature adds/cuts/keeps, and questions only the founder
+ * can answer. A lead synthesis then merges the five into one plan with named
+ * disagreements and open questions.
+ *
+ * Grounding rules mirror the scorecard: never invent numbers/quotes/apps; the
+ * packet's standing unknowns (retention, DAU/MAU, CAC/LTV, competitor revenue)
+ * must stay unknown. Shared SourceRegistry gives every claim a [n] citation.
+ *
+ * Fails soft: a specialist that errors is reported failed; the panel still
+ * returns the rest. Throws only when no specialist answered at all.
+ */
+import { chat, parseJsonLoose } from "@/lib/ai";
+import { completeAiUsage, estimateTokens, logAiUsage } from "@/lib/usage";
+import { searchWeb } from "./websearch";
+import {
+  hnHits,
+  mapLimit,
+  playStoreHits,
+  SourceRegistry,
+  type Hit,
+} from "./research-agents";
+import type { ResearchSource } from "./research";
+import type {
+  IdeaReview,
+  IdeaReviewAgent,
+  IdeaReviewAgentResult,
+  IdeaReviewAnswer,
+  IdeaReviewClaim,
+  IdeaReviewDisagreement,
+  IdeaReviewFeature,
+  IdeaReviewVerdict,
+  SourceRef,
+} from "./types";
+
+export type IdeaCandidate = {
+  title: string;
+  keyword: string;
+  category?: string | null;
+  /** One-paragraph pitch (scorecard summary / listing summary). */
+  pitch?: string | null;
+  /** Deterministic evidence-packet lines given to every specialist. */
+  facts?: string[];
+  /** Standing unknowns — must not be filled in from Play data. */
+  unknowns?: string[];
+};
+
+export type IdeaReviewOpts = {
+  userId: string;
+  onProgress?: (message: string) => void;
+  onAgent?: (agent: IdeaReviewAgent) => void;
+};
+
+type LensTool = "web" | "play_store" | "hn";
+
+type Lens = {
+  id: string;
+  label: string;
+  lens: string;
+  charge: string;
+  queries: (c: IdeaCandidate) => string[];
+  tools: LensTool[];
+};
+
+const LENSES: Lens[] = [
+  {
+    id: "market",
+    label: "Market & rivals",
+    lens: "market and competition",
+    charge:
+      "Name the closest alternatives a user would compare this with, how crowded the space is, and where a real wedge exists for a newcomer.",
+    queries: (c) => [`best ${c.keyword} apps 2026`, `${c.keyword} app alternatives comparison`],
+    tools: ["web", "play_store"],
+  },
+  {
+    id: "voice",
+    label: "Real user voice",
+    lens: "real user complaints and praise",
+    charge:
+      "What users actually complain about and praise in these apps — use the review quotes in the evidence and the Play Store reviews you fetch; quote verbatim where possible.",
+    queries: (c) => [`${c.keyword} app reviews complaints`, `${c.keyword} app`],
+    tools: ["play_store", "hn"],
+  },
+  {
+    id: "money",
+    label: "Monetisation",
+    lens: "pricing and monetisation",
+    charge:
+      "How the apps in this space charge (tiers, trials, IAP, ads) using only prices the evidence shows, and the cleanest way this idea could earn money.",
+    queries: (c) => [`${c.keyword} app pricing plans`, `${c.keyword} app cost per month`],
+    tools: ["web", "play_store"],
+  },
+  {
+    id: "build",
+    label: "Build feasibility",
+    lens: "build feasibility and scope",
+    charge:
+      "What an MVP needs, which parts are hard or expensive (data sources, platform rules, AI cost), and which features to cut from the first version.",
+    queries: (c) => [`how to build ${c.keyword} app mvp`],
+    tools: ["web", "hn"],
+  },
+  {
+    id: "risk",
+    label: "Risk & positioning",
+    lens: "risk, moat and positioning",
+    charge:
+      "Platform dependence, privacy/legal/copyright risk, copycats, and what would make this undefendable — or a clear no-go.",
+    queries: (c) => [`${c.keyword} app privacy legal risk`],
+    tools: ["web", "hn"],
+  },
+];
+
+const REVIEW_SYSTEM = [
+  "You are one specialist on a five-person idea-review panel. You judge ONE product idea through ONE lens.",
+  "Ground every claim in the IDEA EVIDENCE (deterministic facts about the opportunity) or the NUMBERED SOURCES you are given.",
+  "Rules:",
+  "- Never invent numbers, prices, app names, quotes or reviews. If the evidence does not say it, do not claim it.",
+  "- The KNOWN UNKNOWNS (retention, DAU/MAU, CAC/LTV, competitor revenue) must stay unknown — never estimate them.",
+  "- Cite the numbered sources that support each claim; use an empty sources array when the claim rests on the idea evidence itself.",
+  '- Feature proposals must be small, buildable and tied to the evidence: action "add" (a new feature), "cut" (drop or defer something the idea implies), or "keep" (a core piece worth keeping).',
+  "- Questions are only for things the founder must answer (target user, platform, budget, unfair advantage) — never questions the evidence already answers.",
+  'Respond with ONE JSON object and NOTHING else: {"verdict":"go|caution|stop","summary":"2-3 sentences through your lens","claims":[{"text":"...","sources":[1]}],"features":[{"action":"add|cut|keep","feature":"short feature name","why":"one sentence","sources":[1]}],"questions":["..."]}',
+].join("\n");
+
+const LEAD_SYSTEM = [
+  "You are the lead synthesist of an idea-review panel. Five specialists reviewed the same product idea through their own lenses.",
+  "Merge their work into one decision-ready brief for the founder.",
+  "Rules:",
+  "- Never invent facts, numbers, apps or quotes beyond what the specialists reported. Keep their numbered source citations.",
+  "- Surface REAL disagreements (e.g. Monetisation wants subscription-first while Real user voice says pricing complaints dominate) — do not invent conflict where there is none.",
+  "- The feature plan is the recommended MVP scope: at most 6 entries, ordered most-important first, each add/cut/keep.",
+  "- Questions are only what the founder must decide or reveal (target user, platform, budget, advantage).",
+  'Respond with ONE JSON object and NOTHING else: {"headline":"one-sentence verdict for the founder","verdict":"go|caution|stop","featurePlan":[{"action":"add|cut|keep","feature":"...","why":"...","sources":[1]}],"disagreements":[{"topic":"...","sides":[{"agent":"specialist label","view":"..."},{"agent":"specialist label","view":"..."}]}],"questions":["..."]}',
+].join("\n");
+
+function cleanText(raw: unknown, max: number): string {
+  return String(raw ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, max);
+}
+
+function normVerdict(raw: unknown): IdeaReviewVerdict {
+  const v = String(raw ?? "").toLowerCase();
+  return v === "go" || v === "stop" ? (v as IdeaReviewVerdict) : "caution";
+}
+
+function normAction(raw: unknown): IdeaReviewFeature["action"] {
+  const a = String(raw ?? "").toLowerCase();
+  return a === "cut" || a === "keep" ? (a as IdeaReviewFeature["action"]) : "add";
+}
+
+function validSourceIds(raw: unknown, valid: Set<number>): number[] {
+  if (!Array.isArray(raw)) return [];
+  const ids = raw
+    .map((n) => Number(n))
+    .filter((n) => Number.isInteger(n) && valid.has(n));
+  return [...new Set(ids)].slice(0, 4);
+}
+
+function sanitizeClaims(raw: unknown, valid: Set<number>, max = 4): IdeaReviewClaim[] {
+  if (!Array.isArray(raw)) return [];
+  const out: IdeaReviewClaim[] = [];
+  for (const entry of raw) {
+    const o = (entry ?? {}) as { text?: unknown; sources?: unknown };
+    const text = cleanText(o.text, 240);
+    if (text.length < 8) continue;
+    out.push({ text, sources: validSourceIds(o.sources, valid) });
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+function sanitizeFeatures(raw: unknown, valid: Set<number>, max = 4): IdeaReviewFeature[] {
+  if (!Array.isArray(raw)) return [];
+  const out: IdeaReviewFeature[] = [];
+  for (const entry of raw) {
+    const o = (entry ?? {}) as { action?: unknown; feature?: unknown; why?: unknown; sources?: unknown };
+    const feature = cleanText(o.feature, 70);
+    if (feature.length < 3) continue;
+    out.push({
+      action: normAction(o.action),
+      feature,
+      why: cleanText(o.why, 160),
+      sources: validSourceIds(o.sources, valid),
+    });
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+function sanitizeQuestions(raw: unknown, max = 3): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const entry of raw) {
+    const q = cleanText(entry, 170);
+    if (q.length < 8 || out.includes(q)) continue;
+    out.push(q);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+function sanitizeDisagreements(raw: unknown): IdeaReviewDisagreement[] {
+  if (!Array.isArray(raw)) return [];
+  const out: IdeaReviewDisagreement[] = [];
+  for (const entry of raw) {
+    const o = (entry ?? {}) as { topic?: unknown; sides?: unknown };
+    const topic = cleanText(o.topic, 90);
+    if (topic.length < 4) continue;
+    const sides = (Array.isArray(o.sides) ? o.sides : [])
+      .map((s) => {
+        const side = (s ?? {}) as { agent?: unknown; view?: unknown };
+        return { agent: cleanText(side.agent, 40), view: cleanText(side.view, 200) };
+      })
+      .filter((s) => s.agent && s.view);
+    if (sides.length < 2) continue;
+    out.push({ topic, sides: sides.slice(0, 3) });
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
+type RunCtx = {
+  userId: string;
+  registry: SourceRegistry;
+  budget: { searches: number; maxSearches: number };
+  onAgent?: (agent: IdeaReviewAgent) => void;
+};
+
+async function gatherForLens(
+  lens: Lens,
+  cand: IdeaCandidate,
+  ctx: RunCtx
+): Promise<ResearchSource[]> {
+  const out: ResearchSource[] = [];
+  const seen = new Set<number>();
+  const add = (hits: Hit[]) => {
+    for (const h of hits) {
+      const src = ctx.registry.add({
+        title: h.title,
+        url: h.url,
+        snippet: h.snippet,
+        excerpt: h.excerpt,
+      });
+      if (src && !seen.has(src.id)) {
+        seen.add(src.id);
+        out.push(src);
+      }
+    }
+  };
+  const query = cand.keyword || cand.title;
+  if (lens.tools.includes("web")) {
+    for (const q of lens.queries({ ...cand, keyword: query })) {
+      if (ctx.budget.searches >= ctx.budget.maxSearches) break;
+      ctx.budget.searches += 1;
+      const res = await searchWeb(q, 4).catch(() => []);
+      add(
+        res.map((r) => ({
+          title: r.title,
+          url: r.url,
+          snippet: r.snippet,
+          engine: "web" as const,
+        }))
+      );
+    }
+  }
+  if (lens.tools.includes("play_store") && ctx.budget.searches < ctx.budget.maxSearches) {
+    ctx.budget.searches += 1;
+    add(await playStoreHits(query, 4).catch(() => []));
+  }
+  if (lens.tools.includes("hn") && ctx.budget.searches < ctx.budget.maxSearches) {
+    ctx.budget.searches += 1;
+    add(await hnHits(query, 4).catch(() => []));
+  }
+  return out;
+}
+
+async function runLens(
+  lens: Lens,
+  cand: IdeaCandidate,
+  ctx: RunCtx
+): Promise<IdeaReviewAgentResult | null> {
+  const emit = (state: IdeaReviewAgent["state"], note?: string, findings?: number) =>
+    ctx.onAgent?.({ id: lens.id, label: lens.label, state, note, findings });
+
+  const tools = [
+    lens.tools.includes("web") ? "web search" : "",
+    lens.tools.includes("play_store") ? "Play Store" : "",
+    lens.tools.includes("hn") ? "HN" : "",
+  ].filter(Boolean);
+
+  emit("searching", `Checking ${tools.join(" + ")}…`);
+  const sources = await gatherForLens(lens, cand, ctx);
+  emit("analysing", `Weighing ${sources.length} source${sources.length === 1 ? "" : "s"}…`);
+
+  const valid = new Set(sources.map((s) => s.id));
+  const corpus = sources
+    .slice(0, 6)
+    .map(
+      (s) =>
+        `[${s.id}] ${s.title} — ${s.domain}\nURL: ${s.url}\n${(s.snippet || "").slice(0, 240)}`
+    )
+    .join("\n\n")
+    .slice(0, 2600);
+  const facts = (cand.facts ?? [])
+    .map((f) => `- ${f}`)
+    .join("\n")
+    .slice(0, 1800);
+  const unknowns = (cand.unknowns ?? []).join("; ").slice(0, 600);
+
+  const userContent = [
+    `Idea: ${cand.title}${cand.category ? ` — ${cand.category}` : ""}`,
+    `Search keyword: ${cand.keyword}`,
+    `Pitch: ${(cand.pitch || "(no pitch yet)").slice(0, 600)}`,
+    `IDEA EVIDENCE (deterministic packet facts):\n${facts || "- (none)"}`,
+    unknowns ? `KNOWN UNKNOWNS (must stay unknown): ${unknowns}` : "",
+    `Your lens: ${lens.label} — ${lens.charge}`,
+    `NUMBERED SOURCES:\n${corpus || "(no fresh sources — rely on the idea evidence and say so)"}`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  const attempt = await logAiUsage({
+    userId: ctx.userId,
+    kind: "idea-review",
+    tokensIn: estimateTokens(REVIEW_SYSTEM.length + userContent.length),
+  }).catch(() => null);
+
+  try {
+    const raw = await chat(
+      [
+        { role: "system", content: REVIEW_SYSTEM },
+        { role: "user", content: userContent },
+      ],
+      { temperature: 0.2, maxTokens: 2000, userId: ctx.userId, timeoutMs: 50000 }
+    );
+    await completeAiUsage(attempt, estimateTokens(raw.length));
+    const j = parseJsonLoose<Record<string, unknown>>(raw);
+    const result: IdeaReviewAgentResult = {
+      id: lens.id,
+      label: lens.label,
+      lens: lens.lens,
+      verdict: normVerdict(j.verdict),
+      summary: cleanText(j.summary, 420),
+      claims: sanitizeClaims(j.claims, valid),
+      features: sanitizeFeatures(j.features, valid),
+      questions: sanitizeQuestions(j.questions),
+    };
+    emit("done", undefined, result.claims.length);
+    return result;
+  } catch (err) {
+    console.warn(
+      `[review] specialist ${lens.id} failed:`,
+      err instanceof Error ? err.message.slice(0, 160) : err
+    );
+    emit("failed", err instanceof Error ? err.message.slice(0, 90) : "failed");
+    return null;
+  }
+}
+
+type MergedReview = {
+  headline: string;
+  verdict: IdeaReviewVerdict;
+  featurePlan: IdeaReviewFeature[];
+  disagreements: IdeaReviewDisagreement[];
+  questions: string[];
+};
+
+function fallbackMerge(agents: IdeaReviewAgentResult[]): MergedReview {
+  const cautions = agents.filter((a) => a.verdict === "caution").length;
+  const stops = agents.filter((a) => a.verdict === "stop").length;
+  const gos = agents.filter((a) => a.verdict === "go").length;
+  const verdict: IdeaReviewVerdict =
+    stops > 0 || cautions > agents.length / 2 ? "caution" : "go";
+  const featurePlan: IdeaReviewFeature[] = [];
+  const seen = new Set<string>();
+  for (const a of agents) {
+    for (const f of a.features) {
+      const key = f.feature.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      featurePlan.push(f);
+      if (featurePlan.length >= 6) break;
+    }
+    if (featurePlan.length >= 6) break;
+  }
+  const questions: string[] = [];
+  for (const a of agents) {
+    for (const q of a.questions) if (!questions.includes(q)) questions.push(q);
+  }
+  const split = [
+    gos ? `${gos} of ${agents.length} say go` : "",
+    cautions ? `${cautions} caution` : "",
+    stops ? `${stops} say stop` : "",
+  ].filter(Boolean);
+  return {
+    headline:
+      agents.length === 0
+        ? "The review panel returned no reviews."
+        : `Panel split: ${split.join(", ")} — see the plan below.`,
+    verdict,
+    featurePlan,
+    disagreements: [],
+    questions: questions.slice(0, 4),
+  };
+}
+
+async function synthesise(
+  cand: IdeaCandidate,
+  agents: IdeaReviewAgentResult[],
+  registry: SourceRegistry,
+  ctx: RunCtx
+): Promise<MergedReview> {
+  const valid = new Set(registry.all().map((s) => s.id));
+
+  const brief = agents
+    .map((a) => {
+      const claims = a.claims
+        .slice(0, 3)
+        .map(
+          (c) =>
+            `  - ${c.text.slice(0, 180)}${c.sources.length ? ` ${c.sources.map((n) => `[${n}]`).join("")}` : ""}`
+        )
+        .join("\n");
+      const feats = a.features
+        .slice(0, 3)
+        .map(
+          (f) =>
+            `  - ${f.action.toUpperCase()}: ${f.feature}${f.why ? ` — ${f.why.slice(0, 110)}` : ""}${f.sources.length ? ` ${f.sources.map((n) => `[${n}]`).join("")}` : ""}`
+        )
+        .join("\n");
+      const qs = a.questions.slice(0, 2).map((q) => `  - Q: ${q}`).join("\n");
+      return [`### ${a.label} (${a.verdict})`, a.summary.slice(0, 200), claims, feats, qs]
+        .filter(Boolean)
+        .join("\n");
+    })
+    .join("\n\n")
+    .slice(0, 3600);
+
+  const userContent = [
+    `Idea: ${cand.title}${cand.category ? ` — ${cand.category}` : ""}`,
+    `Pitch: ${(cand.pitch || "(no pitch yet)").slice(0, 400)}`,
+    `Specialist reviews:\n${brief}`,
+  ].join("\n\n");
+
+  const attempt = await logAiUsage({
+    userId: ctx.userId,
+    kind: "idea-review-lead",
+    tokensIn: estimateTokens(LEAD_SYSTEM.length + userContent.length),
+  }).catch(() => null);
+
+  const askLead = (maxTokens: number, timeoutMs: number) =>
+    chat(
+      [
+        { role: "system", content: LEAD_SYSTEM },
+        { role: "user", content: userContent },
+      ],
+      { temperature: 0.2, maxTokens, userId: ctx.userId, timeoutMs }
+    );
+  try {
+    let raw: string;
+    try {
+      raw = await askLead(2000, 48000);
+    } catch (err) {
+      // Empty response / timeout on the first try (reasoning model): retry once.
+      console.warn(
+        "[review] lead first attempt failed:",
+        err instanceof Error ? err.message.slice(0, 140) : err
+      );
+      raw = await askLead(2600, 48000);
+    }
+    await completeAiUsage(attempt, estimateTokens(raw.length));
+    const j = parseJsonLoose<Record<string, unknown>>(raw);
+    const merged = fallbackMerge(agents);
+    const leadFeatures = sanitizeFeatures(j.featurePlan, valid, 6);
+    // Lead's plan first; if its JSON came back truncated, top up with the
+    // specialists' strongest proposals so the plan is never a single line.
+    const featurePlan = [...leadFeatures];
+    const seen = new Set(leadFeatures.map((f) => f.feature.toLowerCase()));
+    for (const f of merged.featurePlan) {
+      const key = f.feature.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      featurePlan.push(f);
+      if (featurePlan.length >= 6) break;
+    }
+    const questions = sanitizeQuestions(j.questions, 4);
+    return {
+      headline: cleanText(j.headline, 220) || merged.headline,
+      verdict: normVerdict(j.verdict ?? merged.verdict),
+      featurePlan,
+      disagreements: sanitizeDisagreements(j.disagreements),
+      questions: questions.length ? questions : merged.questions,
+    };
+  } catch (err) {
+    console.warn(
+      "[review] lead synthesis failed:",
+      err instanceof Error ? err.message.slice(0, 200) : err
+    );
+    return fallbackMerge(agents);
+  }
+}
+
+/**
+ * Run the full panel for one idea candidate: five specialists (bounded
+ * concurrency), then the lead synthesis. Returns the stored shape.
+ */
+export async function runIdeaReview(
+  cand: IdeaCandidate,
+  opts: IdeaReviewOpts
+): Promise<IdeaReview> {
+  const registry = new SourceRegistry();
+  const ctx: RunCtx = {
+    userId: opts.userId,
+    registry,
+    budget: { searches: 0, maxSearches: 14 },
+    onAgent: opts.onAgent,
+  };
+
+  opts.onProgress?.("Spinning up the review panel — five specialists…");
+  // Bounded concurrency 3: five simultaneous reasoning calls made the provider
+  // gateway slower (timeouts + empty responses), 3 keeps each call healthy.
+  const results = (await mapLimit(LENSES, 3, (lens) => runLens(lens, cand, ctx))).filter(
+    (x): x is IdeaReviewAgentResult => !!x
+  );
+
+  if (results.length === 0) {
+    throw new Error("The review panel got no answers — the AI provider may be unavailable.");
+  }
+
+  opts.onProgress?.(
+    `${results.length} of ${LENSES.length} specialist reviews in — lead is merging…`
+  );
+  opts.onAgent?.({
+    id: "lead",
+    label: "Lead synthesis",
+    state: "analysing",
+    note: "Merging the panel into one plan…",
+  });
+  const merged = await synthesise(cand, results, registry, ctx);
+  opts.onAgent?.({
+    id: "lead",
+    label: "Lead synthesis",
+    state: "done",
+    findings: merged.featurePlan.length,
+  });
+
+  const sources: SourceRef[] = registry.all().slice(0, 40).map((s) => ({
+    id: s.id,
+    title: s.title,
+    url: s.url,
+    domain: s.domain,
+  }));
+
+  return {
+    generatedAt: new Date().toISOString(),
+    headline: merged.headline,
+    verdict: merged.verdict,
+    agents: results,
+    featurePlan: merged.featurePlan,
+    disagreements: merged.disagreements,
+    questions: merged.questions,
+    sources,
+    revision: 1,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3 — founder answers → lead re-plan
+// ---------------------------------------------------------------------------
+
+const REVISE_SYSTEM = [
+  "You are the lead synthesist of an idea-review panel. The founder has just answered the panel's open questions.",
+  "Update the panel's plan so it reflects the founder's answers. Keep what still stands; change what the answers require.",
+  "Rules:",
+  "- The founder answers are now facts: build the plan around them (target user, platform, budget, advantage).",
+  "- Never invent numbers, app names, quotes or facts beyond the existing review. Keep [n] source citations when you reuse evidence.",
+  "- featurePlan: the revised recommended MVP scope, at most 6 entries (add/cut/keep), ordered most-important first.",
+  "- changes: 1-4 short bullets naming what changed because of the answers (e.g. 'Target = parents → added child-mode').",
+  "- questions: only NEW questions the answers did not cover (usually 0-2). Never repeat a question that was answered.",
+  "- disagreements: keep only disagreements that still stand given the answers; an empty array is fine.",
+  'Respond with ONE JSON object and NOTHING else: {"headline":"...","verdict":"go|caution|stop","featurePlan":[{"action":"add|cut|keep","feature":"...","why":"...","sources":[1]}],"disagreements":[{"topic":"...","sides":[{"agent":"...","view":"..."},{"agent":"...","view":"..."}]}],"changes":["..."],"questions":["..."]}',
+].join("\n");
+
+function sanitizeChanges(raw: unknown, max = 5): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const entry of raw) {
+    const t = cleanText(entry, 200);
+    if (t.length < 6 || out.includes(t)) continue;
+    out.push(t);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/**
+ * Clean the founder's answers posted by the review panel UI
+ * ({ question, answer } pairs): trim, cap, drop empties/duplicates.
+ */
+export function normalizeAnswers(raw: unknown): IdeaReviewAnswer[] {
+  if (!Array.isArray(raw)) return [];
+  const out: IdeaReviewAnswer[] = [];
+  for (const entry of raw) {
+    const o = (entry ?? {}) as { question?: unknown; answer?: unknown };
+    const question = String(o.question ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
+    const answer = String(o.answer ?? "").replace(/\s+/g, " ").trim().slice(0, 800);
+    if (question.length < 5 || answer.length < 1) continue;
+    if (out.some((x) => x.question === question)) continue;
+    out.push({ question, answer });
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+
+/**
+ * Fold founder answers into the review: one lead call re-plans the feature
+ * set around the answers (specialists' evidence + sources are kept), records
+ * what changed, drops answered questions and bumps the revision.
+ */
+export async function reviseIdeaReview(
+  cand: IdeaCandidate,
+  prev: IdeaReview,
+  answers: IdeaReviewAnswer[],
+  opts: { userId: string }
+): Promise<IdeaReview> {
+  const valid = new Set(prev.sources.map((s) => s.id));
+
+  const planLines = prev.featurePlan
+    .map(
+      (f) =>
+        `- ${f.action.toUpperCase()}: ${f.feature}${f.why ? ` — ${f.why.slice(0, 140)}` : ""}${
+          f.sources.length ? ` ${f.sources.map((n) => `[${n}]`).join("")}` : ""
+        }`
+    )
+    .join("\n")
+    .slice(0, 1400);
+  const dispLines = prev.disagreements
+    .map(
+      (d) =>
+        `- ${d.topic}: ${d.sides
+          .map((s) => `${s.agent} — ${s.view.slice(0, 120)}`)
+          .join(" | ")}`
+    )
+    .join("\n")
+    .slice(0, 800);
+  const agentLines = prev.agents
+    .map((a) => `- ${a.label} (${a.verdict}): ${a.summary.slice(0, 180)}`)
+    .join("\n")
+    .slice(0, 1400);
+  const answerLines = answers
+    .map((a) => `Q: ${a.question.slice(0, 200)}\nA: ${a.answer.slice(0, 600)}`)
+    .join("\n\n")
+    .slice(0, 2400);
+
+  const userContent = [
+    `Idea: ${cand.title}${cand.category ? ` — ${cand.category}` : ""}`,
+    prev.headline
+      ? `Current verdict: ${prev.verdict.toUpperCase()} — ${prev.headline.slice(0, 260)}`
+      : "",
+    `Current feature plan:\n${planLines || "(empty)"}`,
+    dispLines ? `Open disagreements:\n${dispLines}` : "",
+    `Specialists (condensed):\n${agentLines}`,
+    `FOUNDER ANSWERS (these are now facts for the plan):\n${answerLines}`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  const attempt = await logAiUsage({
+    userId: opts.userId,
+    kind: "idea-review-revise",
+    tokensIn: estimateTokens(REVISE_SYSTEM.length + userContent.length),
+  }).catch(() => null);
+
+  const ask = (maxTokens: number, timeoutMs: number) =>
+    chat(
+      [
+        { role: "system", content: REVISE_SYSTEM },
+        { role: "user", content: userContent },
+      ],
+      { temperature: 0.2, maxTokens, userId: opts.userId, timeoutMs }
+    );
+
+  let raw: string;
+  try {
+    raw = await ask(1800, 48000);
+  } catch (err) {
+    console.warn(
+      "[review] revise first attempt failed:",
+      err instanceof Error ? err.message.slice(0, 140) : err
+    );
+    raw = await ask(2200, 48000);
+  }
+  await completeAiUsage(attempt, estimateTokens(raw.length));
+  const j = parseJsonLoose<Record<string, unknown>>(raw);
+
+  const leadFeatures = sanitizeFeatures(j.featurePlan, valid, 6);
+  const revision =
+    (typeof prev.revision === "number" && prev.revision > 0 ? prev.revision : 1) + 1;
+
+  return {
+    ...prev,
+    generatedAt: new Date().toISOString(),
+    revision,
+    answers: [...(prev.answers ?? []), ...answers],
+    changes: sanitizeChanges(j.changes, 5),
+    headline: cleanText(j.headline, 220) || prev.headline,
+    verdict: normVerdict(j.verdict ?? prev.verdict),
+    featurePlan: leadFeatures.length ? leadFeatures : prev.featurePlan,
+    disagreements: Array.isArray(j.disagreements)
+      ? sanitizeDisagreements(j.disagreements)
+      : prev.disagreements,
+    questions: sanitizeQuestions(j.questions, 3),
+  };
+}
+
+
+

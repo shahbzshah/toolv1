@@ -10,7 +10,7 @@ export default function PrivacyPage() {
   return (
     <div className="mx-auto w-full max-w-3xl px-4 py-8 md:px-6 md:py-12">
       <Link href="/" className="text-sm text-muted-foreground transition-colors hover:text-primary">
-        ← Back to Hunter
+        ← Back to Home
       </Link>
       <h1 className="mt-4 font-serif text-3xl font-semibold text-foreground md:text-4xl">
         Privacy
@@ -52,7 +52,7 @@ export default function PrivacyPage() {
         </Card>
         <Card label="Deleting things">
           <p className="text-sm leading-relaxed text-foreground">
-            Delete a project from its History card and everything in it —
+            Delete a project from its card in Projects and everything in it —
             ideas, documents, uploads — goes with it. Deleting an opportunity
             or an AI analysis removes that item only.
           </p>

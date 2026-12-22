@@ -30,6 +30,40 @@ export async function getStoredAiConfig(userId: string) {
   return prisma.userAiConfig.findUnique({ where: { userId } }).catch(() => null);
 }
 
+export type WorkspaceCompatConfig = {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  extraModels: string[];
+};
+
+/** Split a comma/newline separated model list ("a, b\nc") into clean ids. */
+export function parseModelList(raw?: string | null): string[] {
+  const seen = new Set<string>();
+  for (const part of String(raw ?? "").split(/[\n,]+/)) {
+    const id = part.trim();
+    if (id) seen.add(id);
+  }
+  return [...seen];
+}
+
+/**
+ * Workspace-level OpenAI-compatible endpoint (Settings → System vault):
+ * OPENAI_COMPAT_BASE_URL + OPENAI_COMPAT_API_KEY (+ OPENAI_COMPAT_MODEL /
+ * OPENAI_COMPAT_MODELS). When configured it replaces the MegahAI key for
+ * shared-mode calls and is what the Home model picker offers. Returns null
+ * when no key is saved; throws UnsafeUrlError on a disallowed base URL.
+ */
+export async function getWorkspaceCompatConfig(): Promise<WorkspaceCompatConfig | null> {
+  const { getSetting } = await import("@/lib/settings");
+  const apiKey = (await getSetting("OPENAI_COMPAT_API_KEY"))?.trim();
+  if (!apiKey) return null;
+  const baseUrl = normalizeBaseUrl(await getSetting("OPENAI_COMPAT_BASE_URL"));
+  const model = (await getSetting("OPENAI_COMPAT_MODEL"))?.trim() || DEFAULT_OPENAI_MODEL;
+  const extraModels = parseModelList(await getSetting("OPENAI_COMPAT_MODELS"));
+  return { baseUrl, apiKey, model, extraModels };
+}
+
 /** True when the user has their own OpenAI-compatible key configured. */
 export async function hasBYOK(userId: string): Promise<boolean> {
   const row = await getStoredAiConfig(userId);

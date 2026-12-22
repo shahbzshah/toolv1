@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
+import { prdMarkdown } from "@/lib/scout/project";
 
 /**
  * POST /api/hunter/opportunities/send-to-builder — push a scanned Play Store
@@ -206,6 +207,21 @@ export async function POST(req: Request) {
     ? opp.summary.trim()
     : `${opp.title} — Opportunity score ${opp.score}/100 from a Play Store scan${opp.rating != null ? `, rated ${opp.rating}★` : ""}${opp.installs ? ` with ${opp.installs} installs` : ""}.`;
 
+  const ideaPitch = isIntake
+    ? `${opp.title} — ${opp.summary ?? "Researched app idea"}. Opportunity score ${opp.score}/100 from ${sourceLabel} research.`
+    : hunterPitch;
+
+  // Same funnel as every other idea: the PRD lives in Docs as PRD.md from
+  // the start, so the idea walks 1 Ideas → 2 Refine → 3 Design → 4 Docs →
+  // 5 Export with its document already in place.
+  const prdContent = prdMarkdown({
+    idea: `${opp.title}\n\n${ideaPitch}`,
+    name: opp.title,
+    context: analysisText || undefined,
+    sourceUrl: opp.url || undefined,
+    ownerName: auth.user.name?.trim() || undefined,
+  });
+
   const project = await prisma.project.create({
     data: {
       userId: auth.user.id,
@@ -233,9 +249,7 @@ export async function POST(req: Request) {
       ideas: {
         create: {
           title: opp.title,
-          pitch: isIntake
-            ? `${opp.title} — ${opp.summary ?? "Researched app idea"}. Opportunity score ${opp.score}/100 from ${sourceLabel} research.`
-            : hunterPitch,
+          pitch: ideaPitch,
           features: isIntake ? JSON.stringify([]) : JSON.stringify(hunterFeatures),
           targetAudience: isIntake
             ? (intakeDraft?.audience && intakeDraft.audience.toLowerCase() !== "null"
@@ -244,6 +258,7 @@ export async function POST(req: Request) {
             : hunterAudience,
           monetization: isIntake ? null : hunterMonetization,
           status: "approved",
+          documents: { create: { kind: "PRD", content: prdContent } },
         },
       },
     },
@@ -255,5 +270,7 @@ export async function POST(req: Request) {
     projectId: project.id,
     ideaId: idea.id,
     refineUrl: `/refine/${project.id}/${idea.id}`,
+    docsUrl: `/docs/${idea.id}`,
+    exportUrl: `/export/${idea.id}`,
   });
 }

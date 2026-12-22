@@ -217,6 +217,7 @@ export async function POST(req: Request) {
       features: newFeatures,
       targetAudience: updated.targetAudience,
       monetization: updated.monetization,
+      updatedAt: updated.updatedAt,
     },
     summary,
   });

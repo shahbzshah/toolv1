@@ -9,7 +9,7 @@ export default function NotFound() {
           The page you&apos;re looking for doesn&apos;t exist or was moved.
         </p>
         <Link href="/" className="btn-primary inline-block">
-          Back to Hunter
+          Back to Home
         </Link>
       </div>
     </div>

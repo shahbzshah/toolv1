@@ -311,10 +311,25 @@ type SettingStatus = {
   configured: boolean;
   fromEnv: boolean;
   updatedAt: string | null;
+  /** "on" | "off" for toggle-style settings; null for everything else. */
+  value: string | null;
 };
 
 const SETTING_GROUPS: { id: string; label: string; keys: string[] }[] = [
-  { id: "ai", label: "AI", keys: ["MEGAHAI_API_KEY", "MEGAHAI_MODEL", "VISION_MODEL"] },
+  {
+    id: "ai",
+    label: "AI",
+    keys: [
+      "MEGAHAI_API_KEY",
+      "AI_SHARED_KEY_MODE",
+      "MEGAHAI_MODEL",
+      "OPENAI_COMPAT_BASE_URL",
+      "OPENAI_COMPAT_API_KEY",
+      "OPENAI_COMPAT_MODEL",
+      "OPENAI_COMPAT_MODELS",
+      "VISION_MODEL",
+    ],
+  },
   { id: "email", label: "Email", keys: ["RESEND_API_KEY", "RESEND_FROM"] },
   { id: "github", label: "GitHub", keys: ["GITHUB_OAUTH_CLIENT_ID", "GITHUB_OAUTH_SECRET"] },
   { id: "cron", label: "Cron", keys: ["CRON_PUBLIC_KEY"] },
@@ -363,7 +378,13 @@ function SystemVaultPanel() {
       if (!res.ok) throw new Error(data.error || "Save failed.");
       setSettings(data.settings ?? []);
       setValues((v) => ({ ...v, [key]: "" }));
-      setNotice({ kind: "ok", text: `${key} saved.` });
+      setNotice({
+        kind: "ok",
+        text:
+          key === "AI_SHARED_KEY_MODE"
+            ? `Shared AI key is now ${(explicit ?? "") === "on" ? "ON" : "OFF"}.`
+            : `${key} saved.`,
+      });
     } catch (err) {
       setNotice({ kind: "error", text: err instanceof Error ? err.message : "Save failed." });
     } finally {
@@ -389,8 +410,54 @@ function SystemVaultPanel() {
         return (
           <Card key={g.id} className="flex flex-col gap-4">
             <h3 className="label-caps text-muted-foreground">{g.label}</h3>
-            {rows.map((s) => (
-              <div key={s.key} className="rounded-md border border-border bg-background p-3">
+            {rows.map((s) => {
+              if (s.key === "AI_SHARED_KEY_MODE") {
+                const on = s.value === "on";
+                const sharedKeyReady =
+                  !!settings.find((x) => x.key === "MEGAHAI_API_KEY")?.configured ||
+                  !!settings.find((x) => x.key === "OPENAI_COMPAT_API_KEY")?.configured;
+                return (
+                  <div key={s.key} className="rounded-md border border-border bg-background p-3">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <p className="font-medium text-foreground">{s.label}</p>
+                        <p className="font-mono text-[11px] text-muted-foreground">{s.key}</p>
+                      </div>
+                      <span className={`pill ${on ? "bg-score-high/15 text-score-high" : "bg-score-medium/15 text-score-medium"}`}>{on ? "On" : "Off"}</span>
+                    </div>
+                    <p className="mt-1 text-sm text-muted-foreground">{s.hint}</p>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={on}
+                        aria-label="Shared AI key"
+                        disabled={saving === s.key}
+                        onClick={() => {
+                          if (!on && !sharedKeyReady) {
+                            setNotice({ kind: "error", text: "Save the MegahAI API Key or an OpenAI-compatible endpoint key first, then turn the shared AI key on." });
+                            return;
+                          }
+                          void save(s.key, on ? "off" : "on");
+                        }}
+                        className={`inline-flex min-h-[40px] items-center gap-2 rounded-full border px-3 py-1.5 text-sm font-medium transition-colors ${
+                          on
+                            ? "border-primary bg-primary text-primary-foreground hover:bg-primary-hover"
+                            : "border-border bg-background text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        <span aria-hidden className="material-symbols text-[20px] leading-none">{on ? "toggle_on" : "toggle_off"}</span>
+                        {saving === s.key ? "Saving..." : on ? "Shared key ON — click to turn off" : "Shared key OFF — click to turn on"}
+                      </button>
+                      {!sharedKeyReady && !on && (
+                        <span className="text-xs text-muted-foreground">Save the MegahAI API Key or an OpenAI-compatible endpoint key above first.</span>
+                      )}
+                    </div>
+                  </div>
+                );
+              }
+              return (
+                <div key={s.key} className="rounded-md border border-border bg-background p-3">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <p className="font-medium text-foreground">{s.label}</p>
@@ -408,8 +475,9 @@ function SystemVaultPanel() {
                   <button type="button" onClick={() => void save(s.key)} disabled={saving === s.key || !(values[s.key] ?? "").trim()} className="btn-secondary">{saving === s.key ? "Saving..." : s.configured ? "Replace" : "Save"}</button>
                   {s.configured && <button type="button" onClick={() => setDeleteKey(s.key)} disabled={saving === s.key} className="btn-ghost text-score-low">Remove</button>}
                 </div>
-              </div>
-            ))}
+                </div>
+              );
+            })}
           </Card>
         );
       })}

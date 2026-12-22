@@ -31,7 +31,7 @@ export type PipelineProjectInput = {
 };
 
 const STEP_LABELS: Record<PipelineStepKey, string> = {
-  hunter: "Hunter",
+  hunter: "Ideas",
   refine: "Refine",
   design: "Design",
   docs: "Docs",
@@ -81,7 +81,7 @@ export function getPipelineProgress(project: PipelineProjectInput): PipelineProg
     {
       key: "hunter",
       label: STEP_LABELS.hunter,
-      href: "/",
+      href: "/hunter",
       done: true,
     },
     {

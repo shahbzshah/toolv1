@@ -340,6 +340,30 @@ export async function DELETE(req: Request) {
   if (!upload) {
     return NextResponse.json({ error: "Upload not found." }, { status: 404 });
   }
-  await prisma.upload.delete({ where: { id } });
+  // Shared-blob handoff: duplicated projects reference this row's content
+  // instead of copying it (see lib/upload-content.ts). If any dependents
+  // exist, promote one of them to own the bytes — and point the rest at the
+  // new holder — before the referenced row is deleted.
+  const dependents = await prisma.upload.findMany({
+    where: { contentRef: id },
+    select: { id: true },
+    orderBy: { createdAt: "asc" },
+  });
+  if (dependents.length > 0) {
+    const [heir, ...rest] = dependents;
+    await prisma.$transaction([
+      prisma.upload.update({
+        where: { id: heir.id },
+        data: { content: upload.content, contentRef: null },
+      }),
+      prisma.upload.updateMany({
+        where: { id: { in: rest.map((r) => r.id) } },
+        data: { contentRef: heir.id },
+      }),
+      prisma.upload.delete({ where: { id } }),
+    ]);
+  } else {
+    await prisma.upload.delete({ where: { id } });
+  }
   return NextResponse.json({ ok: true });
 }

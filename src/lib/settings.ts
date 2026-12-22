@@ -94,11 +94,46 @@ export const SETTING_DEFS = [
     env: "MEGAHAI_API_KEY",
   },
   {
+    key: "AI_SHARED_KEY_MODE",
+    label: "Shared AI key mode (on | off)",
+    hint: "on = every AI call uses the shared MegahAI API Key above, for every account (personal keys are ignored while it is on). off (default) = the shared key is never used; each signed-in user must save their own key in Settings → AI.",
+    secret: false,
+    env: "AI_SHARED_KEY_MODE",
+  },
+  {
     key: "MEGAHAI_MODEL",
     label: "MegahAI Model (optional)",
     hint: "Defaults to auto (MegahAI picks the best available model) when empty. Use auto:code (or another MegahAI model) to override.",
     secret: false,
     env: "MEGAHAI_MODEL",
+  },
+  {
+    key: "OPENAI_COMPAT_BASE_URL",
+    label: "OpenAI-compatible Base URL",
+    hint: "Any OpenAI-compatible chat endpoint — https://api.openai.com/v1, https://openrouter.ai/api/v1, https://api.groq.com/openai/v1, etc. When its key is saved below, every Shared-AI-key call and the Home model picker use this endpoint instead of MegahAI. Empty means https://api.openai.com/v1. http://localhost works in local dev only.",
+    secret: false,
+    env: "OPENAI_COMPAT_BASE_URL",
+  },
+  {
+    key: "OPENAI_COMPAT_API_KEY",
+    label: "OpenAI-compatible API key",
+    hint: "Key for the OpenAI-compatible endpoint above. Stored encrypted; once saved, this provider replaces MegahAI while Shared AI key mode is ON.",
+    secret: true,
+    env: "OPENAI_COMPAT_API_KEY",
+  },
+  {
+    key: "OPENAI_COMPAT_MODEL",
+    label: "OpenAI-compatible model",
+    hint: "Default model for that endpoint — type any model id it offers (e.g. gpt-4o-mini, anthropic/claude-3.5-sonnet, llama-3.3-70b-versatile). Empty falls back to gpt-4o-mini.",
+    secret: false,
+    env: "OPENAI_COMPAT_MODEL",
+  },
+  {
+    key: "OPENAI_COMPAT_MODELS",
+    label: "OpenAI-compatible extra models (optional)",
+    hint: "Comma-separated model ids to add to the Home model picker next to the default one — e.g. gpt-4o, gpt-4o-mini, o4-mini. They appear even when the endpoint's /models list doesn't include them.",
+    secret: false,
+    env: "OPENAI_COMPAT_MODELS",
   },
   {
     key: "STITCH_API_KEY",
@@ -170,6 +205,24 @@ export const SETTING_DEFS = [
 
 export type SettingKey = (typeof SETTING_DEFS)[number]["key"];
 
+export type SharedKeyMode = "on" | "off";
+
+/** Normalize AI_SHARED_KEY_MODE. Anything other than "on" is "off" (safe default). */
+export function parseSharedKeyMode(raw: string | null | undefined): SharedKeyMode {
+  return String(raw ?? "").trim().toLowerCase() === "on" ? "on" : "off";
+}
+
+/**
+ * App-wide master switch for the shared MegahAI key:
+ *  - "on"  → every AI call uses the shared key (MEGAHAI_API_KEY), for every
+ *            account; personal BYOK keys are paused.
+ *  - "off" → the shared key is never used; each user needs their own key.
+ * Default (unset) is "off".
+ */
+export async function getSharedKeyMode(): Promise<SharedKeyMode> {
+  return parseSharedKeyMode(await getSetting("AI_SHARED_KEY_MODE"));
+}
+
 /** Read a setting: env var first, then the encrypted DB value. */
 export async function getSetting(key: string): Promise<string | null> {
   // DB (Settings UI) takes precedence over env vars so the user can
@@ -191,6 +244,7 @@ export async function setSetting(key: string, plain: string): Promise<void> {
     await prisma.appSetting.delete({ where: { key } }).catch(() => {});
     return;
   }
+  if (key === "AI_SHARED_KEY_MODE") plain = parseSharedKeyMode(plain);
   const value = key === "CRON_PUBLIC_KEY" ? normalizePublicKeyPem(plain) : plain;
   if (key === "CRON_PUBLIC_KEY") {
     try {
@@ -230,7 +284,7 @@ export function normalizePublicKeyPem(pem: string): string {
 
 /** For the Settings UI: which keys are configured (never returns values). */
 export async function settingsStatus(): Promise<
-  { key: string; label: string; hint: string; secret: boolean; multiline: boolean; configured: boolean; fromEnv: boolean; updatedAt: string | null }[]
+  { key: string; label: string; hint: string; secret: boolean; multiline: boolean; configured: boolean; fromEnv: boolean; updatedAt: string | null; value: string | null }[]
 > {
   const defs = SETTING_DEFS.filter(
     (d) => !(process.env.NODE_ENV === "production" && d.key === "DEV_NO_AUTH_UNTIL")
@@ -247,7 +301,17 @@ export async function settingsStatus(): Promise<
       const fromEnv = envSet && !hasDb;
       const configured = fromEnv || hasDb;
       const updatedAt = row?.updatedAt?.toISOString() ?? null;
-      return { key: d.key, label: d.label, hint: d.hint, secret: d.secret, multiline: "multiline" in d && !!(d as { multiline?: boolean }).multiline, configured, fromEnv, updatedAt };
+      // Non-secret on/off switches expose their state ("on" | "off") so the
+      // vault can render a real toggle; secrets never expose a value.
+      let value: string | null = null;
+      if (d.key === "AI_SHARED_KEY_MODE") {
+        try {
+          value = await getSharedKeyMode();
+        } catch {
+          value = "off";
+        }
+      }
+      return { key: d.key, label: d.label, hint: d.hint, secret: d.secret, multiline: "multiline" in d && !!(d as { multiline?: boolean }).multiline, configured, fromEnv, updatedAt, value };
     })
   );
 }

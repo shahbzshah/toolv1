@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
 import { DOC_KINDS } from "@/lib/constants";
-import { snapshotDocVersion } from "@/lib/docgen";
+import { saveDocWithSnapshot } from "@/lib/docgen";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -86,12 +86,10 @@ export async function PUT(req: Request) {
     if (!idea) {
       return NextResponse.json({ error: "Idea not found." }, { status: 404 });
     }
-    await snapshotDocVersion(ideaId, kind);
-    const doc = await prisma.document.upsert({
-      where: { ideaId_kind: { ideaId, kind } },
-      create: { ideaId, kind, content: text },
-      update: { content: text },
-    });
+    // Atomic: snapshot the previous content + write the new content in one
+    // locked transaction, so concurrent saves can't tear the snapshot or
+    // reuse a version number.
+    const { doc } = await saveDocWithSnapshot(ideaId, kind, text);
     return NextResponse.json({ doc });
   } catch (err) {
     const message =

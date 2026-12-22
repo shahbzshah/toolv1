@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
 import { inlineCss, quietPreviewConsole } from "@/lib/preview-html";
+import { resolveUploadContents } from "@/lib/upload-content";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -52,7 +53,7 @@ export async function GET(
   if ("response" in auth) return auth.response;
 
   const { id } = await params;
-  const upload = await prisma.upload.findFirst({
+  const found = await prisma.upload.findFirst({
     where: { id, project: { userId: auth.user.id } },
     select: {
       id: true,
@@ -61,22 +62,26 @@ export async function GET(
       filename: true,
       batchId: true,
       content: true,
+      contentRef: true,
     },
   });
-  if (!upload) return textResponse("Upload not found.", 404);
+  if (!found) return textResponse("Upload not found.", 404);
+  // Hydrate shared-blob refs (duplicated projects) before reading content.
+  const [upload] = await resolveUploadContents([found]);
   if (upload.type !== "html" || !upload.content) {
     return textResponse("No HTML preview for this screen.", 404);
   }
 
   // CSS sits in the same design version (batchId) as the HTML screen.
-  const cssRows = await prisma.upload.findMany({
+  const foundCss = await prisma.upload.findMany({
     where: {
       projectId: upload.projectId,
       type: "css",
       ...(upload.batchId ? { batchId: upload.batchId } : {}),
     },
-    select: { filename: true, content: true },
+    select: { filename: true, content: true, contentRef: true },
   });
+  const cssRows = await resolveUploadContents(foundCss);
   const cssByName: Record<string, string> = {};
   for (const c of cssRows) {
     if (typeof c.content !== "string") continue;

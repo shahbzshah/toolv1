@@ -15,6 +15,7 @@ import QuotaIndicator from "@/components/QuotaIndicator";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import { timeAgo } from "@/lib/hunter/ui";
 import { Card, EmptyState, Expander, Modal, Spinner, toast } from "@/components/ui";
+import { PIPELINE_STEPS } from "@/components/ui/stepper";
 
 type ChatMessage = {
   role: "user" | "assistant";
@@ -29,6 +30,8 @@ type IdeaSnapshot = {
   features: string[];
   targetAudience: string;
   monetization: string | null;
+  /** ISO timestamp of the last idea change — drives the version badge. */
+  updatedAt?: string | null;
 };
 
 function fmtTime(iso?: string | null): string {
@@ -51,10 +54,35 @@ const STARTER_PROMPTS = [
   "Who is this NOT for?",
 ];
 
+// Stage pill derives from the shared pipeline list so it can never drift
+// from the header stepper (AppHeader reads the same constant).
+const REFINE_STAGE = PIPELINE_STEPS.indexOf("Refine") + 1;
+
 type Decision = {
   createdAt?: string | null;
   keys: string[];
 };
+
+/**
+ * Normalise the persisted decisions log (Project.decisions, a JSON array
+ * string) into Decision rows. Anything malformed is dropped — a corrupt log
+ * must never break the page.
+ */
+function parseDecisions(raw: unknown): Decision[] {
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((d) => d && typeof d === "object")
+      .map((d) => ({
+        createdAt: typeof d.createdAt === "string" ? d.createdAt : null,
+        keys: Array.isArray(d.keys) ? d.keys.map(String) : [],
+      }));
+  } catch {
+    return [];
+  }
+}
 
 // IdeaVersion rows from GET /api/ideas/[id]/versions (list view).
 type IdeaVersionRow = {
@@ -140,11 +168,15 @@ export default function RefinePage({
   // Version id awaiting confirmation (replaces window.confirm).
   const [confirmRestoreId, setConfirmRestoreId] = useState<string | null>(null);
   const versionsLoadedRef = useRef(false);
+  // Snapshot count from GET /api/ideas/[id]/versions — each IdeaVersion row
+  // is the state BEFORE a change, so the idea is at version count + 1.
+  const [versionCount, setVersionCount] = useState<number | null>(null);
   // Item 9: project-wide AI token usage, shown muted in the header.
   const [tokensUsed, setTokensUsed] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
-  // M8: localStorage key for the autosaved draft input.
-  const DRAFT_KEY = `refine-draft:${projectId}`;
+  // M8: localStorage key for the autosaved draft input. Scoped per idea so a
+  // draft typed on one idea never appears on another in the same project.
+  const DRAFT_KEY = `refine-draft:${projectId}:${ideaId}`;
   // State snapshot restored after a login redirect (session expired mid-work).
   const savedStateRef = useRef<{
     messages?: ChatMessage[];
@@ -174,13 +206,16 @@ export default function RefinePage({
       setError("No idea selected.");
       return;
     }
-    // E3: the idea, docs, and chat-history fetches are independent - fire
-    // them together instead of sequentially.
-    const [ideaRes, docsRes, chatRes] = await Promise.allSettled([
-      apiFetch(`/api/ideas/${ideaId}`),
-      apiFetch(`/api/docs?ideaId=${ideaId}`),
-      apiFetch(`/api/refine/chat?projectId=${projectId}&ideaId=${ideaId}`),
-    ]);
+    // E3: the idea, docs, chat-history, project, and snapshot-count fetches
+    // are independent - fire them together instead of sequentially.
+    const [ideaRes, docsRes, chatRes, projectRes, versionsRes] =
+      await Promise.allSettled([
+        apiFetch(`/api/ideas/${ideaId}`),
+        apiFetch(`/api/docs?ideaId=${ideaId}`),
+        apiFetch(`/api/refine/chat?projectId=${projectId}&ideaId=${ideaId}`),
+        apiFetch(`/api/projects/${projectId}`),
+        apiFetch(`/api/ideas/${ideaId}/versions`),
+      ]);
     if (
       ideaRes.status !== "fulfilled" ||
       docsRes.status !== "fulfilled" ||
@@ -204,6 +239,22 @@ export default function RefinePage({
     if (!ideaResponse.ok) {
       setError("Idea not found.");
       return;
+    }
+    // Item 8: restore the persisted decisions log (Project.decisions is a JSON
+    // array string — PATCH /api/projects/[id] validates the same shape).
+    // Best-effort: if the project read fails, decisionsRestored stays false
+    // so the persist effect below can never overwrite the server log with [].
+    if (projectRes.status === "fulfilled" && projectRes.value.ok) {
+      const pd = (await readJson(projectRes.value)) ?? {};
+      const restored = parseDecisions(pd?.project?.decisions);
+      lastPersistedDecisions.current = JSON.stringify(restored);
+      setDecisions((prev) => (prev.length > 0 ? prev : restored));
+      decisionsRestored.current = true;
+    }
+    // Version badge: count IdeaVersion snapshots without opening History.
+    if (versionsRes.status === "fulfilled" && versionsRes.value.ok) {
+      const vd = (await readJson(versionsRes.value)) ?? {};
+      if (Array.isArray(vd.versions)) setVersionCount(vd.versions.length);
     }
     let data: any;
     try {
@@ -271,18 +322,38 @@ export default function RefinePage({
     if (saved?.draft) setInput(saved.draft);
     if (saved?.messages?.length) savedStateRef.current = saved;
     loadIdea();
-  }, [loadIdea]);
+    // Item 9: project-wide AI token usage (advisory — the page works without it).
+    apiFetch(`/api/usage?projectId=${projectId}`)
+      .then(async (r) => {
+        if (!r.ok) return;
+        const d = await readJson(r);
+        if (d && typeof d.display === "string") setTokensUsed(d.display);
+      })
+      .catch(() => {
+        // ignore
+      });
+  }, [loadIdea, projectId]);
 
   // M8: restore an autosaved draft from before a refresh or navigation.
   // The login-redirect snapshot above is newer and wins if both exist.
   useEffect(() => {
     try {
-      const autosaved = localStorage.getItem(DRAFT_KEY);
+      let autosaved = localStorage.getItem(DRAFT_KEY);
+      // Drafts used to be keyed by project only — adopt the legacy key once
+      // so an in-progress draft survives the per-idea key change.
+      if (!autosaved) {
+        const legacy = localStorage.getItem(`refine-draft:${projectId}`);
+        if (legacy) {
+          autosaved = legacy;
+          localStorage.setItem(DRAFT_KEY, legacy);
+          localStorage.removeItem(`refine-draft:${projectId}`);
+        }
+      }
       if (autosaved) setInput((prev) => prev || autosaved);
     } catch {
       // storage blocked — nothing to restore
     }
-    // DRAFT_KEY is derived from the route param; it never changes mid-page.
+    // DRAFT_KEY is derived from the route params; it never changes mid-page.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -383,7 +454,15 @@ export default function RefinePage({
       setFailedAt(null);
       setFailedText(null);
       if (data.idea) {
-        setIdea(data.idea);
+        setIdea({
+          ...data.idea,
+          updatedAt: data.idea.updatedAt ?? new Date().toISOString(),
+        });
+        // A snapshot was written before the change — count it so the version
+        // badge moves without waiting for History to reload.
+        if (data.versionCreated) {
+          setVersionCount((c) => (c == null ? c : c + 1));
+        }
         // Flash the panel so the user sees the edit land live.
         setIdeaJustUpdated(true);
         toast("Idea updated from your chat", "success");
@@ -484,9 +563,20 @@ export default function RefinePage({
       if (res.status === 401) return; // redirect already fired
       const data = (await readJson(res)) ?? {};
       if (!res.ok) throw new Error(data.error || "Could not save the pitch.");
-      setIdea((prev) => (prev ? { ...prev, pitch: data.idea.pitch } : prev));
+      const pitchChanged = data.idea.pitch !== idea?.pitch;
+      setIdea((prev) =>
+        prev
+          ? {
+              ...prev,
+              pitch: data.idea.pitch,
+              updatedAt: data.idea.updatedAt ?? new Date().toISOString(),
+            }
+          : prev
+      );
       setEditingPitch(false);
-      // The pitch branch snapshots a version — keep History in sync too.
+      // The pitch branch snapshots a version only when the pitch changed —
+      // keep the version badge and History in sync.
+      if (pitchChanged) setVersionCount((c) => (c == null ? c : c + 1));
       if (versionsLoadedRef.current) loadVersions();
     } catch (err) {
       setPitchError(err instanceof Error ? err.message : "Could not save the pitch.");
@@ -512,7 +602,10 @@ export default function RefinePage({
       if (res.status === 401) return; // redirect already fired
       const data = (await readJson(res)) ?? {};
       if (!res.ok) throw new Error(data.error || "Draft failed.");
-      setIdea(data.idea);
+      setIdea({
+        ...data.idea,
+        updatedAt: data.idea.updatedAt ?? new Date().toISOString(),
+      });
       setMessages((prev) => [
         ...prev,
         { role: "assistant", content: data.summary, createdAt: new Date().toISOString() },
@@ -535,7 +628,9 @@ export default function RefinePage({
       if (res.status === 401) return; // redirect already fired
       const data = (await readJson(res)) ?? {};
       if (!res.ok) throw new Error(data.error || "Could not load history.");
-      setVersions(data.versions ?? []);
+      const rows = Array.isArray(data.versions) ? data.versions : [];
+      setVersions(rows);
+      setVersionCount(rows.length);
       versionsLoadedRef.current = true;
     } catch (err) {
       setVersionsError(err instanceof Error ? err.message : "Could not load history.");
@@ -660,7 +755,7 @@ export default function RefinePage({
           <div className="flex shrink-0 flex-col items-start gap-2 md:items-end">
             <span className="inline-flex items-center gap-2 rounded-md border border-primary/30 bg-primary/10 px-3 py-1.5 font-mono text-[11px] text-primary">
               <span className="h-1.5 w-1.5 rounded-full bg-primary" />
-              Stage 2 of 5
+              Stage {REFINE_STAGE} of {PIPELINE_STEPS.length}
             </span>
             {ideaJustUpdated && (
               <span className="inline-flex items-center gap-2 rounded-md border border-score-high/30 bg-score-high/10 px-3 py-1.5 font-mono text-[11px] text-score-high">
@@ -976,8 +1071,12 @@ export default function RefinePage({
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
-              <span className="whitespace-nowrap rounded border border-border bg-background px-2 py-1 font-mono text-[11px] text-muted-foreground">
-                v0.4 Auto-Synced
+              <span
+                className="whitespace-nowrap rounded border border-border bg-background px-2 py-1 font-mono text-[11px] text-muted-foreground"
+                title="A snapshot is saved to History before every change"
+              >
+                {versionCount != null ? `v${versionCount + 1}` : "Auto-Synced"}
+                {idea?.updatedAt ? ` · Updated ${timeAgo(idea.updatedAt)}` : ""}
               </span>
               <button
                 onClick={() => setShowFullIdea(true)}
@@ -1068,9 +1167,10 @@ export default function RefinePage({
                 <span className="material-symbols text-[18px] text-primary">checklist</span>
                 Core Feature Scope
               </span>
-              {idea && (
+              {idea && idea.features.length > 0 && (
                 <span className="shrink-0 rounded-md border border-score-high/30 bg-score-high/10 px-2 py-1 font-mono text-[11px] font-semibold text-score-high">
-                  Locked: {idea.features.length} / {idea.features.length} MVP Features
+                  {idea.features.length} MVP{" "}
+                  {idea.features.length === 1 ? "feature" : "features"}
                 </span>
               )}
             </div>

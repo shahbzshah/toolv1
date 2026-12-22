@@ -2,6 +2,8 @@ import { prisma } from "@/lib/db";
 import { chat } from "@/lib/ai";
 import { estimateTokens, logAiUsage } from "@/lib/usage";
 import { DOC_KINDS, type DocKindDef } from "@/lib/constants";
+import type { Prisma } from "@prisma/client";
+import { resolveUploadContents } from "@/lib/upload-content";
 import {
   buildDecisionsDocContent,
   detectDecisions,
@@ -71,6 +73,9 @@ export async function buildDocMessages(
   if (idea.status !== "approved") {
     throw new Error("Approve this idea first (click 'I Like This! ✅').");
   }
+
+  // Shared-blob refs (duplicated projects): hydrate upload content once.
+  idea.project.uploads = await resolveUploadContents(idea.project.uploads);
 
   let features: string[] = [];
   try {
@@ -230,30 +235,87 @@ ${docKind.instructions}`;
 }
 
 /**
+ * Per-document advisory lock (transaction-scoped). Serialises writers for
+ * one (idea, kind) so "snapshot the current content, then overwrite it" is
+ * atomic across concurrent saves (manual PUT, AI generation, restore, refine).
+ */
+async function lockDoc(
+  tx: Prisma.TransactionClient,
+  ideaId: string,
+  kind: string
+): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('doc-write'), hashtext(${`${ideaId}:${kind}`}))`;
+}
+
+/**
  * Saves the document's CURRENT content as a new DocumentVersion before it is
  * overwritten. Version numbers increment per document. Returns the version
  * number created, or null when there was nothing to snapshot (first write).
+ *
+ * Runs in one transaction under the per-document advisory lock, so two
+ * concurrent snapshots can't read the same "latest" version and both write
+ * version N+1.
  */
 export async function snapshotDocVersion(
   ideaId: string,
   kind: string
 ): Promise<number | null> {
-  const existing = await prisma.document.findUnique({
-    where: { ideaId_kind: { ideaId, kind } },
-    include: {
-      versions: { orderBy: { version: "desc" }, take: 1, select: { version: true } },
-    },
+  return prisma.$transaction(async (tx) => {
+    await lockDoc(tx, ideaId, kind);
+    const existing = await tx.document.findUnique({
+      where: { ideaId_kind: { ideaId, kind } },
+      include: {
+        versions: { orderBy: { version: "desc" }, take: 1, select: { version: true } },
+      },
+    });
+    if (!existing || !existing.content.trim()) return null;
+    const nextVersion = (existing.versions[0]?.version ?? 0) + 1;
+    await tx.documentVersion.create({
+      data: {
+        documentId: existing.id,
+        version: nextVersion,
+        content: existing.content,
+      },
+    });
+    return nextVersion;
   });
-  if (!existing || !existing.content.trim()) return null;
-  const nextVersion = (existing.versions[0]?.version ?? 0) + 1;
-  await prisma.documentVersion.create({
-    data: {
-      documentId: existing.id,
-      version: nextVersion,
-      content: existing.content,
-    },
+}
+
+/**
+ * Atomic save: snapshot the outgoing content + write the new content in ONE
+ * transaction under the per-document lock. This is the write path for
+ * document content — two concurrent saves are serialised, so neither can
+ * snapshot a half-updated state and version numbers never collide.
+ */
+export async function saveDocWithSnapshot(
+  ideaId: string,
+  kind: string,
+  content: string
+) {
+  return prisma.$transaction(async (tx) => {
+    await lockDoc(tx, ideaId, kind);
+    const existing = await tx.document.findUnique({
+      where: { ideaId_kind: { ideaId, kind } },
+    });
+    let version: number | null = null;
+    if (existing && existing.content.trim()) {
+      const last = await tx.documentVersion.findFirst({
+        where: { documentId: existing.id },
+        orderBy: { version: "desc" },
+        select: { version: true },
+      });
+      version = (last?.version ?? 0) + 1;
+      await tx.documentVersion.create({
+        data: { documentId: existing.id, version, content: existing.content },
+      });
+    }
+    const doc = await tx.document.upsert({
+      where: { ideaId_kind: { ideaId, kind } },
+      create: { ideaId, kind, content },
+      update: { content },
+    });
+    return { doc, version };
   });
-  return nextVersion;
 }
 
 /**
@@ -296,12 +358,7 @@ export async function generateDocForIdea(
         parseTechDecisions(idea.project.techDecisions)
       ),
     });
-    await snapshotDocVersion(ideaId, kind);
-    const doc = await prisma.document.upsert({
-      where: { ideaId_kind: { ideaId, kind } },
-      create: { ideaId, kind, content },
-      update: { content },
-    });
+    const { doc } = await saveDocWithSnapshot(ideaId, kind, content);
     return { id: doc.id, kind: doc.kind, content: doc.content, durationMs: 0 };
   }
 
@@ -337,14 +394,9 @@ export async function generateDocForIdea(
     tokensOut,
   });
 
-  // Snapshot the outgoing content so regeneration never loses history.
-  await snapshotDocVersion(ideaId, kind);
-
-  const doc = await prisma.document.upsert({
-    where: { ideaId_kind: { ideaId, kind } },
-    create: { ideaId, kind, content },
-    update: { content },
-  });
+  // Snapshot the outgoing content atomically with the overwrite, so
+  // regeneration never loses history and concurrent saves can't collide.
+  const { doc } = await saveDocWithSnapshot(ideaId, kind, content);
 
   return { id: doc.id, kind: doc.kind, content: doc.content, durationMs };
 }

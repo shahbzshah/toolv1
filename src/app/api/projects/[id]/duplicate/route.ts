@@ -96,7 +96,12 @@ export async function POST(
           filename: upload.filename,
           path: upload.path,
           batchId: upload.batchId,
-          content: upload.content,
+          // Shared blob — no byte copy. The duplicate's row points at the
+          // row that owns the content (the original, or the root holder
+          // when the source was itself a duplicate). Reads resolve the
+          // reference through lib/upload-content.ts.
+          content: null,
+          contentRef: upload.contentRef ?? upload.id,
         },
       });
     }

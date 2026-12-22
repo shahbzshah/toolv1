@@ -3,6 +3,7 @@ import { Stitch, StitchToolClient } from "@google/stitch-sdk";
 import { prisma } from "@/lib/db";
 import { decryptValue, encryptValue, getSetting } from "@/lib/settings";
 import { inlineHtmlAssets, trimHtmlForStorage } from "@/lib/design-worker";
+import { resolveUploadContents } from "@/lib/upload-content";
 
 /**
  * The Stitch "hand": server-side generation via Google's official Stitch
@@ -321,10 +322,13 @@ export async function importScreensFromStitch(
     // in the list response — no HTML download needed to know the name.
     // Keep original indices so a generated "screen-3.html" name does not
     // shift when earlier screens are skipped.
-    const existingRows = await prisma.upload.findMany({
+    const foundRows = await prisma.upload.findMany({
       where: { projectId: appProjectId, type: "html" },
-      select: { id: true, filename: true, content: true },
+      select: { id: true, filename: true, content: true, contentRef: true },
     });
+    // Shared-blob refs (duplicated projects): hydrate so the broken-row
+    // check below sees the real content.
+    const existingRows = await resolveUploadContents(foundRows);
     const have = new Set(existingRows.map((u) => u.filename));
     // Rows stored by the old 60k/2MB slice have no body — heal them.
     // `force` (manual Sync) re-downloads every screen so worker fixes
@@ -367,7 +371,8 @@ export async function importScreensFromStitch(
         const existingId = brokenIds.get(s.filename);
         const content = trimHtmlForStorage(s.html, 2_000_000);
         if (existingId) {
-          await prisma.upload.update({ where: { id: existingId }, data: { content } });
+          // This row owns its healed content now — drop any shared ref.
+          await prisma.upload.update({ where: { id: existingId }, data: { content, contentRef: null } });
           updated += 1;
           continue;
         }

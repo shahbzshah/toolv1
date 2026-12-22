@@ -4,6 +4,7 @@ import { requireUser } from "@/lib/auth";
 import JSZip from "jszip";
 import { DOC_KINDS } from "@/lib/constants";
 import { averageScore, parseJsonField, type IdeaScores } from "@/lib/constants";
+import { attachmentHeader } from "@/lib/download-filename";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -134,7 +135,7 @@ export async function GET(
       status: 200,
       headers: {
         "Content-Type": "application/zip",
-        "Content-Disposition": `attachment; filename="${slug(project.name)}-bundle.zip"`,
+        "Content-Disposition": attachmentHeader(`${slug(project.name)}-bundle.zip`, "project-bundle.zip"),
         "Content-Length": String(buffer.length),
       },
     });

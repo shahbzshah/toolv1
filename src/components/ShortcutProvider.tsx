@@ -93,7 +93,7 @@ export default function ShortcutProvider() {
         const { projectId, ideaId } = currentRouteIds();
         if (e.key === "d" && ideaId) router.push(`/docs/${ideaId}`);
         else if (e.key === "e" && ideaId) router.push(`/export/${ideaId}`);
-        else if (e.key === "h") router.push("/history");
+        else if (e.key === "h") router.push("/projects");
         else if (e.key === "r" && projectId && ideaId)
           router.push(`/refine/${projectId}/${ideaId}`);
       }

@@ -27,3 +27,8 @@ features/
 palette-proof.html
 scripts/color/corpus.cache.json
 
+# Local agent worktrees, scratch captures and UI reference images
+.kilo/
+error/
+ui/UI/
+

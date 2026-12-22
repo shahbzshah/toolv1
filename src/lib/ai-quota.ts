@@ -27,11 +27,23 @@ export function globalAiDailyCap(): number {
  * unbounded bill an open cap would let through.
  */
 export async function checkAiQuota(userId: string): Promise<boolean> {
+  // Shared AI key mode ON → every account runs on the shared key, so BYOK
+  // accounts are NOT excused from the shared caps. When OFF, BYOK users pay
+  // their own provider bill and skip the shared caps.
+  let sharedOn = false;
   try {
-    const { hasBYOK } = await import("@/lib/user-ai");
-    if (await hasBYOK(userId)) return true;
+    const { getSharedKeyMode } = await import("@/lib/settings");
+    sharedOn = (await getSharedKeyMode()) === "on";
   } catch {
-    /* fall through to the cap */
+    /* default: shared mode off */
+  }
+  if (!sharedOn) {
+    try {
+      const { hasBYOK } = await import("@/lib/user-ai");
+      if (await hasBYOK(userId)) return true;
+    } catch {
+      /* fall through to the cap */
+    }
   }
   const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
   try {
@@ -40,12 +52,16 @@ export async function checkAiQuota(userId: string): Promise<boolean> {
     });
     if (count >= AI_DAILY_QUOTA) return false;
 
-    // Global ceiling on the shared app key. Volume from BYOK accounts is
-    // subtracted so one user's own-key usage can't exhaust the shared cap.
-    const byok = await prisma.userAiConfig.findMany({
-      where: { apiKeyEnc: { not: null } },
-      select: { userId: true },
-    });
+    // Global ceiling on the shared app key. With shared mode OFF, volume
+    // from BYOK accounts is subtracted so one user's own-key usage can't
+    // exhaust the shared cap; with shared mode ON everyone is on the shared
+    // key, so nothing is subtracted.
+    const byok = sharedOn
+      ? []
+      : await prisma.userAiConfig.findMany({
+          where: { apiKeyEnc: { not: null } },
+          select: { userId: true },
+        });
     const byokIds = byok.map((b) => b.userId);
     const globalCount = await prisma.aiUsage.count({
       where: {

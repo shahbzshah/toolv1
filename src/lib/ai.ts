@@ -6,9 +6,29 @@
  * endpoint/key/model instead. Resolution is per call via opts.userId.
  */
 
+import type { WorkspaceCompatConfig } from "@/lib/user-ai";
+
 const MEGAHAI_BASE_URL =
   process.env.MEGAHAI_BASE_URL || "https://api.megahent.cv/v1";
 const DEFAULT_MEGAHAI_MODEL = "auto";
+
+/**
+ * Workspace OpenAI-compatible endpoint (Settings → System vault), when one is
+ * configured. A malformed base URL becomes an actionable AIConfigError rather
+ * than a raw crash.
+ */
+async function workspaceCompat(): Promise<WorkspaceCompatConfig | null> {
+  const { getWorkspaceCompatConfig } = await import("@/lib/user-ai");
+  try {
+    return await getWorkspaceCompatConfig();
+  } catch (err) {
+    throw new AIConfigError(
+      `OpenAI-compatible endpoint settings are not usable: ${
+        err instanceof Error ? err.message : "invalid base URL"
+      }. Fix them in Settings → System vault.`
+    );
+  }
+}
 
 export type ResolvedAi = {
   provider: "megahai" | "openai";
@@ -20,7 +40,40 @@ export type ResolvedAi = {
 
 /** Resolve which provider/key/model a call should use for this user. */
 export async function resolveAi(userId?: string | null): Promise<ResolvedAi> {
-  const { getSetting } = await import("@/lib/settings");
+  const { getSetting, getSharedKeyMode } = await import("@/lib/settings");
+
+  // Workspace master switch (Settings → System vault → Shared AI key mode):
+  //  - ON  → every AI call uses the workspace provider for every account;
+  //          personal keys are paused while it is on. The workspace provider
+  //          is the OpenAI-compatible endpoint from System vault when one is
+  //          configured (OPENAI_COMPAT_*), otherwise the shared MegahAI key.
+  //  - OFF → the shared key is never used; each user runs on their own key.
+  if ((await getSharedKeyMode()) === "on") {
+    const compat = await workspaceCompat();
+    if (compat) {
+      return {
+        provider: "openai",
+        baseUrl: compat.baseUrl,
+        apiKey: compat.apiKey,
+        model: compat.model,
+        byok: false,
+      };
+    }
+    const sharedKey = await getSetting("MEGAHAI_API_KEY");
+    if (!sharedKey) {
+      throw new AIConfigError(
+        "Shared AI key is ON, but no shared key is saved. Add it in Settings → System vault → MegahAI API Key, or add an OpenAI-compatible endpoint (base URL + key) there, or turn Shared AI key off."
+      );
+    }
+    return {
+      provider: "megahai",
+      baseUrl: MEGAHAI_BASE_URL,
+      apiKey: sharedKey,
+      model: (await getSetting("MEGAHAI_MODEL")) || DEFAULT_MEGAHAI_MODEL,
+      byok: false,
+    };
+  }
+
   if (userId) {
     const { getStoredAiConfig, normalizeBaseUrl, decryptStoredKey, DEFAULT_OPENAI_MODEL } =
       await import("@/lib/user-ai");
@@ -41,23 +94,24 @@ export async function resolveAi(userId?: string | null): Promise<ResolvedAi> {
       };
     }
   }
-  const key = await getSetting("MEGAHAI_API_KEY");
-  if (!key) {
-    throw new AIConfigError(
-      "MEGAHAI_API_KEY is not set. Add it in Settings or as an env var."
-    );
-  }
-  return {
-    provider: "megahai",
-    baseUrl: MEGAHAI_BASE_URL,
-    apiKey: key,
-    model: (await getSetting("MEGAHAI_MODEL")) || DEFAULT_MEGAHAI_MODEL,
-    byok: false,
-  };
+
+  throw new AIConfigError(
+    "Shared AI key is OFF and no personal key is saved. Add your own key in Settings → AI, or turn Shared AI key on in Settings → System vault."
+  );
 }
 
 /** Model a call will use (BYOK model for BYOK users, else MegahAI setting). */
 export async function getModel(userId?: string | null): Promise<string> {
+  const { getSetting, getSharedKeyMode } = await import("@/lib/settings");
+  if ((await getSharedKeyMode()) === "on") {
+    try {
+      const compat = await workspaceCompat();
+      if (compat) return compat.model;
+    } catch {
+      /* invalid compat settings — resolveAi reports them when the call runs */
+    }
+    return (await getSetting("MEGAHAI_MODEL")) || DEFAULT_MEGAHAI_MODEL;
+  }
   if (userId) {
     const { getStoredAiConfig, DEFAULT_OPENAI_MODEL } = await import("@/lib/user-ai");
     const stored = await getStoredAiConfig(userId);
@@ -65,7 +119,6 @@ export async function getModel(userId?: string | null): Promise<string> {
       return stored.model?.trim() || DEFAULT_OPENAI_MODEL;
     }
   }
-  const { getSetting } = await import("@/lib/settings");
   return (await getSetting("MEGAHAI_MODEL")) || DEFAULT_MEGAHAI_MODEL;
 }
 
@@ -85,6 +138,30 @@ export async function getAiProviderInfo(
 ): Promise<{ provider: "megahai" | "openai"; model: string }> {
   const resolved = await resolveAi(userId);
   return { provider: resolved.provider, model: resolved.model };
+}
+
+/**
+ * Session id for OpenAI-compatible gateways that require one on chat calls.
+ * opencode.ai's inference gateway answers 400 MissingSessionID unless the
+ * request carries `x-opencode-session`; one stable id per server process
+ * keeps its routing/caching happy. Sent only to that host.
+ */
+const OPENCODE_SESSION_ID = crypto.randomUUID();
+
+/** Headers for an OpenAI-compatible chat call (auth + gateway extras). */
+export function providerHeaders(baseUrl: string, apiKey: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${apiKey}`,
+  };
+  try {
+    if (/(^|\.)opencode\.ai$/i.test(new URL(baseUrl).hostname)) {
+      headers["x-opencode-session"] = OPENCODE_SESSION_ID;
+    }
+  } catch {
+    /* unparsable base URL — caller reports it */
+  }
+  return headers;
 }
 
 export type ChatContentPart =
@@ -109,8 +186,15 @@ export class AIConfigError extends Error {}
  */
 export function aiErrorMessage(err: unknown): string {
   const msg = err instanceof Error ? err.message : "";
+  // Shared-key mode messages are already plain, actionable sentences.
+  if (msg.startsWith("Shared AI key is")) return msg;
   if (msg.includes("Your OpenAI-compatible API key is missing")) {
     return "Your OpenAI-compatible API key is missing. Add it in Settings.";
+  }
+  // Other config errors are already plain, actionable sentences.
+  if (err instanceof AIConfigError) return msg;
+  if (/returned an empty response/i.test(msg)) {
+    return "The AI model returned no text — a reasoning model can spend the whole reply budget on hidden thinking. Retry, or pick a different model in Settings.";
   }
   if (msg.includes("MEGAHAI_API_KEY is not set")) {
     return "No MegahAI API key is set. Add one in Settings → MegahAI API Key.";
@@ -161,36 +245,40 @@ export async function chat(
 ): Promise<string> {
   const resolved = await resolveAi(opts.userId);
   const mdl = opts.model ?? resolved.model;
+  const baseMax = opts.maxTokens ?? 2000;
 
-  const res = await fetch(`${resolved.baseUrl}/chat/completions`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${resolved.apiKey}`,
-    },
-    body: JSON.stringify({
-      model: mdl,
-      messages,
-      temperature: opts.temperature ?? 1.0,
-      max_tokens: opts.maxTokens ?? 2000,
-      stream: false,
-    }),
-    signal: AbortSignal.timeout(opts.timeoutMs ?? 120_000),
-  });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const maxTokens = attempt === 0 ? baseMax : Math.min(baseMax * 2, 8192);
+    const res = await fetch(`${resolved.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: providerHeaders(resolved.baseUrl, resolved.apiKey),
+      body: JSON.stringify({
+        model: mdl,
+        messages,
+        temperature: opts.temperature ?? 1.0,
+        max_tokens: maxTokens,
+        stream: false,
+      }),
+      signal: AbortSignal.timeout(opts.timeoutMs ?? 120_000),
+    });
 
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(
-      `${resolved.provider} API error ${res.status} (model ${mdl}): ${body.slice(0, 500) || res.statusText}`
-    );
-  }
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      throw new Error(
+        `${resolved.provider} API error ${res.status} (model ${mdl}): ${body.slice(0, 500) || res.statusText}`
+      );
+    }
 
-  const data = await res.json();
-  const content = data?.choices?.[0]?.message?.content;
-  if (typeof content !== "string" || !content.trim()) {
+    const data = await res.json();
+    const choice = data?.choices?.[0];
+    const content = choice?.message?.content;
+    if (typeof content === "string" && content.trim()) return content;
+    // Reasoning models can spend the whole output budget on hidden reasoning
+    // and return empty content — retry once with double the budget.
+    if (attempt === 0) continue;
     throw new Error(`${resolved.provider} API returned an empty response.`);
   }
-  return content;
+  throw new Error(`${resolved.provider} API returned an empty response.`);
 }
 
 /**
@@ -205,10 +293,7 @@ export async function* chatStream(
 
   const res = await fetch(`${resolved.baseUrl}/chat/completions`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${resolved.apiKey}`,
-    },
+    headers: providerHeaders(resolved.baseUrl, resolved.apiKey),
     body: JSON.stringify({
       model: mdl,
       messages,

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
-import { snapshotDocVersion } from "@/lib/docgen";
+import { saveDocWithSnapshot } from "@/lib/docgen";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -42,7 +42,9 @@ export async function POST(
     return NextResponse.json({ error: "Version not found." }, { status: 404 });
   }
 
-  // Snapshot the live content first — the restore itself becomes revertible.
+  // Snapshot the live content + write the restored content in one locked
+  // transaction (see saveDocWithSnapshot) — the restore is revertible and
+  // concurrent saves can't collide.
   const doc = await prisma.document.findUnique({
     where: { id },
     select: { ideaId: true, kind: true },
@@ -50,15 +52,14 @@ export async function POST(
   if (!doc) {
     return NextResponse.json({ error: "Document not found." }, { status: 404 });
   }
-  await snapshotDocVersion(doc.ideaId, doc.kind);
-
-  const updated = await prisma.document.update({
-    where: { id },
-    data: { content: version.content },
-    select: { id: true, kind: true, content: true, updatedAt: true },
-  });
+  const { doc: updated } = await saveDocWithSnapshot(doc.ideaId, doc.kind, version.content);
   return NextResponse.json({
-    doc: updated,
+    doc: {
+      id: updated.id,
+      kind: updated.kind,
+      content: updated.content,
+      updatedAt: updated.updatedAt,
+    },
     restoredFrom: version.version,
   });
 }

@@ -1,64 +1,51 @@
 import { NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { scanKeyword } from "@/lib/hunter/scraper";
-import {
-  rankScan,
-  recordSnapshots,
-  playUpdatedString,
-  type RankedOpportunity,
-} from "@/lib/hunter/persistScan";
-import { COMPOSITE_WEIGHTS } from "@/lib/hunter/composite";
+import { rankScan, persistScanResults } from "@/lib/hunter/persistScan";
 import { loadWatchlistKeywords } from "@/lib/hunter/watchlist-keywords";
+import {
+  readWatchlistRuns,
+  recordWatchlistRun,
+} from "@/lib/hunter/watchlist-runs";
 import { requireUser } from "@/lib/auth";
 import { sweepStaleJobs } from "@/lib/scan-jobs";
-import { getSetting, setSetting } from "@/lib/settings";
 import { verifyCronAuth } from "@/lib/cron-auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
+// One invocation scans at most PAIR_CONCURRENCY (user × keyword) pairs at a
+// time and stops starting new pairs once TIME_BUDGET_MS has elapsed, so it
+// always returns a response (listing the leftover `pending` keywords)
+// instead of being killed at the 300s function limit.
+const PAIR_CONCURRENCY = 2;
+const TIME_BUDGET_MS = 220 * 1000;
+
+function isUniqueViolation(err: unknown): boolean {
+  return err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002";
+}
+
 /**
  * POST /api/hunter/watchlist — run the daily automatic watchlist scans.
  * Runs one scan per seed keyword for every user, skipping keywords already
  * scanned in the last 20 hours. Keywords are user-editable in Settings /
  * the Hunter dashboard and fall back to the hardcoded defaults.
+ * Optional body { keywords: [...] } filters to a batch (the daily cron calls
+ * the endpoint in batches of 2 keywords).
  */
-
-/**
- * Parse the numeric floor out of a Play Store installs string like
- * "5,000,000+" (→ 5000000n). The "+" means "at least", so the parsed
- * number is the floor. Returns null when there is no parseable number.
- */
-function parseInstallsMin(installs: string | null | undefined): bigint | null {
-  if (!installs) return null;
-  const digits = installs.replace(/[^\d]/g, "");
-  if (!digits) return null;
-  return BigInt(digits);
-}
-
-/** Record the outcome of a watchlist run so GET can report it. */
-async function recordLastRun(ok: boolean, error?: string): Promise<void> {
-  try {
-    const payload: { ok: boolean; at: string; error?: string } = {
-      ok,
-      at: new Date().toISOString(),
-    };
-    if (error) payload.error = error;
-    await setSetting("WATCHLIST_LAST_RUN", JSON.stringify(payload));
-  } catch (err) {
-    // Run logging must never take down the scan itself.
-    console.error("[watchlist] recordLastRun failed:", err instanceof Error ? err.message : err);
-  }
-}
-
 export async function POST(req: Request) {
   // Read the raw body once: it feeds both the signature check (body-bound
   // format hashes the exact bytes) and the keyword parsing below.
   const rawBody = await req.text();
 
   if (!(await verifyCronAuth(req, rawBody))) {
-    await recordLastRun(false, "Unauthorized");
+    await recordWatchlistRun({
+      ok: false,
+      at: new Date().toISOString(),
+      error: "Unauthorized",
+    });
     return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
   }
 
@@ -66,7 +53,12 @@ export async function POST(req: Request) {
 
   const users = await prisma.user.findMany({ select: { id: true } });
   if (!users.length) {
-    await recordLastRun(true);
+    await recordWatchlistRun({
+      ok: true,
+      at: new Date().toISOString(),
+      scanned: 0,
+      keywords: [],
+    });
     return NextResponse.json({ ok: true, scanned: 0, note: "no users yet" });
   }
 
@@ -85,7 +77,11 @@ export async function POST(req: Request) {
         const wanted = new Set(body.keywords.map((k: unknown) => String(k)));
         keywords = effectiveKeywords.filter((k) => wanted.has(k));
         if (!keywords.length) {
-          await recordLastRun(false, "No matching keywords");
+          await recordWatchlistRun({
+            ok: false,
+            at: new Date().toISOString(),
+            error: "No matching keywords",
+          });
           return NextResponse.json({ error: "No matching keywords." }, { status: 400 });
         }
       }
@@ -95,184 +91,117 @@ export async function POST(req: Request) {
   }
 
   const since = new Date(Date.now() - 20 * 3600 * 1000);
-  let scanned = 0;
+  const startedAt = Date.now();
   const errors: string[] = [];
+  const pending = new Set<string>();
+  let scanned = 0;
 
+  // Every (user, keyword) pair is independent — the pool below runs a
+  // couple at a time, each scan being ~5s now.
+  const pairs: { userId: string; keyword: string }[] = [];
   for (const user of users) {
-    for (const keyword of keywords) {
-      try {
-        const recent = await prisma.scanJob.findFirst({
-          where: { userId: user.id, keyword, createdAt: { gte: since } },
-        });
-        if (recent) continue;
+    for (const keyword of keywords) pairs.push({ userId: user.id, keyword });
+  }
 
-        const job = await prisma.scanJob.create({
-          data: {
-            keyword,
-            status: "running",
-            startedAt: new Date(),
-            userId: user.id,
-          },
-        });
+  async function scanPair(userId: string, keyword: string): Promise<void> {
+    const recent = await prisma.scanJob.findFirst({
+      where: { userId, keyword, createdAt: { gte: since } },
+      select: { id: true },
+    });
+    if (recent) return;
 
-        try {
-          const details = await scanKeyword(keyword, 30, 20);
-          const ranked = await rankScan(keyword, details);
-          // Dedupe: re-scanning a keyword must not create duplicate rows for
-          // the same app. Update the existing opportunity (fresh score,
-          // re-link to this job) instead, preserving the user's bookmark.
-          const toRow = (s: RankedOpportunity) => ({
-            appId: s.detail.appId,
-            title: s.detail.title,
-            rating:
-              s.detail.score != null && Number.isFinite(Number(s.detail.score))
-                ? Number(s.detail.score)
-                : null,
-            installs: s.detail.installs ?? null,
-            installsMin: parseInstallsMin(s.detail.installs),
-            reviewsCount: Number.isFinite(Number(s.detail.reviews ?? 0))
-              ? BigInt(Number(s.detail.reviews ?? 0))
-              : BigInt(0),
-            // Defence in depth: compositeScore already guards NaN, but a
-            // NaN Float here would fail the whole keyword's persist.
-            score: Number.isFinite(s.composite.score) ? s.composite.score : 0,
-            category: s.detail.genre ?? null,
-            summary: s.summary,
-            thumbnail: s.detail.icon ?? null,
-            url: `https://play.google.com/store/apps/details?id=${s.detail.appId}`,
-            breakdown: JSON.stringify({
-              legacy: { ...s.legacy.breakdown, opportunity: s.legacy.opportunity },
-              legacyGapScore: s.legacy.opportunity,
-              composite: {
-                score: s.composite.score,
-                components: s.composite.components,
-                weights: COMPOSITE_WEIGHTS,
-                confidence: s.composite.confidence,
-                confidenceNote: s.composite.confidenceNote,
-                missing: s.composite.missing,
-              },
-              wedge: s.wedge,
-              velocity: s.velocity,
-              isRising: s.isRising,
-            }),
-            offersIap: s.detail.offersIAP ?? null,
-            containsAds: s.detail.adSupported ?? null,
-            priceText: s.detail.priceText ?? null,
-            playUpdated: playUpdatedString(s.detail),
-            velocityPerDay: Number.isFinite(s.velocity.perDay)
-              ? s.velocity.perDay
-              : null,
-            deltaRatings30: Number.isFinite(s.velocity.delta30)
-              ? s.velocity.delta30
-              : null,
-            isRising: s.isRising,
-          });
-          // Dedupe ranked by appId first (scraper can return the same app twice).
-          const seenWl = new Set<string>();
-          const uniqueRankedWl = ranked.filter((s) => {
-            if (seenWl.has(s.detail.appId)) return false;
-            seenWl.add(s.detail.appId);
-            return true;
-          });
-          const existing = await prisma.opportunity.findMany({
-            where: {
-              appId: { in: uniqueRankedWl.map((s) => s.detail.appId) },
-              scanJob: { userId: user.id, keyword },
-            },
-            select: { id: true, appId: true },
-          });
-          // Collapse duplicate existing rows per appId to avoid P2002.
-          const existingIds = new Map<string, string>();
-          const dupIdsWl: string[] = [];
-          for (const e of existing) {
-            if (existingIds.has(e.appId)) dupIdsWl.push(e.id);
-            else existingIds.set(e.appId, e.id);
-          }
-          if (dupIdsWl.length > 0) {
-            await prisma.opportunityAnalysis.deleteMany({ where: { opportunityId: { in: dupIdsWl } } });
-            await prisma.opportunity.deleteMany({ where: { id: { in: dupIdsWl } } });
-          }
-          const creates: ({ scanJobId: string } & ReturnType<typeof toRow>)[] = [];
-          for (const s of uniqueRankedWl) {
-            const row = toRow(s);
-            const id = existingIds.get(s.detail.appId);
-            if (id) {
-              // Relation form, not the scanJobId scalar: the scalar is
-              // rejected by the deployed client's update validation
-              // ("Unknown argument `scanJobId`, did you mean `scanJob`?").
-              await prisma.opportunity.update({
-                where: { id },
-                data: { scanJob: { connect: { id: job.id } }, ...row },
-              });
-            } else {
-              creates.push({ scanJobId: job.id, ...row });
-            }
-          }
-          if (creates.length > 0) {
-            await prisma.opportunity.createMany({ data: creates });
-          }
-          // Today's snapshot + score history for the sparkline.
-          // Best-effort — history recording must never break a scan.
-          await recordSnapshots(uniqueRankedWl, keyword);
-          try {
-            await prisma.opportunityScoreHistory.createMany({
-              data: uniqueRankedWl.map((s) => ({
-                userId: user.id,
-                appId: s.detail.appId,
-                score: s.composite.score,
-                scanJobId: job.id,
-              })),
-            });
-          } catch (histErr) {
-            console.warn(`[watchlist] score history recording failed for ${keyword}:`, histErr);
-          }
-          await prisma.scanJob.update({
-            where: { id: job.id },
-            data: {
-              status: "completed",
-              resultsCount: ranked.length,
-              finishedAt: new Date(),
-            },
-          });
-          scanned++;
-        } catch (err) {
-          await prisma.scanJob.update({
-            where: { id: job.id },
-            data: {
-              status: "failed",
-              error: err instanceof Error ? err.message : "Scan failed",
-              finishedAt: new Date(),
-            },
-          });
-          errors.push(`${keyword}: ${err instanceof Error ? err.message : "failed"}`);
-        }
-      } catch (err) {
-        errors.push(`${keyword}: ${err instanceof Error ? err.message : "failed"}`);
-      }
+    let job: { id: string };
+    try {
+      job = await prisma.scanJob.create({
+        data: { keyword, status: "running", startedAt: new Date(), userId },
+        select: { id: true },
+      });
+    } catch (err) {
+      // A manual scan or sibling batch already owns this pair — the partial
+      // unique index (one running job per user+keyword) makes the claim
+      // atomic. Skip instead of double-scanning.
+      if (isUniqueViolation(err)) return;
+      throw err;
+    }
+
+    try {
+      const details = await scanKeyword(keyword, 30, 20);
+      const ranked = await rankScan(keyword, details);
+      // Shared persist with the manual scan route: dedupe, update in place,
+      // snapshots + score history, batched.
+      await persistScanResults(job.id, userId, keyword, ranked);
+      await prisma.scanJob.update({
+        where: { id: job.id },
+        data: {
+          status: "completed",
+          resultsCount: ranked.length,
+          finishedAt: new Date(),
+        },
+      });
+      scanned++;
+    } catch (err) {
+      await prisma.scanJob.update({
+        where: { id: job.id },
+        data: {
+          status: "failed",
+          error: err instanceof Error ? err.message : "Scan failed",
+          finishedAt: new Date(),
+        },
+      });
+      errors.push(`${keyword}: ${err instanceof Error ? err.message : "failed"}`);
     }
   }
 
+  // Worker pool: bounded concurrency + a wall-clock budget. When the budget
+  // runs out the remaining pairs are reported as `pending` (the caller can
+  // retry them later) instead of the function being killed mid-scan.
+  let cursor = 0;
+  async function worker(): Promise<void> {
+    for (;;) {
+      if (Date.now() - startedAt > TIME_BUDGET_MS && cursor < pairs.length) {
+        pending.add(pairs[cursor++].keyword);
+        continue;
+      }
+      const idx = cursor++;
+      if (idx >= pairs.length) return;
+      const pair = pairs[idx];
+      try {
+        await scanPair(pair.userId, pair.keyword);
+      } catch (err) {
+        errors.push(`${pair.keyword}: ${err instanceof Error ? err.message : "failed"}`);
+      }
+    }
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(PAIR_CONCURRENCY, pairs.length) }, () => worker())
+  );
+
   const ok = errors.length === 0;
-  await recordLastRun(ok, ok ? undefined : errors[0]);
-  return NextResponse.json({ ok, scanned, errors: errors.slice(0, 10) });
+  const pendingList = [...pending];
+  await recordWatchlistRun({
+    ok,
+    at: new Date().toISOString(),
+    ...(ok ? {} : { error: errors[0] }),
+    scanned,
+    keywords,
+    ...(pendingList.length ? { pending: pendingList } : {}),
+  });
+  return NextResponse.json({
+    ok,
+    scanned,
+    errors: errors.slice(0, 10),
+    ...(pendingList.length ? { pending: pendingList } : {}),
+  });
 }
 
 /**
- * GET /api/hunter/watchlist — report the outcome of the most recent
- * watchlist run. Signed-in users only; lastRun is null if none recorded.
+ * GET /api/hunter/watchlist — the recent watchlist run history (newest
+ * first). Signed-in users only; lastRun is null if none recorded.
  */
 export async function GET(req: Request) {
   const auth = await requireUser(req);
   if ("response" in auth) return auth.response;
 
-  const raw = await getSetting("WATCHLIST_LAST_RUN");
-  let lastRun: unknown = null;
-  if (raw) {
-    try {
-      lastRun = JSON.parse(raw);
-    } catch {
-      lastRun = null;
-    }
-  }
-  return NextResponse.json({ ok: true, lastRun });
+  const runs = await readWatchlistRuns();
+  return NextResponse.json({ ok: true, lastRun: runs[0] ?? null, runs });
 }

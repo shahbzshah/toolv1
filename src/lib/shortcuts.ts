@@ -45,7 +45,7 @@ export const SHORTCUT_LIST: ShortcutDef[] = [
   { keys: "?", label: "Show this shortcut help" },
   { keys: "g then d", label: "Go to Docs for the current idea" },
   { keys: "g then e", label: "Go to Export for the current idea" },
-  { keys: "g then h", label: "Go to History" },
+  { keys: "g then h", label: "Go to Projects" },
   { keys: "g then r", label: "Go to Refine for the current project" },
   { keys: "Esc", label: "Close any open panel, dialog, or menu" },
   { keys: "Enter", label: "Send message (Refine chat) — Shift+Enter for a new line" },

@@ -2,10 +2,10 @@
 
 import Link from "next/link";
 
-export const PIPELINE_STEPS = ["Hunter", "Refine", "Design", "Docs", "Export"] as const;
+export const PIPELINE_STEPS = ["Ideas", "Refine", "Design", "Docs", "Export"] as const;
 
 /** Icons per stage (Material Symbols names), shared with the mobile drawer. */
-export const STEP_ICONS = ["radar", "tune", "dashboard_customize", "description", "ios_share"] as const;
+export const STEP_ICONS = ["lightbulb", "tune", "dashboard_customize", "description", "ios_share"] as const;
 
 export type PipelineStepperProps = {
   /** 0-based index of the active stage. */
@@ -82,5 +82,20 @@ export function pipelineStepFromPath(pathname: string): number {
   if (pathname.startsWith("/docs")) return 3;
   if (pathname.startsWith("/export")) return 4;
   if (pathname.startsWith("/history")) return 5;
+  if (pathname.startsWith("/projects")) return 5;
   return 0;
+}
+
+/**
+ * Same as pipelineStepFromPath, but null on the Scout surfaces (Home, Ideas,
+ * Crawlers, Rooms) — those are not pipeline stages, so AppHeader hides the
+ * "Stage x of 5" pill, the floating steps dock and the drawer pipeline block
+ * there instead of pretending the page is "Stage 1 · Hunter".
+ */
+export function pipelineStageOrNull(pathname: string): number | null {
+  if (pathname === "/") return null;
+  if (pathname.startsWith("/ideas")) return null;
+  if (pathname.startsWith("/crawlers")) return null;
+  if (pathname.startsWith("/rooms")) return null;
+  return pipelineStepFromPath(pathname);
 }

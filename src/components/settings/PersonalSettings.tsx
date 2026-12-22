@@ -322,6 +322,7 @@ function SecurityPanel() {
 function AiPanel() {
   const [loading, setLoading] = useState(true);
   const [provider, setProvider] = useState<"megahai" | "openai">("megahai");
+  const [sharedMode, setSharedMode] = useState<"on" | "off">("off");
   const [baseUrl, setBaseUrl] = useState("");
   const [model, setModel] = useState("");
   const [apiKey, setApiKey] = useState("");
@@ -337,12 +338,13 @@ function AiPanel() {
     (async () => {
       try {
         const res = await apiFetch("/api/me/ai-config");
-        const json = (await res.json().catch(() => ({}))) as { config?: AiConfig };
+        const json = (await res.json().catch(() => ({}))) as { config?: AiConfig; sharedMode?: string };
         if (res.ok && json.config) {
           setProvider(json.config.provider);
           setBaseUrl(json.config.baseUrl || "");
           setModel(json.config.model || "");
           setHasKey(json.config.hasKey);
+          setSharedMode(json.sharedMode === "on" ? "on" : "off");
         }
         apiFetch("/api/usage")
           .then((r) => r.json())
@@ -367,7 +369,7 @@ function AiPanel() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ provider, baseUrl, model, apiKey: apiKey || undefined }),
       });
-      const json = (await res.json().catch(() => ({}))) as { error?: string; config?: AiConfig };
+      const json = (await res.json().catch(() => ({}))) as { error?: string; config?: AiConfig; sharedMode?: string };
       if (!res.ok) throw new Error(json.error || "Could not save.");
       if (json.config) {
         setProvider(json.config.provider);
@@ -375,10 +377,17 @@ function AiPanel() {
         setBaseUrl(json.config.baseUrl || "");
         setModel(json.config.model || "");
       }
+      const modeNow = json.sharedMode === "on" ? "on" : sharedMode;
+      if (json.sharedMode) setSharedMode(modeNow);
       setApiKey("");
       setNotice({
         kind: "ok",
-        text: provider === "openai" ? "Saved. AI calls now run on your own endpoint and key." : "Saved. AI calls now run on the shared app key.",
+        text:
+          modeNow === "on"
+            ? "Saved. Shared AI key is ON — AI calls use the workspace's provider until an admin changes it in Settings → System vault."
+            : provider === "openai"
+              ? "Saved. AI calls now run on your own endpoint and key."
+              : "Saved. Shared AI key is OFF — add your own key above, otherwise AI steps will ask for one.",
       });
     } catch (err) {
       setNotice({ kind: "error", text: err instanceof Error ? err.message : "Could not save." });
@@ -400,7 +409,13 @@ function AiPanel() {
       setApiKey("");
       setHasKey(false);
       setTestResult(null);
-      setNotice({ kind: "ok", text: "Removed. AI calls now run on the shared app key." });
+      setNotice({
+        kind: "ok",
+        text:
+          sharedMode === "on"
+            ? "Removed. AI calls still use the shared app key."
+            : "Removed. Shared AI key is OFF, so AI steps will ask for a key until you save one or an admin turns the shared key on.",
+      });
     } catch {
       setNotice({ kind: "error", text: "Could not remove the configuration." });
     } finally {
@@ -461,9 +476,21 @@ function AiPanel() {
             Use the shared MegahAI app key or bring your own OpenAI-compatible endpoint. Your key is stored encrypted and never shown again.
           </p>
         </div>
+        <div
+          role="status"
+          className={`rounded-md border px-3 py-2.5 text-sm ${
+            sharedMode === "on"
+              ? "border-score-high/30 bg-score-high/10 text-score-high"
+              : "border-score-medium/30 bg-score-medium/10 text-score-medium"
+          }`}
+        >
+          {sharedMode === "on"
+            ? "Shared AI key is ON — every AI call uses the workspace's provider (the shared MegahAI key, or the OpenAI-compatible endpoint an admin saved in Settings → System vault). Personal keys are paused; an admin can change this in Settings → System vault."
+            : "Shared AI key is OFF — AI calls (Refine chat, Docs, Design) run on your own key. Save one below, or an admin can turn the shared key on in Settings → System vault."}
+        </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2" role="group" aria-label="AI provider">
-          {providerBtn("megahai", "Shared app key (MegahAI)", "Default. Counts toward the daily AI cap.")}
-          {providerBtn("openai", "OpenAI-compatible (own key)", "Your endpoint, your bill, no shared cap.")}
+          {providerBtn("megahai", "Shared app key (MegahAI)", "Uses the workspace's shared key — needs Shared AI key ON.")}
+          {providerBtn("openai", "OpenAI-compatible (own key)", "Your endpoint, your bill, no shared cap. Used while Shared AI key is OFF; for every account, set a workspace endpoint in Settings → System vault.")}
         </div>
         {provider === "openai" && (
           <>
@@ -510,7 +537,7 @@ function AiPanel() {
       {confirmRemove && (
         <ConfirmDialog
           title="Remove your AI key?"
-          message="Your OpenAI-compatible endpoint and key will be deleted. AI calls will fall back to the shared app key."
+          message="Your OpenAI-compatible endpoint and key will be deleted. AI calls then follow the workspace's Shared AI key setting."
           confirmLabel="Remove key"
           onCancel={() => setConfirmRemove(false)}
           onConfirm={() => void removeConfig()}

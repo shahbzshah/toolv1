@@ -76,7 +76,7 @@ export default function LoginPage() {
         </div>
         <h1 className="mt-5 font-serif text-2xl">Welcome back</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Sign in to your Opportunity Hunter.
+          Sign in to your Ideas App.
         </p>
         {error && (
           <p

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
-import { snapshotDocVersion } from "@/lib/docgen";
+import { saveDocWithSnapshot } from "@/lib/docgen";
 import { trackEvent } from "@/lib/analytics";
 
 export const runtime = "nodejs";
@@ -64,13 +64,8 @@ export async function POST(req: Request) {
     `- Platform: ${project.platform ?? "AI decides"}`,
   ].join("\n");
 
-  await snapshotDocVersion(ideaId, "REFINED_BRIEF").catch(() => null);
-  const doc = await prisma.document.upsert({
-    where: { ideaId_kind: { ideaId, kind: "REFINED_BRIEF" } },
-    create: { ideaId, kind: "REFINED_BRIEF", content },
-    update: { content },
-    select: { id: true, kind: true, content: true, updatedAt: true },
-  });
+  // Snapshot + write in one locked transaction (see saveDocWithSnapshot).
+  const { doc } = await saveDocWithSnapshot(ideaId, "REFINED_BRIEF", content);
   await prisma.idea.update({
     where: { id: ideaId },
     data: { status: "approved" },

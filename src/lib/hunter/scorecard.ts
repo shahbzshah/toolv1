@@ -15,6 +15,7 @@
 
 import type { EvidencePacket } from "./evidence";
 import { verifyQuote } from "./reviewMining";
+import { dedupeUnknowns } from "./unknowns";
 
 export type CriterionValue = number | "Unknown";
 
@@ -124,7 +125,10 @@ export function validateScorecard(
     finalVerdict = "CONDITIONAL";
   }
 
-  const unknowns = [...new Set([...strList(r.unknowns), ...packet.unknowns])];
+  // Canonical STANDING_UNKNOWNS first; the model's own unknowns only when
+  // they cover a topic the canonical list doesn't. Its paraphrases of the
+  // same four topics used to render a second time (exact-string Set dedupe).
+  const unknowns = dedupeUnknowns([...packet.unknowns, ...strList(r.unknowns)], "first");
 
   return {
     demand: core[0],

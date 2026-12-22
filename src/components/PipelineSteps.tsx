@@ -38,25 +38,26 @@ export default function PipelineSteps({ steps, size = "full" }: PipelineStepsPro
       {steps.map((step, i) => {
         const state =
           i === currentIdx ? "current" : step.done ? "done" : "todo";
-        return (
-          <Link
-            key={step.key}
-            href={step.href}
-            title={step.detail ? `${step.label}: ${step.detail}` : step.label}
-            className={`inline-flex items-center gap-1.5 rounded-md border font-mono font-medium uppercase tracking-[0.08em] transition-colors ${pill} ${
-              state === "current"
-                ? "border-primary-hover bg-primary text-primary-foreground"
-                : state === "done"
-                  ? "border-border bg-muted text-muted-foreground hover:text-foreground"
-                  : "border-border bg-card text-muted-foreground/70 hover:text-foreground"
-            }`}
-          >
+        const cls = `inline-flex items-center gap-1.5 rounded-md border font-mono font-medium uppercase tracking-[0.08em] transition-colors ${pill} ${
+          state === "current"
+            ? "border-primary-hover bg-primary text-primary-foreground"
+            : state === "done"
+              ? "border-border bg-muted text-muted-foreground hover:text-foreground"
+              : "cursor-not-allowed border-border bg-card text-muted-foreground/50"
+        }`;
+        const inner = (
+          <>
             {state === "done" && (
               <span
                 className="material-symbols text-[13px] leading-none text-score-high"
                 aria-hidden
               >
                 check
+              </span>
+            )}
+            {state === "todo" && (
+              <span className="material-symbols text-[13px] leading-none" aria-hidden>
+                lock
               </span>
             )}
             <span>{i + 1}</span>
@@ -67,6 +68,31 @@ export default function PipelineSteps({ steps, size = "full" }: PipelineStepsPro
                 {step.detail}
               </span>
             )}
+          </>
+        );
+        // The pipeline walks in order: later steps stay locked until the
+        // current one is finished (same rule as the header stepper).
+        if (state === "todo") {
+          const waitingOn = steps[currentIdx]?.label ?? "the previous step";
+          return (
+            <span
+              key={step.key}
+              className={cls}
+              aria-disabled="true"
+              title={`${step.label} — locked until ${waitingOn} is done`}
+            >
+              {inner}
+            </span>
+          );
+        }
+        return (
+          <Link
+            key={step.key}
+            href={step.href}
+            title={step.detail ? `${step.label}: ${step.detail}` : step.label}
+            className={cls}
+          >
+            {inner}
           </Link>
         );
       })}

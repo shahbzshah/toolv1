@@ -4,6 +4,7 @@ import { chatJson, AIConfigError } from "@/lib/ai";
 import { requireUser } from "@/lib/auth";
 import { checkAiAccess } from "@/lib/ai-quota";
 import { estimateTokens, logAiUsage } from "@/lib/usage";
+import { resolveUploadContents } from "@/lib/upload-content";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -60,7 +61,9 @@ export async function POST(req: Request) {
     // batchId (one import = one version). The newest batch is the current
     // version; older batches are previous designs, not evidence about this
     // one. HTML only — screenshots and DESIGN.md carry no screen text.
-    const htmlUploads = project.uploads
+    // Hydrate shared-blob refs (duplicated projects) before reading content.
+    const resolvedUploads = await resolveUploadContents(project.uploads);
+    const htmlUploads = resolvedUploads
       .filter((u) => u.type === "html" && u.content)
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
     if (htmlUploads.length === 0) {

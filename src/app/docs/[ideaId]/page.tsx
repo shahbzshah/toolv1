@@ -1703,19 +1703,31 @@ export default function DocsPage() {
         </section>
       </div>
 
-      {/* Footer navigation */}
+      {/* Footer navigation — Docs is step 4 of 5: Design (step 3) must exist
+          before the pipeline moves on to Export. */}
       <footer className="print-hide mt-6 flex flex-col gap-3 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
         <Link
-          href={`/stitch/${idea.projectId}/${ideaId}`}
+          href={uploads.length > 0 ? `/stitch/${idea.projectId}/${ideaId}` : `/refine/${idea.projectId}/${ideaId}`}
           className="btn-ghost min-h-[44px] w-full justify-center px-4! py-2.5! sm:w-auto"
         >
           <span className="material-symbols text-[18px]">arrow_back</span>
-          <span>Back to Design</span>
+          <span>{uploads.length > 0 ? "Back to Design" : "Back to Refine"}</span>
         </Link>
-        <Link href={`/export/${ideaId}`} className="btn-primary min-h-[44px] w-full justify-center px-6! py-2.5! sm:w-auto">
-          <span>Continue to Export</span>
-          <span className="material-symbols text-[18px]">arrow_forward</span>
-        </Link>
+        {uploads.length > 0 ? (
+          <Link href={`/export/${ideaId}`} className="btn-primary min-h-[44px] w-full justify-center px-6! py-2.5! sm:w-auto">
+            <span>Continue to Export</span>
+            <span className="material-symbols text-[18px]">arrow_forward</span>
+          </Link>
+        ) : (
+          <Link
+            href={`/stitch/${idea.projectId}/${ideaId}`}
+            className="btn-primary min-h-[44px] w-full justify-center px-6! py-2.5! sm:w-auto"
+            title="Design (step 3 of 5) comes before Export"
+          >
+            <span>Continue to Design (step 3 of 5)</span>
+            <span className="material-symbols text-[18px]">arrow_forward</span>
+          </Link>
+        )}
       </footer>
 
       {/* Manual editor popup: view / edit / save any document */}

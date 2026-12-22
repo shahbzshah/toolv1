@@ -12,8 +12,9 @@ attempt and finished the cost cap properly.
 - [x] Phase 0 — dead weight (findings 15, 16, 17) — committed `7a86fa6`; 4 dead-file deletions still disk-only, batch commit pending
 - [~] Phase 1 — security (findings 1, 2, 3, 4, 13) — 1, 2, 3, 13 code-complete + runtime-verified; 4 non-gated half (admin guards) code-complete + verified; 1 awaiting Vercel preview deploy; 4 legacy-branch deletion gated
 - [~] Phase 2 — cost cap (finding 5) — code-complete: all 4 AI routes gated, attempts logged before the call, quota fails closed; **not yet runtime-verified**, not committed
-- [~] Phase 3 — watchlist cluster (findings 11, 7, 6, 8+9, 10) — 11 done (persistScan.ts shared + used by both routes); 7 partially done (manual /scans now checks running job, but check-then-create not atomic + index missing); 6, 8+9, 10 still open
-- [ ] Phase 4 — robustness (findings 12, 14, 18, 19, 20)
+- [x] Phase 3 — watchlist cluster (findings 11, 7, 6, 8+9, 10) — **2026-12-19: all done** (7, 8, 9, 10, 11 then 6 in the follow-up pass: register bootstrap now runs count+create in one transaction under a Postgres advisory lock, P2002 → "already registered").
+- [x] Phase 4 — robustness (findings 12, 14, 18, 19, 20) — **closed 2026-12-19**: 12 (evidence failure marker), 14 (download-filename helper + shared upload blobs via `Upload.contentRef`), 19 (atomic `saveDocWithSnapshot`), 18 + 20 not applicable — the code they described (global HN cache, intake research) was removed with Radar/Intake in `8082c26`; nothing in the tree matches.
+- **Scan speed (2026-12-19):** detail concurrency 5 → 10 + keep-alive agents + timeouts, no wave sleeps, category chart cached (10 min) and warmed while details load, batched DB writes. Measured: 20-app scan ~10 s → **~3.2 s** warm.
 
 ## Log
 
@@ -198,6 +199,104 @@ and writes the `AiUsage` attempt row before the call
 emits `ƒ Middleware 26.9 kB`. Runtime quota check (Settings quota = 1,
 second call 429) **not yet run** — listed as owed.
 
+### 2026-12-19 (follow-up: findings 6, 14, 19 closed; 18 + 20 N/A)
+
+- **#6 admin bootstrap** — `auth/register/route.ts`: `count(isAdmin)` +
+  `create` now run in one `$transaction` under
+  `pg_advisory_xact_lock(hashtext('ideas-app:first-admin-bootstrap'))`, so two
+  racing first sign-ups are serialised (second sees the first admin and stays
+  a normal user). Multi-admin promotion via `/api/admin/users/[id]` is
+  untouched. Same-email race → P2002 caught → "already registered" response.
+  Live: cleared admins, two concurrent registrations → exactly one admin;
+  flags restored afterwards.
+- **#14 export filename + duplicate blob** —
+  - `lib/download-filename.ts`: `safeFilename` / `attachmentHeader` (NFKD
+    accent fold, `[A-Za-z0-9._-]` only, no quotes/CRLF/path, 100-char cap);
+    used by `/api/export/zip`, `/api/projects/[id]/export`, `/api/uploads/zip`
+    (and the existing slug logic stays).
+  - Schema + migration `20261219130000_upload_content_ref`: nullable
+    `Upload.contentRef`. `/api/projects/[id]/duplicate` no longer copies
+    `Upload.content` bytes — the duplicate's row has `content = null`,
+    `contentRef = original (or root holder)`; `lib/upload-content.ts`
+    `resolveUploadContents()` hydrates content from the donor with one
+    batched query (zero extra query when no refs). Wired into every reader:
+    uploads/[id], uploads/zip, preview/[id], design/lint (SQL filter now
+    `content OR contentRef`), design/analyze-coverage, stitch-review, docgen,
+    export-pack, lib/stitch sync. Writers that store fresh content clear the
+    ref. `DELETE /api/uploads` hands the blob to a dependent (heir owns,
+    siblings re-point) before deleting a referenced row.
+  - Live-verified: duplicate row content null + ref → original; `/uploads/[dup]`
+    hydrated; `/preview/[dup]` 200; zip valid PK; lint checks the file;
+    dup-of-dup refs the root; deleting the original promotes the heir and the
+    duplicate stays readable. Fixtures cleaned up.
+- **#19 docs version race** — `lib/docgen.ts`: new `saveDocWithSnapshot()`
+  (snapshot outgoing content + upsert new content in ONE transaction under a
+  per-document advisory lock); `snapshotDocVersion()` also made transactional
+  + locked. All write paths switched: `/api/docs` PUT, docs/generate SSE,
+  docgen deterministic + AI paths, docs/[id]/restore, refine/chat brief,
+  refine/save-brief. Live: two concurrent PUTs → 200/200, versions 1=old,
+  2=first winner, final doc=second save, no duplicate version numbers.
+- **#18 / #20 — not applicable.** The report's "global HN cache rebuild" and
+  "intake research double-run" code no longer exists: the intake routes and
+  Radar code were deleted in `8082c26`; no HN cache table/path exists in the
+  tree (only the atomic in-memory `trendCache`).
+- Verified: `npx tsc --noEmit` clean; `npm run build` green; both migrations
+  applied locally; dev server restarted; `.env` test bypass removed; temp
+  test scripts and fixtures deleted.
+
+### 2026-12-19 (Phase 3 remainder + scan speed)
+
+**Scan speed** (measured on the local app, 20 apps per scan):
+- `hunter/scraper.ts`: detail fetches now run at concurrency 10 with shared
+  keep-alive HTTP(S) agents, a 20 s per-request timeout and 1 retry; the
+  400 ms wave sleeps are gone. Bench: 20 detail pages ~7.1 s → ~2.3–3.8 s;
+  concurrency 20 measured *slower* (Google throttles).
+- Category chart: in-module promise cache (10 min TTL, 50 genres) shared by
+  concurrent scans, and `scanKeyword` warms the modal genre's chart as soon
+  as the first wave of details returns, so it downloads in parallel with the
+  remaining waves. `rankScan` now runs the prior-snapshot query and the
+  chart lookup in parallel.
+- DB writes: `recordSnapshots` is one `$transaction` (was N serial upserts),
+  opportunity updates run in one `$transaction` (was N serial updates).
+- End-to-end: `POST /api/hunter/scans` ~10 s → **~3.2 s** warm (2nd run of a
+  keyword ~3.1 s; the first request also pays dev-server route compile).
+- UI: scan button shows elapsed seconds while the scan runs.
+
+**Findings closed:**
+- **#11 (for real this time):** the duplicated ~110-line persist blocks are
+  gone. `persistScanResults(jobId, userId, keyword, ranked)` in
+  `hunter/persistScan.ts` is the single implementation; both `/scans` and
+  `/watchlist` call it (stricter scan-route null semantics: reviews 0 → null,
+  installsMin > 0 only).
+- **#7:** migration `20261219120000_scan_speed_indexes` adds
+  `@@index([userId, keyword, createdAt])` and a **partial unique index**
+  `ScanJob_running_user_keyword_key` (one running job per user+keyword;
+  duplicate running jobs are settled first). Both routes catch P2002 as
+  "already scanning" (409 on `/scans`, skip on watchlist). Live check:
+  two concurrent POSTs for one keyword → `[409, 200]`.
+- **#8:** watchlist pairs run through a 2-worker pool with a 220 s wall-clock
+  budget; leftover pairs are returned as `pending` instead of being killed
+  at the 300 s limit. A pair already owned by a running job is skipped.
+- **#9:** `WATCHLIST_LAST_RUN` is now an append-capped array of run entries
+  (newest first, max 10) via `hunter/watchlist-runs.ts`; the legacy single
+  object is still read. `GET /watchlist` and `/watchlist/status` return
+  `{ lastRun, runs }` (UI keeps reading `lastRun.ok`).
+- **#10:** `/api/hunter/opportunities` dedupes + sorts + paginates in SQL
+  (window function over a CTE) instead of loading the whole table into JS.
+  Verified on the local DB: 43 rows / 43 unique keys, no page overlap,
+  `%` in `search` is escaped (`ESCAPE '\'`), out-of-range pages return
+  `total` unchanged.
+- **#12:** `getEvidencePacketDetailed` records a failed build in the cache row
+  as `{ __stale: true, error, at }` (10-min retry window, no rebuild storm),
+  logs it, and `/evidence` returns `{ evidence: null, stale: true, error,
+  note }` with the reason. `getEvidencePacket` kept as a thin wrapper for the
+  analyze route.
+
+Verified: `npx tsc --noEmit` clean; `npm run build` green (middleware still
+bundled); migration applied locally; live API checks above. Not runtime-tested
+locally: a signed watchlist cron POST (needs the bot's Ed25519 key) — the
+route compiles and its 401 path records the run history correctly.
+
 ## Findings checklist (from docs/report.md)
 
 ### Must fix
@@ -208,23 +307,23 @@ second call 429) **not yet run** — listed as owed.
 - [~] 5 — AI 200/day cap: 4 routes ungated, failures not counted, fail-open on DB error — **code-complete 2026-12-09:** all 4 routes (`refine/chat`, `refine/draft`, `stitch-prompt`, `intake` upload) gate with `checkAiQuota` after auth; `AiUsage` attempt row written before the call (`logAiUsage` → `completeAiUsage`); `ai-quota.ts` fails closed. Build green. **Owed:** runtime check (quota=1 → second call 429; row count == attempts).
 
 ### Should fix
-- [ ] 6 — register: count-then-create lets two first sign-ups both become admin
-- [~] 7 — manual + cron scans can double-scan one keyword — `/scans` now checks for a running job (findFirst + 409); check-then-create still non-atomic in both routes, and the suggested `@@index([userId, keyword, createdAt])` is missing
-- [ ] 8 — watchlist cron loops all users×keywords in one 300 s request; times out as users grow
-- [ ] 9 — `WATCHLIST_LAST_RUN` overwritten per batch; GET reports last batch as whole run
-- [ ] 10 — opportunities list: `findMany` with no `take`, JS dedupe/sort/slice per request
-- [x] 11 — two ~110-line persist blocks in scans vs watchlist, already diverged — shared `hunter/persistScan.ts` extracted and both routes import from it (rankScan, recordSnapshots, playUpdatedString, RankedOpportunity)
-- [ ] 12 — NicheEvidence cache: parallel rebuilds + every error swallowed to `null`
+- [x] 6 — register: count-then-create lets two first sign-ups both become admin — bootstrap count+create is now one transaction under `pg_advisory_xact_lock('ideas-app:first-admin-bootstrap')`; duplicate-email race (P2002) answered like "already registered". Live: two concurrent sign-ups on an admin-less DB → exactly one admin.
+- [x] 7 — manual + cron scans can double-scan one keyword — partial unique index `ScanJob_running_user_keyword_key` + `@@index([userId, keyword, createdAt])` (migration `20261219120000_scan_speed_indexes`); both routes claim the job atomically (P2002 → 409 / skip). Live: concurrent POSTs → `[409, 200]`
+- [x] 8 — watchlist cron loops all users×keywords in one 300 s request — 2-worker pool + 220 s budget, leftovers reported as `pending`; already-running pairs skipped
+- [x] 9 — `WATCHLIST_LAST_RUN` overwritten per batch; GET reports last batch as whole run — capped run-history array (`hunter/watchlist-runs.ts`), legacy object still read; GET returns `{ lastRun, runs }`
+- [x] 10 — opportunities list: `findMany` with no `take`, JS dedupe/sort/slice per request — dedupe + sort + pagination pushed into SQL (window function CTE); verified on local DB
+- [x] 11 — two ~110-line persist blocks in scans vs watchlist, already diverged — 2026-12-19: `persistScanResults()` in `hunter/persistScan.ts` is now the single implementation; both routes call it (earlier note was premature — the blocks were still inline)
+- [x] 12 — NicheEvidence cache: parallel rebuilds + every error swallowed to `null` — failed builds stored as `{ __stale, error, at }` with a 10-min retry window; `/evidence` surfaces `error` + `stale`
 - [x] 13 — password reset check-then-write (token can be used twice in a race) — `reset-password/route.ts` now claims the token atomically: `updateMany` with guard conditions inside one transaction, proceeds only on `count === 1`
-- [ ] 14 — export filename unsanitized; project duplicate copies the blob
+- [x] 14 — export filename unsanitized; project duplicate copies the blob — `lib/download-filename.ts` (`safeFilename`/`attachmentHeader`: ASCII-only, quote/CRLF/path-proof, capped) used by every download route; project duplicate no longer copies `Upload.content` — rows keep `content = null` + `contentRef` → original (migration `20261219130000_upload_content_ref`), read back via `resolveUploadContents()` in all upload readers; DELETE of a referenced upload promotes a dependent (handoff). Live-verified: dup upload resolves, preview/zip/lint work, dup-of-dup → root, delete handoff survives.
 
 ### Nice to have
 - [ ] 15 — dead files: `vercel.json`, `restart-dev.ps1`, `install*.log` deleted from disk + build verified; commit pending. Unused imports + screenshots done.
 - [x] 16 — `stitch-in/` + `stitch_ideas_app_documentation_generator/` (~1.2 MB reference dumps)
 - [x] 17 — DB-engine pattern map duplicated in `consistency.ts` and `decisions.ts`
-- [ ] 18 — HN cache rebuild not transactional
-- [ ] 19 — docs version snapshot write race
-- [ ] 20 — intake research double-run
+- [x] 18 — HN cache rebuild not transactional — **not applicable**: no global HN cache exists in the current tree (the Radar/Intake removal `8082c26` deleted it; the only "cache" is the in-memory `trendCache` in `lib/trends.ts`, replaced atomically by assignment).
+- [x] 19 — docs version snapshot write race — `saveDocWithSnapshot()` in `lib/docgen.ts`: snapshot + write in ONE transaction under a per-document advisory lock (`hashtext('doc-write'), hashtext(idea:kind)`), used by every doc write path (manual PUT, SSE generate, deterministic + AI docgen, restore, refine chat/save-brief); `snapshotDocVersion` also transactionally locked. Live: two concurrent PUTs → versions 1 (old) + 2 (first winner), final doc = second, no duplicate version numbers.
+- [x] 20 — intake research double-run — **not applicable**: the intake routes (`/api/intake/**`, `intakeResearch`) were deleted in `8082c26`; nothing to guard.
 
 ## Open questions
 

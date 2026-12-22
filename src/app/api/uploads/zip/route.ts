@@ -4,6 +4,8 @@ import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
 import { inlineHtmlAssets, trimHtmlForStorage } from "@/lib/design-worker";
 import { getStitchKey } from "@/lib/stitch";
+import { resolveUploadContents } from "@/lib/upload-content";
+import { attachmentHeader } from "@/lib/download-filename";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -33,15 +35,17 @@ export async function GET(req: Request) {
   });
   if (!project) return NextResponse.json({ error: "Project not found." }, { status: 404 });
 
-  const uploads = await prisma.upload.findMany({
+  const found = await prisma.upload.findMany({
     where: {
       projectId,
       ...(batchId ? { batchId } : {}),
       type: { in: ["html", "screenshot", "design_md"] },
     },
-    select: { filename: true, type: true, content: true },
+    select: { filename: true, type: true, content: true, contentRef: true },
     orderBy: { createdAt: "asc" },
   });
+  // Hydrate shared-blob refs (duplicated projects) before zipping.
+  const uploads = await resolveUploadContents(found);
   if (uploads.length === 0) {
     return NextResponse.json({ error: "Nothing to download for this design yet." }, { status: 404 });
   }
@@ -78,7 +82,7 @@ export async function GET(req: Request) {
   return new NextResponse(new Uint8Array(buf), {
     headers: {
       "Content-Type": "application/zip",
-      "Content-Disposition": `attachment; filename="${slug}-design.zip"`,
+      "Content-Disposition": attachmentHeader(`${slug}-design.zip`, "design.zip"),
       "Content-Length": String(buf.byteLength),
     },
   });

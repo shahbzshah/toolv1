@@ -4,6 +4,7 @@ import { requireUser } from "@/lib/auth";
 import { chatJson } from "@/lib/ai";
 import { checkAiAccess } from "@/lib/ai-quota";
 import { logAiUsage, estimateTokens } from "@/lib/usage";
+import { resolveUploadContents } from "@/lib/upload-content";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -38,7 +39,7 @@ export async function POST(req: Request) {
       uploads: {
         orderBy: { createdAt: "desc" },
         take: 20,
-        select: { filename: true, type: true, content: true, batchId: true },
+        select: { filename: true, type: true, content: true, contentRef: true, batchId: true },
         where: { type: "html" },
       },
     },
@@ -63,7 +64,9 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "No features to analyze." }, { status: 400 });
   }
 
-  const allUploads = project.uploads.filter((u) => u.content);
+  // Hydrate shared-blob refs (duplicated projects) before reading content.
+  const resolvedUploads = await resolveUploadContents(project.uploads);
+  const allUploads = resolvedUploads.filter((u) => u.content);
   if (allUploads.length === 0) {
     return NextResponse.json(
       { error: "No uploaded screens with content to analyze." },

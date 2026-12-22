@@ -9,9 +9,9 @@ const FLAG = "tt_onboarded";
 
 const STEPS = [
   {
-    label: "Hunter",
-    icon: "radar",
-    text: "Spot trending ideas, then scan the Play Store for weak competitors to beat.",
+    label: "Ideas",
+    icon: "lightbulb",
+    text: "One inbox for every source — the morning crawl, Play Store scans and news feeds — or type your own idea.",
   },
   {
     label: "Refine",
@@ -125,7 +125,7 @@ export default function Onboarding() {
             onClick={start}
             className="btn-primary min-h-[48px] w-full"
           >
-            <span>Start in Hunter</span>
+            <span>Start with Ideas</span>
             <span className="material-symbols text-[18px]">arrow_forward</span>
           </button>
           <button

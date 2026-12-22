@@ -9,22 +9,35 @@
  */
 
 import gplay from "google-play-scraper";
+import http from "node:http";
+import https from "node:https";
 import type { AppDetail } from "./scoring";
 
-// Be polite to Google: pause between detail fetches.
-const DETAIL_DELAY_MS = 800;
+// Detail fetches run in bounded parallel. Concurrency 10 is the measured
+// sweet spot: 20 detail pages in ~2.5-4s vs ~7s at 5, while 20 parallel
+// triggers Google throttling (measured slower again).
+const DETAIL_CONCURRENCY = 10;
 const LANG = "en";
 const COUNTRY = "us";
+
+// Shared keep-alive agents. Without them every Play request does a fresh
+// TLS handshake, which dominated scan time.
+const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 64 });
+const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 64 });
+
+// Per-request ceiling + a single retry: a hung socket or one bad response
+// must never stall a whole scan, and a quick transient failure still heals.
+const REQUEST_OPTIONS = {
+  agent: { http: httpAgent, https: httpsAgent },
+  timeout: { request: 20_000 },
+  retry: { limit: 1 },
+};
 
 function parseInstalls(raw: unknown): number {
   // '5,000,000+' -> 5000000. Unknown -> 0.
   if (!raw) return 0;
   const n = parseInt(String(raw).replace(/,/g, "").replace(/\+/g, "").trim(), 10);
   return Number.isNaN(n) ? 0 : n;
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /** Keyword search. Returns raw result dicts (appId, title, score...). */
@@ -35,7 +48,8 @@ export async function searchApps(keyword: string, nHits = 30): Promise<any[]> {
       num: nHits,
       lang: LANG,
       country: COUNTRY,
-    });
+      requestOptions: REQUEST_OPTIONS,
+    } as any);
   } catch (err) {
     console.warn(`search failed for ${JSON.stringify(keyword)}:`, err);
     return [];
@@ -45,7 +59,12 @@ export async function searchApps(keyword: string, nHits = 30): Promise<any[]> {
 /** Full detail dict for one app, or null on failure. */
 export async function appDetails(appId: string): Promise<AppDetail | null> {
   try {
-    const d: any = await gplay.app({ appId, lang: LANG, country: COUNTRY });
+    const d: any = await gplay.app({
+      appId,
+      lang: LANG,
+      country: COUNTRY,
+      requestOptions: REQUEST_OPTIONS,
+    } as any);
     return {
       appId: d.appId,
       title: d.title,
@@ -85,21 +104,27 @@ export interface PlayReview {
   replyText: string | null;
 }
 
-/** Fetch newest reviews for one app. Capped, best-effort: returns [] on
+/** Fetch reviews for one app (newest by default; "helpful" surfaces the
+ * complaints users actually endorse). Capped, best-effort: returns [] on
  * any failure (including 429) — callers must degrade to cached data, never
  * retry aggressively through a block. */
 export async function fetchReviews(
   appId: string,
-  num = 100
+  num = 100,
+  sort: "newest" | "helpful" = "newest"
 ): Promise<PlayReview[]> {
   try {
     const res: any = await gplay.reviews({
       appId,
-      sort: (gplay as any).sort?.NEWEST ?? 2,
+      sort:
+        sort === "helpful"
+          ? (gplay as any).sort?.HELPFULNESS ?? 1
+          : (gplay as any).sort?.NEWEST ?? 2,
       num: Math.min(num, 200),
       lang: LANG,
       country: COUNTRY,
-    });
+      requestOptions: REQUEST_OPTIONS,
+    } as any);
     const data: any[] = Array.isArray(res?.data) ? res.data : [];
     return data
       .filter((r) => typeof r?.text === "string" && r.text.trim())
@@ -119,16 +144,20 @@ export async function fetchReviews(
   }
 }
 
-/**
- * Best-effort category top-free chart: returns a map appId -> 1-based rank
- * for apps found in the chart, or null when the chart can't be fetched.
- * One call per category per scan at most; callers cache the result.
- */
-export async function fetchCategoryRanks(
-  genreId: string | null | undefined,
-  num = 200
+// Category chart cache — one in-flight fetch per genre, reused for 10 minutes
+// (charts move slowly). A failed fetch is dropped immediately so the next
+// scan retries. Capped so a long-lived server can't accumulate maps.
+const CHART_TTL_MS = 10 * 60 * 1000;
+const CHART_MAX_ENTRIES = 50;
+const chartCache = new Map<
+  string,
+  { at: number; promise: Promise<Map<string, number> | null> }
+>();
+
+async function fetchCategoryRanksUncached(
+  genreId: string,
+  num: number
 ): Promise<Map<string, number> | null> {
-  if (!genreId) return null;
   try {
     const list: any = await gplay.list({
       collection: (gplay as any).collection?.TOP_FREE ?? "TOP_FREE",
@@ -138,7 +167,8 @@ export async function fetchCategoryRanks(
       num: Math.min(num, 500),
       lang: LANG,
       country: COUNTRY,
-    });
+      requestOptions: REQUEST_OPTIONS,
+    } as any);
     const ranks = new Map<string, number>();
     (Array.isArray(list) ? list : []).forEach((item: any, i: number) => {
       if (item?.appId) ranks.set(String(item.appId), i + 1);
@@ -148,6 +178,42 @@ export async function fetchCategoryRanks(
     console.warn(`category chart fetch failed for ${genreId}:`, err);
     return null;
   }
+}
+
+/**
+ * Best-effort category top-free chart: returns a map appId -> 1-based rank
+ * for apps found in the chart, or null when the chart can't be fetched.
+ * Concurrent callers share one fetch; successful results are cached for
+ * 10 minutes.
+ */
+export async function fetchCategoryRanks(
+  genreId: string | null | undefined,
+  num = 200
+): Promise<Map<string, number> | null> {
+  if (!genreId) return null;
+  const hit = chartCache.get(genreId);
+  if (hit && Date.now() - hit.at < CHART_TTL_MS) return hit.promise;
+
+  const promise = fetchCategoryRanksUncached(genreId, num).then((ranks) => {
+    if (!ranks) chartCache.delete(genreId);
+    return ranks;
+  });
+  if (chartCache.size >= CHART_MAX_ENTRIES) {
+    const oldest = [...chartCache.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+    if (oldest) chartCache.delete(oldest[0]);
+  }
+  chartCache.set(genreId, { at: Date.now(), promise });
+  return promise;
+}
+
+/**
+ * Fire-and-forget chart warm-up: called the moment a scan learns the
+ * dominant genre, so the chart downloads in parallel with the remaining
+ * detail fetches instead of serially after them.
+ */
+export function warmCategoryRanks(genreId: string | null | undefined): void {
+  if (!genreId) return;
+  void fetchCategoryRanks(genreId).catch(() => null);
 }
 
 function isGame(detail: AppDetail): boolean {
@@ -166,19 +232,39 @@ export async function scanKeyword(
   maxDetails = 20
 ): Promise<AppDetail[]> {
   const results = await searchApps(keyword, nHits);
-  const ids = results.slice(0, maxDetails).map((r) => r.appId);
-  // Bounded-parallel detail fetching (concurrency 5) instead of sequential
-  // with 800ms sleeps — cuts ~16s of pure delay per keyword.
+  const ids = [
+    ...new Set(
+      results
+        .slice(0, maxDetails)
+        .map((r) => r.appId)
+        .filter((id): id is string => typeof id === "string" && id.length > 0)
+    ),
+  ];
+
+  // Bounded-parallel detail fetching with keep-alive connections — measured
+  // ~2.5-4s for 20 apps vs ~7s at concurrency 5 with wave sleeps.
   const enriched: AppDetail[] = [];
-  const CONCURRENCY = 5;
-  for (let i = 0; i < ids.length; i += CONCURRENCY) {
-    const batch = ids.slice(i, i + CONCURRENCY);
+  let warmed = false;
+  for (let i = 0; i < ids.length; i += DETAIL_CONCURRENCY) {
+    const batch = ids.slice(i, i + DETAIL_CONCURRENCY);
     const details = await Promise.all(batch.map((id) => appDetails(id)));
     for (const d of details) {
       if (d && !isGame(d)) enriched.push(d);
     }
-    // Small pause between waves to stay polite to Google.
-    if (i + CONCURRENCY < ids.length) await sleep(400);
+    // After the first wave we know the dominant genre — warm its category
+    // chart now so it downloads alongside the remaining waves instead of
+    // serially after them (rankScan asks for the modal genre too).
+    if (!warmed && enriched.length > 0) {
+      const genreCounts = new Map<string, number>();
+      for (const d of enriched) {
+        if (d.genreId) genreCounts.set(d.genreId, (genreCounts.get(d.genreId) ?? 0) + 1);
+      }
+      const modal = [...genreCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+      if (modal) {
+        warmed = true;
+        warmCategoryRanks(modal);
+      }
+    }
   }
   return enriched;
 }

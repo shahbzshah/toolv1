@@ -9,11 +9,14 @@ import {
   benchmarkForCategory,
   GLOBAL_AVG_CPI_2025,
 } from "@/lib/hunter/benchmarks";
+import { dedupeUnknowns } from "@/lib/hunter/unknowns";
 import { apiFetch } from "@/lib/api";
 import NewBadge from "@/components/NewBadge";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { EmptyState, Expander, LoadingState, MetricChip, ScoreBadge, Tooltip } from "@/components/ui";
+import TeamReviewPanel from "@/components/review/TeamReviewPanel";
+import { useIdeaReview } from "@/components/review/useIdeaReview";
 
 type Analysis = {
   id: string;
@@ -554,7 +557,7 @@ function ScorecardCards({
           data is guessing. Each one is measurable or estimable elsewhere:
         </p>
         <ul className="mt-3 space-y-3">
-          {(Array.isArray(sc.unknowns) ? sc.unknowns : []).map((u: string, i: number) => {
+          {dedupeUnknowns(Array.isArray(sc.unknowns) ? sc.unknowns : [], "longest").map((u: string, i: number) => {
             const cut = u.indexOf(" — ");
             const title = cut > -1 ? u.slice(0, cut) : u;
             const detail = cut > -1 ? u.slice(cut + 3) : "";
@@ -1102,6 +1105,15 @@ export default function OpportunityDetailPage({
   const [copied, setCopied] = useState(false);
   const [sending, setSending] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const {
+    review,
+    reviewing,
+    revising,
+    agents: reviewAgents,
+    error: reviewError,
+    run: runReview,
+    answer: answerReview,
+  } = useIdeaReview(`/api/hunter/opportunities/${params.id}/review`);
   const autoAnalyzed = useRef(false);
   const iconBackfilled = useRef(false);
 
@@ -1329,11 +1341,11 @@ export default function OpportunityDetailPage({
       <div className="mx-auto w-full max-w-[860px] px-4 py-6 md:px-6 md:py-8">
         <p className="text-muted-foreground">{error}</p>
         <Link
-          href="/"
+          href="/ideas?source=playstore"
           className="mt-2 inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-primary"
         >
           <Icon name="arrow_back" className="text-[18px]" />
-          Back to Opportunities
+          Back to Ideas
         </Link>
       </div>
     );
@@ -1407,14 +1419,14 @@ export default function OpportunityDetailPage({
         {/* Top row: back link + archive id */}
         <section className="flex items-center justify-between">
           <Link
-            href="/"
+            href="/ideas?source=playstore"
             className="group inline-flex items-center gap-2 text-sm text-muted-foreground transition-colors hover:text-primary"
           >
             <Icon
               name="arrow_back"
               className="text-[18px] transition-transform group-hover:-translate-x-0.5"
             />
-            <span className="font-medium">Back to Opportunities</span>
+            <span className="font-medium">Back to Ideas</span>
           </Link>
           <div className="flex items-center gap-3 font-mono text-[13px] text-muted-foreground">
             <span>ARCHIVE ID: {archiveId}</span>
@@ -1826,6 +1838,18 @@ export default function OpportunityDetailPage({
             })}
           </div>
         </section>
+
+        {opp && (
+          <TeamReviewPanel
+            review={review}
+            reviewing={reviewing}
+            revising={revising}
+            agents={reviewAgents}
+            error={reviewError}
+            onRun={() => void runReview()}
+            onAnswer={(a) => void answerReview(a)}
+          />
+        )}
 
         {/* Spacer so the sticky bar never covers content */}
         <div className="h-24" />

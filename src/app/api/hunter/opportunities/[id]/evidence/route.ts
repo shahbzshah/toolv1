@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
-import { getEvidencePacket } from "@/lib/hunter/evidence";
+import { getEvidencePacketDetailed } from "@/lib/hunter/evidence";
 
 /**
  * GET /api/hunter/opportunities/[id]/evidence — the computed evidence
@@ -31,13 +31,19 @@ export async function GET(
   }
 
   const url = new URL(req.url);
-  const packet = await getEvidencePacket(opp.id, {
+  const { packet, error } = await getEvidencePacketDetailed(opp.id, {
     force: url.searchParams.get("refresh") === "1",
   });
   if (!packet) {
+    // Surface WHY the panel is empty — a failed build (recorded in the
+    // cache row) is no longer indistinguishable from "no evidence".
     return NextResponse.json({
       evidence: null,
-      note: "Evidence could not be built right now — Play data was unreachable. Scan-time scores still apply.",
+      stale: true,
+      error: error ?? "Evidence build failed",
+      note:
+        "Evidence could not be built right now — Play data was unreachable. Scan-time scores still apply." +
+        (error ? ` (${String(error).slice(0, 200)})` : ""),
     });
   }
   return NextResponse.json({ evidence: packet });

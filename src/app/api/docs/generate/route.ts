@@ -3,7 +3,7 @@ import { prisma } from "@/lib/db";
 import {
   buildDocMessages,
   generateDocForIdea,
-  snapshotDocVersion,
+  saveDocWithSnapshot,
 } from "@/lib/docgen";
 import { requireUser } from "@/lib/auth";
 import { checkAiAccess } from "@/lib/ai-quota";
@@ -117,12 +117,7 @@ export async function POST(req: Request) {
             tokensIn,
             tokensOut: estimateTokens(full.length),
           });
-          await snapshotDocVersion(ideaId, kind);
-          const doc = await prisma.document.upsert({
-            where: { ideaId_kind: { ideaId, kind } },
-            create: { ideaId, kind, content: full },
-            update: { content: full },
-          });
+          const { doc } = await saveDocWithSnapshot(ideaId, kind, full);
           send({ done: true, docId: doc.id, durationMs: Date.now() - startedAt });
         } catch (err) {
           const message =

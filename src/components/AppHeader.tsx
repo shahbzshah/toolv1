@@ -12,10 +12,11 @@ import {
   setChromePinned,
 } from "@/lib/chrome-prefs";
 import QuotaIndicator from "@/components/QuotaIndicator";
-import ThemeSwitcher from "@/components/ThemeSwitcher";
+import ScoutModelPicker from "@/components/scout/ScoutModelPicker";
 import PipelineStepper, {
   PIPELINE_STEPS,
   STEP_ICONS,
+  pipelineStageOrNull,
   pipelineStepFromPath,
 } from "@/components/ui/stepper";
 import { SlideOver } from "@/components/ui/modal";
@@ -34,7 +35,6 @@ type ProjectCtx = {
 export default function AppHeader({ children, className = "" }: { children?: ReactNode; className?: string }) {
   const pathname = usePathname();
   const router = useRouter();
-  const [dark, setDark] = useState(false);
   const [email, setEmail] = useState<string | null>(null);
   const [ctx, setCtx] = useState<ProjectCtx | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -88,7 +88,6 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
   // when idle, reappears on left-edge hover/focus or its edge handle.
   const [navPinned, setNavPinned] = useState(false);
   const [navHidden, setNavHidden] = useState(false);
-  const [watchlistCount, setWatchlistCount] = useState<number | null>(null);
   const navHideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const navRef = useRef<HTMLElement | null>(null);
   const navVisible = navPinned || !navHidden;
@@ -105,6 +104,7 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
   // Remember the last pipeline page so /settings keeps its highlight
   // instead of jumping back to Hunter.
   useEffect(() => {
+    setStageMenuOpen(false);
     if (pathname !== "/settings") {
       try {
         sessionStorage.setItem("lastAppPath", pathname);
@@ -118,24 +118,16 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
       ? sessionStorage.getItem("lastAppPath") || "/"
       : pathname;
   const current = pipelineStepFromPath(effectivePath);
+  // Null on Scout surfaces (Home / Ideas / Crawlers / Rooms): no stage pill,
+  // no floating steps dock, no drawer pipeline block there.
+  const stage = pipelineStageOrNull(effectivePath);
+  const inPipeline = stage !== null;
 
   useEffect(() => {
-    setDark(document.documentElement.classList.contains("dark"));
     const pins = readChromePins();
     setDockPinned(pins.dock);
     setHeaderPinned(pins.header);
     setNavPinned(pins.nav);
-    // Watchlist badge in the left nav (silent on failure / signed out).
-    (async () => {
-      try {
-        const res = await fetch("/api/hunter/watchlist/keywords");
-        if (!res.ok) return;
-        const data = await res.json();
-        if (Array.isArray(data?.keywords)) setWatchlistCount(data.keywords.length);
-      } catch {
-        /* ignore */
-      }
-    })();
     (async () => {
       try {
         const res = await fetch("/api/auth/me");
@@ -333,17 +325,6 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
     setDockHidden(true);
   }
 
-  function toggleTheme() {
-    const next = !document.documentElement.classList.contains("dark");
-    document.documentElement.classList.toggle("dark", next);
-    try {
-      localStorage.setItem("theme", next ? "dark" : "light");
-    } catch {
-      // ignore
-    }
-    setDark(next);
-  }
-
   async function logout() {
     await fetch("/api/auth/logout", { method: "POST" });
     forgetLoginNext();
@@ -359,14 +340,14 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
   // Backward-only stepper links (forward jumps stay blocked — the stepper
   // only renders links for completed steps).
   const stepLinks: Array<string | null> = [
-    "/",
+    "/ideas",
     ctx?.projectId && ctx?.ideaId ? `/refine/${ctx.projectId}/${ctx.ideaId}` : null,
     ctx?.projectId && ctx?.ideaId ? `/stitch/${ctx.projectId}/${ctx.ideaId}` : null,
     ctx?.ideaId ? `/docs/${ctx.ideaId}` : null,
     ctx?.ideaId ? `/export/${ctx.ideaId}` : null,
   ];
 
-  const stageName = current >= 5 ? "History" : PIPELINE_STEPS[current];
+  const stageName = current >= 5 ? "Projects" : PIPELINE_STEPS[current];
   const showProjectStrip = current >= 1 && current <= 4 && (ctx?.projectName || ctx?.ideaTitle);
 
   return (
@@ -382,12 +363,15 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
         onBlur={(e) => {
           if (!navPinned && !e.currentTarget.contains(e.relatedTarget as Node)) scheduleNavHide();
         }}
-        className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col justify-between overflow-hidden border-r border-border bg-card lg:flex motion-safe:transition-[margin-left] motion-safe:duration-200"
+        className="mh-sidebar sticky top-0 hidden h-dvh w-60 shrink-0 flex-col justify-between overflow-hidden border-r border-border lg:flex motion-safe:transition-[margin-left] motion-safe:duration-200"
       >
         <div className="flex flex-col gap-6 overflow-y-auto p-3">
           <Link href="/" className="group flex items-center gap-2 px-2 pt-2" aria-label="Ideas App — home">
-            <span className="flex h-8 w-8 items-center justify-center rounded-md bg-primary font-mono text-sm font-bold text-primary-foreground">
-              I
+            <span className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-primary text-primary-foreground" aria-hidden>
+              <svg viewBox="0 0 24 24" className="h-4 w-4" fill="currentColor">
+                <rect x="5" y="4" width="5" height="16" rx="1.5" />
+                <rect x="13" y="4" width="5" height="9" rx="1.5" />
+              </svg>
             </span>
             <span className="whitespace-nowrap font-serif text-lg font-semibold leading-none tracking-tight text-foreground transition-colors group-hover:text-primary">
               Ideas App
@@ -396,35 +380,35 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
           <nav aria-label="Workspace" className="flex flex-col gap-1">
             <span className="label-caps px-3 pb-1 text-muted-foreground">Workspace</span>
             <Link
-              href="/dashboard"
-              aria-current={pathname.startsWith("/dashboard") ? "page" : undefined}
+              href="/"
+              aria-current={pathname === "/" ? "page" : undefined}
               className={`flex items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors ${
-                pathname.startsWith("/dashboard")
-                  ? "bg-primary font-semibold text-primary-foreground"
+                pathname === "/"
+                  ? "bg-white/[0.07] font-semibold text-foreground"
                   : "text-muted-foreground hover:bg-muted hover:text-foreground"
               }`}
             >
-              <span aria-hidden className="material-symbols text-[18px] leading-none">dashboard</span>
-              <span className="flex-1 whitespace-nowrap">Dashboard</span>
+              <span aria-hidden className="material-symbols text-[18px] leading-none">home</span>
+              <span className="flex-1 whitespace-nowrap">Home</span>
             </Link>
             <Link
-              href="/engine"
-              aria-current={pathname.startsWith("/engine") ? "page" : undefined}
+              href="/ideas"
+              aria-current={pathname.startsWith("/ideas") || pathname.startsWith("/rooms") ? "page" : undefined}
               className={`flex items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors ${
-                pathname.startsWith("/engine")
-                  ? "bg-primary font-semibold text-primary-foreground"
+                pathname.startsWith("/ideas") || pathname.startsWith("/rooms")
+                  ? "bg-white/[0.07] font-semibold text-foreground"
                   : "text-muted-foreground hover:bg-muted hover:text-foreground"
               }`}
             >
-              <span aria-hidden className="material-symbols text-[18px] leading-none">travel_explore</span>
-              <span className="flex-1 whitespace-nowrap">Idea Engine</span>
+              <span aria-hidden className="material-symbols text-[18px] leading-none">lightbulb</span>
+              <span className="flex-1 whitespace-nowrap">Ideas</span>
             </Link>
             <Link
               href="/feed"
               aria-current={pathname.startsWith("/feed") ? "page" : undefined}
               className={`flex items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors ${
                 pathname.startsWith("/feed")
-                  ? "bg-primary font-semibold text-primary-foreground"
+                  ? "bg-white/[0.07] font-semibold text-foreground"
                   : "text-muted-foreground hover:bg-muted hover:text-foreground"
               }`}
             >
@@ -432,45 +416,23 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
               <span className="flex-1 whitespace-nowrap">Auto-Pilot Feed</span>
             </Link>
             <Link
-              href="/history"
-              aria-current={current === 5 ? "page" : undefined}
+              href="/projects"
+              aria-current={pathname.startsWith("/projects") ? "page" : undefined}
               className={`flex items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors ${
-                current === 5
-                  ? "bg-primary font-semibold text-primary-foreground"
+                pathname.startsWith("/projects")
+                  ? "bg-white/[0.07] font-semibold text-foreground"
                   : "text-muted-foreground hover:bg-muted hover:text-foreground"
               }`}
             >
-              <span aria-hidden className="material-symbols text-[18px] leading-none">history</span>
-              <span className="flex-1 whitespace-nowrap">History</span>
-            </Link>
-            <Link
-              href="/#watchlist"
-              className="flex items-center gap-2 rounded-md px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-            >
-              <span aria-hidden className="material-symbols text-[18px] leading-none">visibility</span>
-              <span className="flex-1 whitespace-nowrap">Watchlist</span>
-              {watchlistCount !== null && (
-                <span className="font-mono text-xs font-semibold text-score-medium">{watchlistCount}</span>
-              )}
-            </Link>
-            <Link
-              href="/methodology"
-              aria-current={pathname.startsWith("/methodology") ? "page" : undefined}
-              className={`flex items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors ${
-                pathname.startsWith("/methodology")
-                  ? "bg-primary font-semibold text-primary-foreground"
-                  : "text-muted-foreground hover:bg-muted hover:text-foreground"
-              }`}
-            >
-              <span aria-hidden className="material-symbols text-[18px] leading-none">menu_book</span>
-              <span className="flex-1 whitespace-nowrap">Methodology</span>
+              <span aria-hidden className="material-symbols text-[18px] leading-none">folder</span>
+              <span className="flex-1 whitespace-nowrap">Projects</span>
             </Link>
             <Link
               href="/settings"
               aria-current={pathname.startsWith("/settings") ? "page" : undefined}
               className={`flex items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors ${
                 pathname.startsWith("/settings")
-                  ? "bg-primary font-semibold text-primary-foreground"
+                  ? "bg-white/[0.07] font-semibold text-foreground"
                   : "text-muted-foreground hover:bg-muted hover:text-foreground"
               }`}
             >
@@ -514,14 +476,17 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
       onBlur={(e) => {
         if (!headerPinned && !e.currentTarget.contains(e.relatedTarget as Node)) scheduleHeaderHide();
       }}
-      className={`sticky top-0 z-40 bg-background motion-safe:transition-[margin-top] motion-safe:duration-200 ${className}`}
+      className={`mh-topbar sticky top-0 z-40 motion-safe:transition-[margin-top] motion-safe:duration-200 ${className}`}
     >
       <div className="mx-auto flex w-full max-w-[1580px] items-center justify-between gap-4 px-4 py-2.5 md:px-6">
         <div className="flex min-w-0 items-center gap-6">
           {/* Wordmark — Ideas App */}
           <Link href="/" className="group flex shrink-0 items-center gap-2 lg:hidden" aria-label="Ideas App — home">
-            <div className="flex h-7 w-7 items-center justify-center rounded border border-primary bg-primary/10 font-serif text-lg font-bold text-primary">
-              I
+            <div className="flex h-7 w-7 items-center justify-center rounded-[10px] bg-primary text-primary-foreground" aria-hidden>
+              <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="currentColor">
+                <rect x="5" y="4" width="5" height="16" rx="1.5" />
+                <rect x="13" y="4" width="5" height="9" rx="1.5" />
+              </svg>
             </div>
             <div className="flex flex-col">
               <span className="font-serif text-lg font-semibold leading-none tracking-tight text-foreground transition-colors group-hover:text-primary">
@@ -535,6 +500,7 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
 
         {/* Right utility controls (desktop) */}
         <div className="hidden shrink-0 items-center gap-2 md:gap-3 xl:flex">
+          <ScoutModelPicker />
           <QuotaIndicator />
           <button
             type="button"
@@ -560,17 +526,6 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
               help
             </span>
           </button>
-          <ThemeSwitcher />
-          <button
-            onClick={toggleTheme}
-            aria-label="Toggle theme"
-            title="Toggle theme"
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-transparent text-muted-foreground transition-colors hover:border-border hover:bg-muted hover:text-foreground"
-          >
-            <span aria-hidden className="material-symbols text-[20px] leading-none">
-              {dark ? "light_mode" : "dark_mode"}
-            </span>
-          </button>
           {/* Identity + sign out live in the left sidebar footer. */}
         </div>
 
@@ -590,7 +545,7 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
       </div>
 
       {/* Mobile row 2: current stage pill with a dropdown of completed stages */}
-      <div className="border-t border-border px-4 py-2 xl:hidden">
+      <div className={`border-t border-border px-4 py-2 xl:hidden${inPipeline ? "" : " hidden"}`}>
         <button
           type="button"
           aria-expanded={stageMenuOpen}
@@ -655,12 +610,12 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
               );
             })}
             <Link
-              href="/history"
+              href="/projects"
               className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
               onClick={() => setStageMenuOpen(false)}
             >
               <span className="font-mono text-[11px]">↺</span>
-              <span>History</span>
+              <span>Projects</span>
             </Link>
           </div>
         )}
@@ -670,8 +625,8 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
       {showProjectStrip && (
         <div className="border-t border-border">
           <div className="mx-auto flex w-full max-w-[1580px] items-center gap-3 px-4 py-1.5 text-sm md:px-6">
-            <Link href="/" className="shrink-0 text-muted-foreground transition-colors hover:text-primary">
-              ← Back to Hunter
+            <Link href="/ideas" className="shrink-0 text-muted-foreground transition-colors hover:text-primary">
+              ← Back to Ideas
             </Link>
             <span className="h-3 w-px shrink-0 bg-border" />
             {ctx?.projectName && (
@@ -729,7 +684,7 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
 
     {/* Floating pipeline-steps dock (desktop): auto-hides when idle,
         reappears on bottom-edge hover, dock hover/focus, or its handle. */}
-    <div className="pointer-events-none fixed inset-x-0 bottom-4 z-40 hidden justify-center lg:flex">
+    <div className={`pointer-events-none fixed inset-x-0 bottom-4 z-40 hidden justify-center ${inPipeline ? "lg:flex" : ""}`}>
       <nav
         ref={dockNavRef}
         aria-label="Pipeline steps"
@@ -770,7 +725,7 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
           );
           const cls = `relative flex h-11 items-center justify-center gap-1.5 rounded-full px-3 text-sm transition-colors ${
             isActive
-              ? "bg-primary font-semibold text-primary-foreground"
+              ? "bg-white/[0.07] font-semibold text-foreground"
               : isDone
                 ? "text-muted-foreground hover:bg-muted hover:text-foreground"
                 : "cursor-not-allowed text-muted-foreground/50"
@@ -808,7 +763,7 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
     </div>
 
     {/* Dock edge handle, shown while the dock is auto-hidden */}
-    {!dockVisible && (
+    {inPipeline && !dockVisible && (
       <button
         type="button"
         aria-expanded={false}
@@ -827,23 +782,31 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
       <SlideOver open={drawerOpen} onClose={() => setDrawerOpen(false)} title="Menu">
         <div className="flex flex-col gap-5">
           <div>
-            <p className="label-caps mb-2 text-muted-foreground">Pipeline</p>
-            <PipelineStepper current={current} links={stepLinks} className="flex-wrap gap-y-2" />
-            <Link
-              href="/history"
-              onClick={() => setDrawerOpen(false)}
-              className="label-caps mt-3 inline-block text-muted-foreground hover:text-foreground"
-            >
-              History
-            </Link>
-            <div className="mt-3 flex flex-col gap-1">
-              <Link href="/dashboard" onClick={() => setDrawerOpen(false)} className="btn-ghost justify-start">
-                <span aria-hidden className="material-symbols text-[18px] leading-none">dashboard</span>
-                Dashboard
+            {inPipeline && (
+              <>
+                <p className="label-caps mb-2 text-muted-foreground">Pipeline</p>
+                <PipelineStepper current={current} links={stepLinks} className="flex-wrap gap-y-2" />
+                <Link
+                  href="/projects"
+                  onClick={() => setDrawerOpen(false)}
+                  className="label-caps mt-3 inline-block text-muted-foreground hover:text-foreground"
+                >
+                  Projects
+                </Link>
+              </>
+            )}
+            <div className={inPipeline ? "mt-3 flex flex-col gap-1" : "flex flex-col gap-1"}>
+              <Link href="/" onClick={() => setDrawerOpen(false)} className="btn-ghost justify-start">
+                <span aria-hidden className="material-symbols text-[18px] leading-none">home</span>
+                Home
               </Link>
-              <Link href="/engine" onClick={() => setDrawerOpen(false)} className="btn-ghost justify-start">
-                <span aria-hidden className="material-symbols text-[18px] leading-none">travel_explore</span>
-                Idea Engine
+              <Link href="/ideas" onClick={() => setDrawerOpen(false)} className="btn-ghost justify-start">
+                <span aria-hidden className="material-symbols text-[18px] leading-none">lightbulb</span>
+                Ideas
+              </Link>
+              <Link href="/projects" onClick={() => setDrawerOpen(false)} className="btn-ghost justify-start">
+                <span aria-hidden className="material-symbols text-[18px] leading-none">folder</span>
+                Projects
               </Link>
               <Link href="/feed" onClick={() => setDrawerOpen(false)} className="btn-ghost justify-start">
                 <span aria-hidden className="material-symbols text-[18px] leading-none">dynamic_feed</span>
@@ -869,16 +832,6 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
               </span>
               Pipeline tour
             </button>
-            <button type="button" onClick={toggleTheme} className="btn-ghost justify-start">
-              <span aria-hidden className="material-symbols text-[18px] leading-none">
-                {dark ? "light_mode" : "dark_mode"}
-              </span>
-              {dark ? "Switch to light" : "Switch to dark"}
-            </button>
-            <div className="flex items-center justify-between gap-3 pt-1">
-              <span className="text-sm text-muted-foreground">Interface theme</span>
-              <ThemeSwitcher />
-            </div>
           </div>
           {email && (
             <div className="border-t border-border pt-4">

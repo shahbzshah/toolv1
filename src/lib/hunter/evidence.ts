@@ -325,15 +325,45 @@ export async function buildEvidencePacket(opp: OppRow): Promise<EvidencePacket> 
   };
 }
 
+// A failed build is remembered for this long, so repeated / concurrent reads
+// return the recorded failure quickly instead of re-running a slow failing
+// build. After the window (or on a forced refresh) the build is retried.
+const EVIDENCE_RETRY_MS = 10 * 60 * 1000;
+
+/** Marker stored in the cache row when a build fails (never an EvidencePacket). */
+interface FailedEvidence {
+  __stale: true;
+  error: string;
+  at: string;
+}
+
+function failureMarker(err: unknown): FailedEvidence {
+  return {
+    __stale: true,
+    at: new Date().toISOString(),
+    error: err instanceof Error ? err.message : String(err),
+  };
+}
+
+export interface EvidenceResult {
+  packet: EvidencePacket | null;
+  /** Why the packet is missing (recorded failure), when known. */
+  error?: string;
+}
+
 /**
- * Cached packet: returns the stored packet when fresh (< 7 days), else
- * builds + stores a new one. `force` rebuilds regardless. Never throws —
- * callers get null only when the opportunity itself can't be read.
+ * Cached packet + failure report.
+ *
+ * Returns the stored packet when fresh (< 7 days), else builds + stores a
+ * new one. A failed build is recorded in the cache row (`{ __stale, error,
+ * at }`) instead of being swallowed into a bare null — reads inside the
+ * retry window surface the recorded error without rebuild storms. `force`
+ * rebuilds regardless. Never throws.
  */
-export async function getEvidencePacket(
+export async function getEvidencePacketDetailed(
   opportunityId: string,
   opts: { force?: boolean } = {}
-): Promise<EvidencePacket | null> {
+): Promise<EvidenceResult> {
   try {
     if (!opts.force) {
       const cached = await prisma.nicheEvidence.findUnique({
@@ -341,12 +371,21 @@ export async function getEvidencePacket(
       });
       if (cached) {
         const age = Date.now() - cached.computedAt.getTime();
-        if (age < EVIDENCE_TTL_MS) {
-          try {
-            return JSON.parse(cached.packet) as EvidencePacket;
-          } catch {
-            // fall through and rebuild
+        let parsed: unknown = null;
+        try {
+          parsed = JSON.parse(cached.packet);
+        } catch {
+          // corrupt cache — rebuild below
+        }
+        if (parsed && (parsed as FailedEvidence).__stale === true) {
+          const marker = parsed as FailedEvidence;
+          if (age < EVIDENCE_RETRY_MS) {
+            console.warn(`[evidence] cached failure for ${opportunityId}: ${marker.error}`);
+            return { packet: null, error: marker.error };
           }
+          // Retry window passed — rebuild below.
+        } else if (parsed && age < EVIDENCE_TTL_MS) {
+          return { packet: parsed as EvidencePacket };
         }
       }
     }
@@ -354,16 +393,50 @@ export async function getEvidencePacket(
       where: { id: opportunityId },
       include: { scanJob: { select: { keyword: true } } },
     });
-    if (!opp) return null;
-    const packet = await buildEvidencePacket(opp as unknown as OppRow);
+    if (!opp) return { packet: null, error: "Opportunity not found" };
+
+    let packet: EvidencePacket;
+    try {
+      packet = await buildEvidencePacket(opp as unknown as OppRow);
+    } catch (buildErr) {
+      console.warn("[evidence] build failed:", buildErr);
+      const marker = failureMarker(buildErr);
+      await prisma.nicheEvidence
+        .upsert({
+          where: { opportunityId },
+          create: { opportunityId, packet: JSON.stringify(marker), computedAt: new Date() },
+          update: { packet: JSON.stringify(marker), computedAt: new Date() },
+        })
+        .catch(() => {
+          /* recording the failure is best-effort */
+        });
+      return { packet: null, error: marker.error };
+    }
+
     await prisma.nicheEvidence.upsert({
       where: { opportunityId },
       create: { opportunityId, packet: JSON.stringify(packet) },
       update: { packet: JSON.stringify(packet), computedAt: new Date() },
     });
-    return packet;
+    return { packet };
   } catch (err) {
     console.warn("[evidence] getEvidencePacket failed:", err);
-    return null;
+    return {
+      packet: null,
+      error: err instanceof Error ? err.message : "Evidence build failed",
+    };
   }
+}
+
+/**
+ * Cached packet (packet | null) — kept for callers that only need the
+ * packet (AI analysis). Failure detail is available via
+ * getEvidencePacketDetailed.
+ */
+export async function getEvidencePacket(
+  opportunityId: string,
+  opts: { force?: boolean } = {}
+): Promise<EvidencePacket | null> {
+  const res = await getEvidencePacketDetailed(opportunityId, opts);
+  return res.packet;
 }

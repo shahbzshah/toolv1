@@ -20,6 +20,7 @@ import { checkConsistency } from "@/lib/consistency";
 import { collectEnvVars, buildEnvExample, buildGitignore } from "@/lib/packfiles";
 import { buildSiteMap, renderSiteMapMarkdown } from "./sitemap";
 import { buildSeoChecklist } from "./seo-checklist";
+import { resolveUploadContents } from "@/lib/upload-content";
 
 function parseIdeaFeatures(value: unknown): string[] {
   let parsed: unknown = value;
@@ -145,10 +146,12 @@ export async function buildExportPack(opts: {
 
   // Design uploads with stored content (text exports: md/html). Screenshots
   // carry no stored bytes, so they are counted as skipped, not included.
-  const uploads = await prisma.upload.findMany({
+  // Hydrate shared-blob refs (duplicated projects) before reading content.
+  const foundUploads = await prisma.upload.findMany({
     where: { projectId: idea.projectId },
-    select: { filename: true, content: true },
+    select: { filename: true, content: true, contentRef: true },
   });
+  const uploads = await resolveUploadContents(foundUploads);
   let includedUploads = 0;
   let skippedUploads = 0;
   for (const u of uploads) {

@@ -4,7 +4,7 @@ import localFont from "next/font/local";
 import HeaderSwitch from "@/components/HeaderSwitch";
 import "./globals.css";
 
-const noFlashScript = `(function(){try{if(localStorage.getItem('theme')==='dark'){document.documentElement.classList.add('dark')}if(localStorage.getItem('ui-theme')==='field-notes'){document.documentElement.setAttribute('data-theme','field-notes')}}catch(e){}})()`;
+const noFlashScript = `(function(){try{document.documentElement.classList.add('dark');localStorage.setItem('theme','dark');localStorage.removeItem('ui-theme')}catch(e){}})()`;
 
 /**
  * Browser-extension noise filter.
@@ -133,6 +133,10 @@ export default function RootLayout({
         />
       </head>
       <body className="flex min-h-dvh flex-col">
+        <div className="mh-ambient" aria-hidden="true">
+          <span className="mh-beam mh-beam-1" />
+          <span className="mh-beam mh-beam-2" />
+        </div>
         <HeaderSwitch initialPath={pathname}>{children}</HeaderSwitch>
       </body>
     </html>

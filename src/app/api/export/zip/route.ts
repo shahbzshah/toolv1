@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import JSZip from "jszip";
 import { buildExportPack } from "@/lib/export-pack";
+import { attachmentHeader } from "@/lib/download-filename";
 
 export const runtime = "nodejs";
 
@@ -33,7 +34,7 @@ export async function POST(req: Request) {
       status: 200,
       headers: {
         "Content-Type": "application/zip",
-        "Content-Disposition": `attachment; filename="${slug}-${toolId}-pack.zip"`,
+        "Content-Disposition": attachmentHeader(`${slug}-${toolId}-pack.zip`, "export-pack.zip"),
         "Content-Length": String(buffer.length),
       },
     });

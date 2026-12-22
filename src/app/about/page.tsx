@@ -10,7 +10,7 @@ export default function AboutPage() {
   return (
     <div className="mx-auto w-full max-w-3xl px-4 py-8 md:px-6 md:py-12">
       <Link href="/" className="text-sm text-muted-foreground transition-colors hover:text-primary">
-        ← Back to Hunter
+        ← Back to Home
       </Link>
       <h1 className="mt-4 font-serif text-3xl font-semibold text-foreground md:text-4xl">
         About Ideas App
@@ -27,7 +27,7 @@ export default function AboutPage() {
             pick into an idea by chatting with AI, design it in Google Stitch,
             generate up to 19 specification documents from the idea and the designs,
             and export the whole pack as a zip — or push it straight to GitHub
-            as a repository. The pipeline is Hunter → Refine → Design → Docs →
+            as a repository. The pipeline is Ideas → Refine → Design → Docs →
             Export, and each stage unlocks from the one before it.
           </p>
         </Card>

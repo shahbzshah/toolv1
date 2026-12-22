@@ -25,6 +25,21 @@ Hunter → Refine → Design → Docs → Export
    downloads, never monthly, never net). Idea Radar surfaces trending
    Hacker News stories with one-tap AI deep-dives and one-tap Play Store
    scans. A daily watchlist cron scans 12 keywords every morning.
+   The opportunity page also has a **Review panel** (Idea Room): five
+   specialist agents (Market & rivals, Real user voice, Monetisation, Build
+   feasibility, Risk & positioning) review the idea with live sources (web
+   search, Play Store apps + reviews, HN) plus the evidence packet, then a
+   lead merges them into a recommended feature plan (add / cut / keep,
+   evidence-cited), named disagreements and open questions for the founder.
+   Runs on demand only, quota-gated, cached (`OpportunityReview` on Hunter
+   opportunities; the same panel runs for Idea Engine items from the Ideas
+   inbox "Team review" button → `/engine/[id]`, cached in `EngineReview`),
+   streamed live to the agent strip. **Founder answers (Phase 3):** each
+   "Questions for you" has an inline answer box — submitting answers folds
+   them into the plan with one lead re-plan call (specialists' evidence and
+   sources kept), records "What changed in this revision", clears the
+   answered questions (new follow-ups may appear) and stores the result as
+   the next revision (row per revision = history).
 2. **Refine** — chat with AI to sharpen an idea into a Living Idea
    Specification (problem, audience, features, monetisation, open
    questions). The spec updates live from the conversation; the pitch is
@@ -62,12 +77,21 @@ platform's framework.
 
 ## AI
 
-- **Default provider:** MegahAI (`https://megahai.onrender.com/v1`, override
+- **Default provider:** MegahAI (`https://api.megahent.cv/v1`, override
   with `MEGAHAI_BASE_URL`) using the unified key in **Settings → MegahAI API
-  Key** (`MEGAHAI_API_KEY`).
+  Key** (`MEGAHAI_API_KEY`). The shared key is only used while **Settings →
+  System vault → Shared AI key mode** is `on`; when it is `off` (default) each
+  account must save its own key under `/account`.
 - **Model:** set in **Settings → MegahAI Model** (`MEGAHAI_MODEL`). Empty
   defaults to `auto`; `auto:code` and other MegahAI models can be set there.
   `VISION_MODEL` overrides the model used for uploaded images/video frames.
+- **Workspace OpenAI-compatible provider:** **Settings → System vault → AI**
+  also takes `OPENAI_COMPAT_BASE_URL` (e.g. `https://openrouter.ai/api/v1`),
+  `OPENAI_COMPAT_API_KEY`, `OPENAI_COMPAT_MODEL` and `OPENAI_COMPAT_MODELS`
+  (comma-separated extra model ids for the Home model picker). Once its key
+  is saved, every Shared-AI-key call and the Home model picker use this
+  endpoint + model instead of MegahAI — add a new model by typing its id.
+  Remove the key to fall back to MegahAI.
 - **BYOK:** any signed-in user can configure their own OpenAI-compatible
   endpoint, key and model under **My AI** (`/account`). BYOK calls use that
   provider and don't count against shared-key caps or the email-verification
@@ -201,6 +225,10 @@ Keywords are editable in Settings (admin only).
   - `worker-test.mjs` (`npm run test:worker`) — design worker
   - `detector-test.mjs` (`npm run test:detector`) — decision detector
   - `keep-dev.mjs` (`npm run dev:keep`) — dev server watchdog
+  - `share-ai-key.mjs` (`npm run share:key`; add `-- --from you@x.com`,
+    `--dry-run`, `--off`) — copies one account's saved BYOK key into the
+    app-wide `MEGAHAI_API_KEY` setting and sets `AI_SHARED_KEY_MODE=on` so
+    every account gets the AI steps; `--off` returns to per-user keys
   - `palette-lab.mjs`, `calibrate.mjs` — palette proof sheet / calibration
 - `docs/PRD-autonomous.md` — product draft for the deferred autonomous
   bridge/OpenClaw work; no orchestrator code ships here yet.

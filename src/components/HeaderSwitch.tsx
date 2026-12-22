@@ -4,7 +4,6 @@ import type { ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import AppHeader from "./AppHeader";
 import Footer from "./Footer";
-import ThemeSwitcher from "./ThemeSwitcher";
 import Onboarding from "./Onboarding";
 import ShortcutProvider from "./ShortcutProvider";
 import { ToastViewport } from "@/components/ui/toast";
@@ -44,14 +43,7 @@ export default function HeaderSwitch({
   const path = pathname || initialPath;
 
   if (isBareAuthPath(path) || path.startsWith("/share")) {
-    return (
-      <>
-        <div className="fixed right-4 top-4 z-50">
-          <ThemeSwitcher />
-        </div>
-        {children}
-      </>
-    );
+    return <>{children}</>;
   }
 
   return (

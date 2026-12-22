@@ -42,6 +42,19 @@ export async function POST(req: Request) {
       { status: 403 }
     );
   }
+  // The OpenAI-compatible base URL is fetched server-side with the saved key:
+  // reject non-https / private hosts at save time (same rule as BYOK).
+  if (key === "OPENAI_COMPAT_BASE_URL" && String(value ?? "").trim()) {
+    try {
+      const { checkUrlShape } = await import("@/lib/url-safety");
+      checkUrlShape(String(value).trim());
+    } catch (err) {
+      return NextResponse.json(
+        { error: err instanceof Error ? err.message : "Base URL is not allowed." },
+        { status: 400 }
+      );
+    }
+  }
   try {
     await setSetting(String(key), String(value ?? ""));
   } catch (err) {

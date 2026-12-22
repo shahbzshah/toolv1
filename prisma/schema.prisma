@@ -41,6 +41,8 @@ model User {
   preferences String?
   /// Last automatic (cron) Engine run for this user.
   lastEngineAutoRunAt DateTime?
+  /// Private idea-chat rooms (Scout): each room belongs to its owner only.
+  scoutRooms   ScoutRoom[]
 }
 
 /// Per-user Idea Engine source configuration (keyed by sourceKey).
@@ -85,6 +87,7 @@ model EngineItem {
   ideaBrief     String?
   analysis      String?
   analyzedAt    DateTime?
+  reviews       EngineReview[]
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
@@ -92,6 +95,18 @@ model EngineItem {
   @@index([userId, publishedAt])
   @@index([userId, signalScore])
   @@index([userId, sourceKey, status])
+}
+
+// Agent-panel review of one Idea Engine item (Idea Room, phase 2): same
+// five-specialist + lead panel as OpportunityReview, cached per run.
+model EngineReview {
+  id        String     @id @default(cuid())
+  itemId    String
+  item      EngineItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  content   String     @db.Text // JSON: IdeaReview (lib/scout/types)
+  createdAt DateTime   @default(now())
+
+  @@index([itemId, createdAt])
 }
 
 /// One sync attempt for a user's source.
@@ -294,6 +309,12 @@ model Upload {
   path      String
   batchId   String? // groups uploads from one design import (another worker manages this)
   content   String? // extracted text for design_md / html
+  // Shared-blob reference (project duplicates): when `content` is null and
+  // this is set, the bytes live on the referenced Upload row (the original).
+  // One stored copy serves every duplicated project — resolve through
+  // lib/upload-content.ts (resolveUploadContents), never read `content`
+  // directly when refs may be present.
+  contentRef String?
   createdAt DateTime @default(now())
 
   @@index([projectId])
@@ -370,6 +391,13 @@ model ScanJob {
 
   @@index([status])
   @@index([userId])
+  // Per-user keyword lookups: watchlist "scanned recently" check, opportunity
+  // dedupe lookups, recent-scan lists.
+  @@index([userId, keyword, createdAt])
+  // NOTE: a partial unique index (ScanJob_running_user_keyword_key, one
+  // running job per user+keyword) is created by migration
+  // 20261219120000_scan_speed_indexes — Prisma's schema language cannot
+  // express partial indexes. It makes "claim a scan" atomic.
 }
 
 model Opportunity {
@@ -408,6 +436,7 @@ model Opportunity {
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
   analyses     OpportunityAnalysis[]
+  reviews      OpportunityReview[]
   evidence     NicheEvidence?
 
   @@index([appId])
@@ -468,6 +497,20 @@ model OpportunityAnalysis {
   updatedAt     DateTime    @updatedAt
 
   @@index([appId])
+}
+
+// Agent-panel review of one opportunity ("Idea Room", phase 1): the five
+// specialist lenses + lead synthesis (feature plan, disagreements, open
+// questions) with numbered sources. One row per panel run; the newest is
+// shown by default and older runs stay as history.
+model OpportunityReview {
+  id            String      @id @default(cuid())
+  opportunityId String
+  opportunity   Opportunity @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+  content       String      @db.Text // JSON: IdeaReview (lib/scout/types)
+  createdAt     DateTime    @default(now())
+
+  @@index([opportunityId, createdAt])
 }
 
 model TrendIdea {
@@ -558,3 +601,35 @@ model RateLimitBucket {
 
   @@index([resetAt])
 }
+
+/// Private idea-chat room (Scout): one conversation inside a crawler scope
+/// ("mind" or a crawler key like "reddit:saas" / "all"). Owned by one user.
+model ScoutRoom {
+  id        String         @id @default(cuid())
+  userId    String
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  scope     String // "mind" | crawler key ("reddit:saas", "hackernews", "all")
+  title     String
+  model     String?
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+  messages  ScoutMessage[]
+
+  @@index([userId, updatedAt])
+}
+
+/// One message inside a ScoutRoom. meta keeps the engine side-channel
+/// (shortlist, chips, ready/chosenUrl, PRD project link).
+model ScoutMessage {
+  id        String    @id @default(cuid())
+  roomId    String
+  room      ScoutRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  role      String // user | assistant
+  content   String
+  meta      Json?
+  createdAt DateTime  @default(now())
+
+  @@index([roomId, createdAt])
+}
+
+

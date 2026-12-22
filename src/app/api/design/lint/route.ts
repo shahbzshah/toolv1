@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
 import { lintDesignFiles } from "@/lib/design-lint";
+import { resolveUploadContents } from "@/lib/upload-content";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -21,12 +22,19 @@ export async function GET(req: Request) {
   if (!project) {
     return NextResponse.json({ error: "Project not found." }, { status: 404 });
   }
-  const uploads = await prisma.upload.findMany({
-    where: { projectId, type: "html", content: { not: null } },
+  // Content may live on a referenced donor row (duplicated projects), so
+  // include refs in the filter and resolve them before linting.
+  const found = await prisma.upload.findMany({
+    where: {
+      projectId,
+      type: "html",
+      OR: [{ content: { not: null } }, { contentRef: { not: null } }],
+    },
     orderBy: { createdAt: "desc" },
     take: 40,
-    select: { id: true, filename: true, batchId: true, content: true, createdAt: true },
+    select: { id: true, filename: true, batchId: true, content: true, contentRef: true, createdAt: true },
   });
+  const uploads = await resolveUploadContents(found);
   const latestBatchId = uploads[0]?.batchId ?? null;
   const batchUploads = latestBatchId
     ? uploads.filter((u) => u.batchId === latestBatchId)

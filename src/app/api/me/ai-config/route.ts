@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
+import { getSharedKeyMode } from "@/lib/settings";
 import {
   deleteAiConfig,
   normalizeBaseUrl,
@@ -25,7 +26,12 @@ async function authed(req: Request) {
 export async function GET(req: Request) {
   const auth = await authed(req);
   if (!auth) return NextResponse.json({ error: "Not signed in." }, { status: 401 });
-  return NextResponse.json({ config: await publicAiConfig(auth.user.id) });
+  // sharedMode = the workspace master switch (Settings → System vault):
+  // "on" → every AI call uses the shared app key; "off" → personal keys only.
+  return NextResponse.json({
+    config: await publicAiConfig(auth.user.id),
+    sharedMode: await getSharedKeyMode(),
+  });
 }
 
 export async function PUT(req: Request) {
@@ -65,12 +71,18 @@ export async function PUT(req: Request) {
       { status: 400 }
     );
   }
-  return NextResponse.json({ config: await publicAiConfig(auth.user.id) });
+  return NextResponse.json({
+    config: await publicAiConfig(auth.user.id),
+    sharedMode: await getSharedKeyMode(),
+  });
 }
 
 export async function DELETE(req: Request) {
   const auth = await authed(req);
   if (!auth) return NextResponse.json({ error: "Not signed in." }, { status: 401 });
   await deleteAiConfig(auth.user.id);
-  return NextResponse.json({ config: await publicAiConfig(auth.user.id) });
+  return NextResponse.json({
+    config: await publicAiConfig(auth.user.id),
+    sharedMode: await getSharedKeyMode(),
+  });
 }
