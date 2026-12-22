@@ -310,6 +310,8 @@ type SettingStatus = {
   multiline: boolean;
   configured: boolean;
   fromEnv: boolean;
+  /** Saved in the DB but undecryptable here (AUTH_SECRET mismatch). */
+  unreadable?: boolean;
   updatedAt: string | null;
   /** "on" | "off" for toggle-style settings; null for everything else. */
   value: string | null;
@@ -463,9 +465,14 @@ function SystemVaultPanel() {
                     <p className="font-medium text-foreground">{s.label}</p>
                     <p className="font-mono text-[11px] text-muted-foreground">{s.key}</p>
                   </div>
-                  <span className={`pill ${s.fromEnv || s.configured ? "bg-score-high/15 text-score-high" : "bg-score-medium/15 text-score-medium"}`}>{s.fromEnv ? "From env" : s.configured ? "Set" : "Not set"}</span>
+                  <span className={`pill ${s.unreadable ? "bg-score-low/15 text-score-low" : s.fromEnv || s.configured ? "bg-score-high/15 text-score-high" : "bg-score-medium/15 text-score-medium"}`}>{s.unreadable ? "Unreadable" : s.fromEnv ? "From env" : s.configured ? "Set" : "Not set"}</span>
                 </div>
                 <p className="mt-1 text-sm text-muted-foreground">{s.hint}</p>
+                {s.unreadable && (
+                  <p className="mt-1 text-xs text-score-low">
+                    Saved in the database, but this deployment cannot decrypt it — its AUTH_SECRET differs from the one that saved it (common when two deployments share one database). Enter the value again here, or align AUTH_SECRET and redeploy.
+                  </p>
+                )}
                 <div className="mt-2 flex flex-wrap gap-2">
                   {s.multiline ? (
                     <textarea value={values[s.key] ?? ""} onChange={(e) => setValues((v) => ({ ...v, [s.key]: e.target.value }))} rows={3} placeholder={s.configured ? "Enter new value" : `Enter ${s.label.toLowerCase()}`} className="input-paper min-w-[240px] flex-1 font-mono text-xs" />
@@ -545,7 +552,7 @@ function DiagnosticsPanel() {
           {settings.map((s) => (
             <li key={s.key} className="flex justify-between gap-3 border-b border-border py-1 last:border-0">
               <span className="font-mono text-xs text-muted-foreground">{s.key}</span>
-              <span className={s.configured ? "text-score-high" : "text-score-medium"}>{s.fromEnv ? "From env" : s.configured ? "Configured" : "Not set"}</span>
+              <span className={s.unreadable ? "text-score-low" : s.configured ? "text-score-high" : "text-score-medium"}>{s.unreadable ? "Unreadable — AUTH_SECRET mismatch?" : s.fromEnv ? "From env" : s.configured ? "Configured" : "Not set"}</span>
             </li>
           ))}
         </ul>

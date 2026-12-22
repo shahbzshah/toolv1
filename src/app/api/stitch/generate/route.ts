@@ -70,11 +70,22 @@ export async function POST(req: Request) {
     );
   }
 
-  // The prompt actually sent: the canonical text, plus the review's fixes
-  // when this is a revision run.
-  const effectivePrompt = revision
-    ? `${prompt.promptText}\n\nREVISION INSTRUCTIONS — apply these to the design:\n${revision}`
-    : prompt.promptText;
+  // The prompt actually sent.
+  //  - Base run: the stored Stitch prompt (design the whole app).
+  //  - Revision (Send fixes / lint fixes / coverage fixes): ONLY the fix
+  //    instructions, framed as edits to the existing screens. The original
+  //    "design the app from scratch" brief must NOT ride along — Stitch
+  //    read it as a new-design request and generated new screens instead
+  //    of fixing the existing ones. The route edits via `edit_screens` with
+  //    the project's existing screens selected, so no screen list is needed.
+  const EDIT_PREAMBLE = [
+    "Edit the existing screens of this Stitch project in place to apply the fixes below.",
+    "Do NOT create new screens, a new design, or a new project.",
+    "Keep the current layout, navigation, theme/palette, typography and working behaviour unless a fix explicitly asks to change it; apply only these fixes.",
+    "",
+    "FIXES TO APPLY:",
+  ].join("\n");
+  const effectivePrompt = revision ? `${EDIT_PREAMBLE}\n${revision}` : prompt.promptText;
 
   // Idempotency: the same prompt + device type must never generate twice.
   // A completed generation for this exact prompt returns its already-
@@ -317,6 +328,9 @@ export async function POST(req: Request) {
       title: idea.title,
       promptText: effectivePrompt,
       deviceType,
+      // Revisions EDIT the existing screens in place (edit_screens); base runs
+      // generate the first design.
+      edit: Boolean(revision),
       // Apply inside the project this prompt already owns — reconciled above
       // so it is the project that actually holds the current screens.
       stitchProjectId: resumeTargetProjectId,
@@ -432,7 +446,9 @@ export async function POST(req: Request) {
         ? "Stitch rejected the API key. Reconnect it in Settings."
         : code === "RATE_LIMITED"
           ? "Stitch rate limit hit. Wait a minute and try again."
-          : raw.includes("STITCH_EXISTING_PROJECT_FAILED")
+          : raw.includes("STITCH_NO_SCREENS_TO_EDIT")
+            ? "There are no existing Stitch screens to edit yet — click “Send to Stitch (auto)” once to generate the first design (one linked Stitch project), then send fixes and they will be applied to those screens in place."
+            : raw.includes("STITCH_EXISTING_PROJECT_FAILED")
             ? "Stitch didn't return this update of the prompt's existing design project, so no new Stitch project was created. Your existing screens are unchanged. Stitch can still finish the design in the background — wait a few minutes, then click Send to Stitch (auto) again (it will import them without regenerating) or use Sync from Stitch."
             : "Stitch generation failed. Try again, or use Copy prompt & Open Stitch manually.";
     return NextResponse.json({ error: friendly }, { status: 502 });

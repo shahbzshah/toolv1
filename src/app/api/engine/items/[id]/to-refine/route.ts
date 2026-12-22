@@ -3,6 +3,11 @@ import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
 import { trackEvent } from "@/lib/analytics";
 import { ensurePrdDoc } from "@/lib/scout/project";
+import {
+  cleanFeatureList,
+  parseIdeaReview,
+  reviewToSpec,
+} from "@/lib/scout/review-brief";
 import type { EngineAnalysis } from "@/lib/engine/sources";
 
 export const runtime = "nodejs";
@@ -46,6 +51,16 @@ export async function POST(
     return NextResponse.json({ error: "Restore this item first." }, { status: 400 });
   }
 
+  // The latest Team review revision is the canonical, founder-answered plan.
+  // Without it Refine opened with the pre-review brief (old pitch, tag
+  // features, no audience/monetization) — see review-brief.ts.
+  const reviewRow = await prisma.engineReview.findFirst({
+    where: { itemId: item.id },
+    orderBy: { createdAt: "desc" },
+    select: { content: true },
+  });
+  const reviewSpec = reviewToSpec(parseIdeaReview(reviewRow?.content));
+
   const analysis = parseAnalysis(item.analysis);
   const brief = parseAnalysis(item.ideaBrief);
   const source = analysis?.idea ? analysis : { ...(brief ?? {}), ...(analysis ?? {}) };
@@ -65,7 +80,10 @@ export async function POST(
     source.wedge ? `Wedge: ${source.wedge}` : null,
     `Source: ${item.sourceKey} — ${item.url}`,
   ].filter(Boolean);
-  const pitch = (pitchParts.join("\n\n") || item.title).slice(0, 4000);
+  const legacyPitch = (pitchParts.join("\n\n") || item.title).slice(0, 4000);
+  // With a panel review the pitch comes ONLY from the review revision — the
+  // old brief text is what the founder answered away from.
+  const pitch = reviewSpec ? reviewSpec.pitch : legacyPitch;
   // Prefer concrete capability clauses from the AI idea text ("...by adding X,
   // Y, and Z") over keyword tags, which read poorly as MVP features.
   const ideaText = typeof source.idea === "string" ? source.idea : "";
@@ -83,11 +101,41 @@ export async function POST(
     capabilityParts.length >= 2
       ? capabilityParts
       : [source.wedge, ...(Array.isArray(source.tags) ? source.tags : []), ...tags];
-  const features = featureSource
-    .filter((f): f is string => typeof f === "string" && f.trim().length > 0)
-    .map((f) => f.trim().slice(0, 140))
-    .filter((f, i, arr) => arr.indexOf(f) === i)
-    .slice(0, 8);
+  // Tag-like strings ("google play", "ai app", "mobile", "ai") are never MVP
+  // features — same guard as reviewToSpec.
+  const fallbackFeatures = cleanFeatureList(
+    featureSource.filter((f): f is string => typeof f === "string"),
+    8
+  );
+  // Review first: add/keep plan entries are the MVP checklist (cuts dropped).
+  const features = reviewSpec ? reviewSpec.features : fallbackFeatures;
+  // Audience + monetization come from the founder's review answers when the
+  // panel produced them; otherwise fall back to the pre-review brief data.
+  const targetAudience = (reviewSpec?.targetAudience || source.targetUser || "General users")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 500);
+  const monetization = reviewSpec?.monetization?.slice(0, 500) || null;
+  // With a review, the review brief leads project.preferences (Refine chat,
+  // draft-from-analysis and docgen all read it) and the old brief's pitch
+  // fields are left out so nothing contradicts the answered plan.
+  const preferences = (
+    reviewSpec
+      ? [
+          reviewSpec.brief,
+          `Source: ${item.sourceKey} — ${item.url}`,
+          item.summary ? `Original signal summary: ${item.summary}` : "",
+        ]
+      : [
+          `Source: ${item.sourceKey} — ${item.url}`,
+          item.summary ? `Signal summary: ${item.summary}` : "",
+          source.problem ? `Problem: ${source.problem}` : "",
+          source.wedge ? `Wedge: ${source.wedge}` : "",
+        ]
+  )
+    .filter(Boolean)
+    .join("\n\n")
+    .slice(0, 12000);
   const platform =
     source.platform === "mobile" || item.platformHint === "mobile"
       ? "mobile"
@@ -104,6 +152,7 @@ export async function POST(
       category: (source.category || "from-engine").slice(0, 120),
       platform,
       status: "refine",
+      preferences: preferences || null,
     },
     select: { id: true },
   });
@@ -113,7 +162,8 @@ export async function POST(
       title,
       pitch,
       features: JSON.stringify(features),
-      targetAudience: (source.targetUser || "General users").slice(0, 500),
+      targetAudience,
+      monetization,
       status: "approved",
     },
     select: { id: true },
@@ -125,7 +175,12 @@ export async function POST(
   await ensurePrdDoc(idea.id, {
     idea: `${title}\n\n${pitch}`,
     name: title,
-    context: `From ${item.sourceKey} — ${item.url}${source.summary ? `\n\n${source.summary}` : ""}`,
+    context: [
+      reviewSpec?.brief,
+      `From ${item.sourceKey} — ${item.url}${source.summary ? `\n\n${source.summary}` : ""}`,
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
     sourceUrl: item.url || undefined,
     ownerName: auth.user.name?.trim() || undefined,
   });

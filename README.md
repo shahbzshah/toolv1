@@ -49,7 +49,11 @@ Hunter → Refine → Design → Docs → Export
    from the anchor-corpus engine), auto-generate screens or upload Stitch
    exports as versions, preview them in a sandboxed viewer, and run the
    feature coverage audit + design review with AI. Copy-fixes and
-   send-fixes-to-Stitch close the loop.
+   send-fixes-to-Stitch close the loop: “Send fixes to Stitch” (Design Lint,
+   Feature Coverage Audit, Synthesis Scorecard) **edits the existing Stitch
+   screens in place** (`edit_screens` with every screen selected, prompt =
+   the fixes only) and replaces that version's screens — it never generates
+   new screens; only the first “Send to Stitch (auto)” creates the design.
 4. **Docs** — generate **19 document kinds** (Refined Brief, PRD, BRD,
    Technical Spec, User Stories, Workflow, Database Schema, API Spec,
    Design System, UI Inventory, Folder Structure, Rules, Architecture,

@@ -193,6 +193,9 @@ export function aiErrorMessage(err: unknown): string {
   }
   // Other config errors are already plain, actionable sentences.
   if (err instanceof AIConfigError) return msg;
+  if (/\b(timeout|timed out|aborted due to timeout)\b/i.test(msg) && !/API error/i.test(msg)) {
+    return "The AI took too long to answer (request timed out). Try again — slow models often succeed on a second attempt.";
+  }
   if (/returned an empty response/i.test(msg)) {
     return "The AI model returned no text — a reasoning model can spend the whole reply budget on hidden thinking. Retry, or pick a different model in Settings.";
   }

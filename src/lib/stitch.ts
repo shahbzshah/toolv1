@@ -163,6 +163,83 @@ async function downloadScreens(
   return out;
 }
 
+/** Shape of an SDK Screen handle (the parts this module touches). */
+type StitchScreenLike = {
+  data?: unknown;
+  getHtml: () => Promise<string>;
+  screenId?: string;
+  id?: string;
+};
+
+/**
+ * Apply a revision to an EXISTING Stitch project by editing its screens in
+ * place (`edit_screens`), never generating new ones. The SDK's
+ * `project.generate()` maps to `generate_screen_from_text`, which creates a
+ * new screen — that is why "Send fixes to Stitch" used to add fresh UI
+ * instead of fixing the design. Every existing screen is selected in one
+ * `edit_screens` call.
+ */
+async function editExistingScreens(
+  client: StitchToolClient,
+  apiKey: string,
+  project: { screens: () => Promise<StitchScreenLike[]> },
+  stitchProjectId: string,
+  promptText: string,
+  deviceType: "MOBILE" | "DESKTOP"
+): Promise<StitchScreenLike[]> {
+  let existing: StitchScreenLike[] = [];
+  try {
+    existing = await project.screens();
+  } catch (err) {
+    throw new Error(
+      `Could not read the Stitch project's screens before editing: ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
+  }
+  const ids = existing
+    .map((s) => s.screenId || s.id || "")
+    .filter((id): id is string => !!id);
+  if (ids.length === 0) {
+    throw new Error(
+      "STITCH_NO_SCREENS_TO_EDIT: This Stitch project has no screens yet — run Send to Stitch (auto) once to generate the design, then send fixes."
+    );
+  }
+  try {
+    await client.callTool("edit_screens", {
+      projectId: stitchProjectId,
+      selectedScreenIds: ids,
+      prompt: promptText,
+      deviceType,
+    });
+  } catch (editErr) {
+    const message = editErr instanceof Error ? editErr.message : String(editErr);
+    console.warn("[stitch] edit_screens call failed:", message);
+    // Stitch's docs say not to retry edit_screens: on a connection/timeout
+    // failure the edit may still finish server-side. Only recover (list the
+    // screens again) for those; auth / validation errors must surface as-is.
+    if (!/timeout|timed out|aborted|ETIMEDOUT|ECONN|socket|network|closed|unknown/i.test(message)) {
+      throw editErr;
+    }
+    const recoveryClient = new StitchToolClient({ apiKey, timeout: 60_000 });
+    const recovery = new Stitch(recoveryClient);
+    const listed = (await recovery
+      .project(stitchProjectId)
+      .screens()
+      .catch(() => [])
+      .finally(() => recoveryClient.close().catch(() => {}))) as StitchScreenLike[];
+    if (listed.length === 0) throw editErr;
+    return listed;
+  }
+  try {
+    return (await project.screens()) as StitchScreenLike[];
+  } catch {
+    // The edit went through; re-listing failed — fall back to the pre-edit
+    // handles so the caller still downloads the (now edited) screens.
+    return existing;
+  }
+}
+
 /**
  * Generate a full design in Stitch from the locked prompt and return every
  * screen's HTML. The project is created in the key owner's Stitch account,
@@ -186,6 +263,12 @@ export async function generateWithStitch(
      * the prompt is applied inside the project the first run created.
      */
     stitchProjectId?: string | null;
+    /**
+     * Revision mode (send fixes / lint fixes / coverage fixes): EDIT the
+     * project's existing screens in place via `edit_screens` instead of
+     * generating a new screen from scratch. Needs `stitchProjectId`.
+     */
+    edit?: boolean;
     onProjectCreated?: (stitchProjectId: string) => void | Promise<void>;
   }
 ): Promise<{ stitchProjectId: string; screens: GeneratedScreen[] }> {
@@ -242,16 +325,45 @@ export async function generateWithStitch(
     // project — the error is surfaced so the caller can retry/resume.
     if (args.stitchProjectId) {
       try {
-        const screens = await runOn(sdk.project(args.stitchProjectId) as never, args.stitchProjectId);
-        return { stitchProjectId: args.stitchProjectId, screens: await downloadScreens(screens, 0, apiKey) };
+        const project = sdk.project(args.stitchProjectId) as never as {
+          generate: (text: string, device: string) => Promise<unknown>;
+          screens: () => Promise<StitchScreenLike[]>;
+        };
+        // Revisions EDIT the existing screens (edit_screens). A base or
+        // "Send to Stitch (auto)" run generates the first design.
+        const screens = args.edit
+          ? await editExistingScreens(
+              client,
+              apiKey,
+              project,
+              args.stitchProjectId,
+              args.promptText,
+              args.deviceType
+            )
+          : ((await runOn(project as never, args.stitchProjectId)) as StitchScreenLike[]);
+        return {
+          stitchProjectId: args.stitchProjectId,
+          screens: await downloadScreens(screens, 0, apiKey),
+        };
       } catch (err) {
+        const originalMessage = err instanceof Error ? err.message : String(err);
+        // "No screens to edit" is answered with its own instruction — nothing
+        // was generated, so it must not read like a duplicate-blocked failure.
+        if (originalMessage.startsWith("STITCH_NO_SCREENS_TO_EDIT")) throw err;
         console.warn(
           "[stitch] update of the prompt's existing Stitch project failed — refusing to create a duplicate:",
           err
         );
-        const originalMessage = err instanceof Error ? err.message : String(err);
         throw new Error(`STITCH_EXISTING_PROJECT_FAILED: ${originalMessage}`);
       }
+    }
+
+    if (args.edit) {
+      // A fix send with no linked Stitch project has no existing screens to
+      // edit — never fall through to creating a brand-new design project.
+      throw new Error(
+        "STITCH_NO_SCREENS_TO_EDIT: No Stitch project is linked to this design yet — run Send to Stitch (auto) once so there are existing screens to fix."
+      );
     }
 
     // Very first run only: create the one project this prompt will own.

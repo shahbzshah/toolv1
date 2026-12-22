@@ -72,6 +72,8 @@ export type IdeaReview = {
   answers?: IdeaReviewAnswer[];
   /** What the lead changed in this revision because of the answers. */
   changes?: string[];
+  /** Specialists that didn't answer this run (partial panel) — shown in the UI. */
+  missed?: { label: string; reason: string }[];
 };
 
 export type DigestReason = { key: string; value: number; reason: string };

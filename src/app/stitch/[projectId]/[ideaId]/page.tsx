@@ -771,15 +771,27 @@ export default function StitchPromptPage() {
   // the whole missing list can be pasted into Stitch at once — same idea
   // as "Copy all fixes" on the review. The AI reason rides along in
   // brackets when there is one, so Stitch sees why each one is missing.
-  async function copyMissingFeatures() {
+  /** Missing features written as EDITS for the existing Stitch screens. */
+  function buildCoverageFixPrompt(): string {
     const missing = coverage.filter((c) => !c.covered);
-    if (missing.length === 0) return;
-    const block = `Please add these missing features to the design:\n${missing
-      .map(
-        (c, i) =>
-          `${i + 1}. ${c.feature}${c.aiReason ? ` (${c.aiReason})` : ""}`
-      )
-      .join("\n")}`;
+    if (missing.length === 0) return "";
+    return [
+      "Edit the existing screens so they cover these missing features (update the screens in place — do not create new screens):",
+      ...missing.map(
+        (c, i) => `${i + 1}. ${c.feature}${c.aiReason ? ` (${c.aiReason})` : ""}`
+      ),
+    ].join("\n");
+  }
+
+  async function sendCoverageFixesToStitch() {
+    const block = buildCoverageFixPrompt();
+    if (!block) return;
+    await runAutoGenerate(block);
+  }
+
+  async function copyMissingFeatures() {
+    const block = buildCoverageFixPrompt();
+    if (!block) return;
     try {
       await navigator.clipboard.writeText(block);
       setCopiedMissing(true);
@@ -821,7 +833,7 @@ export default function StitchPromptPage() {
     if (!block) return;
     try {
       await navigator.clipboard.writeText(
-        `Apply these fixes to the existing design:\n${block}`
+        `Apply these fixes to the existing screens in place (do not create new screens):\n${block}`
       );
       toast("Fix list copied — paste it into the Stitch chat.");
     } catch {
@@ -830,9 +842,10 @@ export default function StitchPromptPage() {
   }
 
   /**
-   * Send the fixes to Stitch as a revision of the prompt. The stored prompt is
-   * untouched; the addendum changes the generation key, so this produces a new
-   * batch and the uploads list refreshes when it lands.
+   * Send the fixes to Stitch as a revision: the route calls `edit_screens` on
+   * this project's existing screens (NOT generate), so the design is fixed in
+   * place. The stored prompt is untouched; the addendum changes the
+   * generation key, so the import replaces the old batch when it lands.
    */
   async function sendFixesToStitch() {
     const block = buildFixPrompt();
@@ -874,7 +887,9 @@ export default function StitchPromptPage() {
       const more = all.length - 20;
       lines.push(`(${more} more lint issue${more === 1 ? "" : "s"} below this cutoff — fix these first.)`);
     }
-    lines.push("Keep the existing design direction, layout, and working functionality; apply only these fixes.");
+    lines.push(
+      "Edit the existing screens in place — do not create new screens. Keep the existing design direction, layout, and working functionality; apply only these fixes."
+    );
     return lines.join("\n");
   }
 
@@ -883,7 +898,7 @@ export default function StitchPromptPage() {
     if (!block) return;
     try {
       await navigator.clipboard.writeText(
-        `Apply these fixes to the existing design:\n${block}`
+        `Apply these fixes to the existing screens in place (do not create new screens):\n${block}`
       );
       toast("Lint fixes copied — paste them into the Stitch chat.");
     } catch {
@@ -2056,7 +2071,7 @@ export default function StitchPromptPage() {
                         title={
                           !docsIdeaId
                             ? "Open this page from Refine so the idea is known"
-                            : "Apply these lint fixes in the existing Stitch project (same prompt, no new project)"
+                            : "Apply these lint fixes to the existing Stitch screens in place (edits them — no new screens)"
                         }
                         className="btn-primary !px-3 !py-1.5 !text-xs disabled:cursor-not-allowed disabled:opacity-50"
                       >
@@ -2117,6 +2132,23 @@ export default function StitchPromptPage() {
                         aria-label="Copy all missing features at once"
                       >
                         {copiedMissing ? "Copied" : "Copy missing features"}
+                      </button>
+                    )}
+                  {features.length > 0 &&
+                    uploads.length > 0 &&
+                    coveredCount < features.length && (
+                      <button
+                        type="button"
+                        onClick={() => void sendCoverageFixesToStitch()}
+                        disabled={autoGenerating || !docsIdeaId || generationInFlight}
+                        title={
+                          !docsIdeaId
+                            ? "Open this page from Refine so the idea is known"
+                            : "Apply these missing-feature fixes to the existing Stitch screens in place (edits them — no new screens)"
+                        }
+                        className="btn-primary !px-3 !py-1.5 !text-xs disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {autoGenerating ? "Sending…" : "Send fixes to Stitch"}
                       </button>
                     )}
                 </div>
@@ -2314,7 +2346,7 @@ export default function StitchPromptPage() {
                           title={
                             !docsIdeaId
                               ? "Open this page from Refine so the idea is known"
-                              : "Regenerate the design in Stitch with these fixes applied"
+                              : "Apply these fixes to the existing Stitch screens in place (edits them — no new screens)"
                           }
                           className="btn-primary !px-3 !py-1.5 !text-xs disabled:cursor-not-allowed disabled:opacity-50"
                         >

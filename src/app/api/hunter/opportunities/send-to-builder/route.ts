@@ -2,6 +2,11 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
 import { prdMarkdown } from "@/lib/scout/project";
+import {
+  cleanFeatureList,
+  parseIdeaReview,
+  reviewToSpec,
+} from "@/lib/scout/review-brief";
 
 /**
  * POST /api/hunter/opportunities/send-to-builder — push a scanned Play Store
@@ -43,6 +48,16 @@ export async function POST(req: Request) {
       return {};
     }
   })();
+
+  // The latest Team review revision is the canonical, founder-answered plan.
+  // Without it the idea carried the pre-review pitch/audience/empty features
+  // into Refine — see review-brief.ts.
+  const reviewRow = await prisma.opportunityReview.findFirst({
+    where: { opportunityId: opp.id },
+    orderBy: { createdAt: "desc" },
+    select: { content: true },
+  });
+  const reviewSpec = reviewToSpec(parseIdeaReview(reviewRow?.content));
 
   // Intake rows (upload / link / own-idea) are ideas, not Play apps:
   // their pitch must not cite a rating/installs they don't have. The
@@ -198,18 +213,34 @@ export async function POST(req: Request) {
           (x: unknown): x is string => typeof x === "string" && x.trim().length > 0
         ).map((x: string) => x.trim())
       : [];
-  const hunterFeatures = legacyMustHaves;
+  const hunterFeatures = reviewSpec ? reviewSpec.features : cleanFeatureList(legacyMustHaves, 8);
 
   // Pitch: the Hunter thesis (opportunity summary) where it exists — the
   // scored why-it-scores narrative — not a generated generic summary.
   // Without a thesis, facts only: title, score, rating/installs if known.
+  // With a panel review the revised headline plan is the pitch instead.
   const hunterPitch = opp.summary?.trim()
     ? opp.summary.trim()
     : `${opp.title} — Opportunity score ${opp.score}/100 from a Play Store scan${opp.rating != null ? `, rated ${opp.rating}★` : ""}${opp.installs ? ` with ${opp.installs} installs` : ""}.`;
 
-  const ideaPitch = isIntake
+  const baseIdeaPitch = isIntake
     ? `${opp.title} — ${opp.summary ?? "Researched app idea"}. Opportunity score ${opp.score}/100 from ${sourceLabel} research.`
     : hunterPitch;
+  const ideaPitch = reviewSpec?.pitch || baseIdeaPitch;
+
+  // Audience + monetization from the founder's review answers when the panel
+  // produced them; otherwise the sourced Hunter/intake values above.
+  const baseAudience = isIntake
+    ? intakeDraft?.audience && intakeDraft.audience.toLowerCase() !== "null"
+      ? intakeDraft.audience
+      : `Users interested in "${opp.title}"`
+    : hunterAudience;
+  const targetAudience = (reviewSpec?.targetAudience || baseAudience || "General users")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 500);
+  const monetization =
+    reviewSpec?.monetization?.slice(0, 500) || (isIntake ? null : hunterMonetization);
 
   // Same funnel as every other idea: the PRD lives in Docs as PRD.md from
   // the start, so the idea walks 1 Ideas → 2 Refine → 3 Design → 4 Docs →
@@ -217,7 +248,7 @@ export async function POST(req: Request) {
   const prdContent = prdMarkdown({
     idea: `${opp.title}\n\n${ideaPitch}`,
     name: opp.title,
-    context: analysisText || undefined,
+    context: [reviewSpec?.brief, analysisText].filter(Boolean).join("\n\n") || undefined,
     sourceUrl: opp.url || undefined,
     ownerName: auth.user.name?.trim() || undefined,
   });
@@ -229,6 +260,7 @@ export async function POST(req: Request) {
       category: isIntake ? "from-intake" : "from-play-store-scan",
       platform: "mobile", // Play Store opportunity → Android + iOS native app, web optional
       preferences: [
+        reviewSpec?.brief ?? "",
         `Source: ${sourceLabel} (opportunity score ${opp.score}/100)`,
         opp.url ? `Original link: ${opp.url}` : "",
         isIntake
@@ -250,13 +282,9 @@ export async function POST(req: Request) {
         create: {
           title: opp.title,
           pitch: ideaPitch,
-          features: isIntake ? JSON.stringify([]) : JSON.stringify(hunterFeatures),
-          targetAudience: isIntake
-            ? (intakeDraft?.audience && intakeDraft.audience.toLowerCase() !== "null"
-                ? intakeDraft.audience
-                : `Users interested in "${opp.title}"`)
-            : hunterAudience,
-          monetization: isIntake ? null : hunterMonetization,
+          features: JSON.stringify(isIntake && !reviewSpec ? [] : hunterFeatures),
+          targetAudience,
+          monetization,
           status: "approved",
           documents: { create: { kind: "PRD", content: prdContent } },
         },

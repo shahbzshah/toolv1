@@ -248,6 +248,15 @@ export async function POST(req: Request, { params }: { params: { id: string } })
           /* client went away */
         }
       };
+      // SSE comment pings keep proxies/gateways from timing out an idle
+      // stream while the panel is slow.
+      const ping = setInterval(() => {
+        try {
+          controller.enqueue(enc.encode(": ping\n\n"));
+        } catch {
+          /* stream closed */
+        }
+      }, 15000);
       try {
         const review = await runIdeaReview(cand, {
           userId,
@@ -263,9 +272,14 @@ export async function POST(req: Request, { params }: { params: { id: string } })
         send({ done: true });
       } catch (err) {
         console.error("[review] panel failed:", err);
-        send({ error: aiErrorMessage(err) });
+        const msg =
+          err instanceof Error && err.message.startsWith("The review panel")
+            ? err.message
+            : aiErrorMessage(err);
+        send({ error: msg });
         send({ done: true });
       } finally {
+        clearInterval(ping);
         try {
           controller.close();
         } catch {

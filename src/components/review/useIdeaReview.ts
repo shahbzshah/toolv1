@@ -15,7 +15,10 @@ export function useIdeaReview(endpoint: string) {
   const [reviewing, setReviewing] = useState(false);
   const [revising, setRevising] = useState(false);
   const [agents, setAgents] = useState<IdeaReviewAgent[]>([]);
+  const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  /** Epoch ms when the current/last run started — drives the elapsed timer. */
+  const [startedAt, setStartedAt] = useState<number | null>(null);
 
   // Cached review for this idea (best-effort, silent failure).
   useEffect(() => {
@@ -35,6 +38,11 @@ export function useIdeaReview(endpoint: string) {
     setReviewing(true);
     setError("");
     setAgents([]);
+    setNotice("Spinning up the review panel — five specialists…");
+    setStartedAt(Date.now());
+    let gotAnything = false;
+    let finalReview = false;
+    let streamError = "";
     try {
       const res = await apiFetch(endpoint, {
         method: "POST",
@@ -44,13 +52,15 @@ export function useIdeaReview(endpoint: string) {
       if (res.status === 401) return; // apiFetch already redirected to /login
       if (!res.ok) {
         const d = await res.json().catch(() => null);
-        setError(
-          typeof d?.error === "string" && d.error ? d.error : "The review panel could not run."
-        );
+        const fallback =
+          res.status === 504 || res.status === 502
+            ? "The review panel hit the server's time limit before finishing — the AI was too slow that run. Try again."
+            : "The review panel could not run — try again.";
+        setError(typeof d?.error === "string" && d.error ? d.error : fallback);
         return;
       }
       if (!res.body) {
-        setError("The review panel returned no stream.");
+        setError("The review panel returned no stream — try again.");
         return;
       }
       const reader = res.body.getReader();
@@ -64,9 +74,10 @@ export function useIdeaReview(endpoint: string) {
         while ((idx = buf.indexOf("\n")) >= 0) {
           const line = buf.slice(0, idx).trim();
           buf = buf.slice(idx + 1);
-          if (!line.startsWith("data:")) continue;
+          if (!line.startsWith("data:")) continue; // skips ": ping" keep-alives
           let ev: {
             agent?: IdeaReviewAgent;
+            notice?: string;
             review?: IdeaReview;
             error?: string;
           } | null = null;
@@ -77,6 +88,7 @@ export function useIdeaReview(endpoint: string) {
           }
           if (!ev) continue;
           if (ev.agent) {
+            gotAnything = true;
             const agent = ev.agent;
             setAgents((prev) => {
               const i = prev.findIndex((a) => a.id === agent.id);
@@ -87,15 +99,33 @@ export function useIdeaReview(endpoint: string) {
               }
               return [...prev, agent];
             });
+          } else if (ev.notice) {
+            gotAnything = true;
+            setNotice(ev.notice);
           } else if (ev.review) {
+            gotAnything = true;
+            finalReview = true;
             setReview(ev.review);
           } else if (ev.error) {
-            setError(ev.error);
+            gotAnything = true;
+            streamError = ev.error;
           }
         }
       }
+      if (streamError) setError(streamError);
+      else if (!finalReview) {
+        setError(
+          gotAnything
+            ? "The review stream ended before the lead finished (most likely the server time limit — the AI was slow that run). The partial progress is above; run the review again to finish."
+            : "The review stream closed before any specialist answered — usually the server time limit on a slow AI call. Try again."
+        );
+      }
     } catch {
-      setError("The review panel could not run — try again.");
+      setError(
+        gotAnything
+          ? "The connection to the review panel dropped mid-run. Run the review again to finish."
+          : "Couldn't reach the review panel — check your connection and try again."
+      );
     } finally {
       setReviewing(false);
     }
@@ -131,7 +161,7 @@ export function useIdeaReview(endpoint: string) {
     [endpoint]
   );
 
-  return { review, reviewing, revising, agents, error, run, answer };
+  return { review, reviewing, revising, agents, notice, error, startedAt, run, answer };
 }
 
 export type IdeaReviewState = ReturnType<typeof useIdeaReview>;

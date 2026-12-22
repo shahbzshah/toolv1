@@ -10,6 +10,7 @@
  */
 import { prisma } from "@/lib/db";
 import { productName, writePrd, type PrdScores } from "./prd";
+import { cleanFeatureList } from "./review-brief";
 
 export type CreatePrdArgs = {
   userId: string;
@@ -133,9 +134,7 @@ export async function createPrdProject(args: CreatePrdArgs): Promise<CreatePrdRe
         create: {
           title,
           pitch: pitchOf(ideaText),
-          features: JSON.stringify(
-            (args.features ?? []).map((f) => String(f).trim()).filter(Boolean).slice(0, 12)
-          ),
+          features: JSON.stringify(cleanFeatureList(args.features ?? [], 12)),
           targetAudience: args.targetAudience?.trim() || "To be sharpened in Refine",
           monetization: args.monetization?.trim() || null,
           status: "approved",

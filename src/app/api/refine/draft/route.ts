@@ -4,6 +4,7 @@ import { checkAiAccess } from "@/lib/ai-quota";
 import { requireUser } from "@/lib/auth";
 import { aiErrorMessage, chat, parseJsonLoose } from "@/lib/ai";
 import { completeAiUsage, estimateTokens, logAiUsage } from "@/lib/usage";
+import { cleanFeatureList } from "@/lib/scout/review-brief";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -24,7 +25,9 @@ Output ONLY a fenced JSON block — no other text:
 
 Rules:
 - Features must be concrete and buildable (e.g. "offline-first task sync via local SQLite" not "great UX").
-- Base everything on the analysis: target the weaknesses and gaps it found, keep the strengths.
+- NEVER output bare tags, platforms or categories as features ("ai", "app", "mobile", "android", "google play", "web app", "productivity").
+- If the analysis contains a "TEAM REVIEW" section, that is the panel's revised plan and the founder's answers are authoritative facts: build features, pitch, audience and monetization from it, and ignore any earlier pitch/audience/scope in the analysis that contradicts it.
+- Otherwise, base everything on the analysis: target the weaknesses and gaps it found, keep the strengths.
 - "features" must be the COMPLETE list.`;
 
 /**
@@ -150,8 +153,12 @@ export async function POST(req: Request) {
   const isBlank = (v: unknown) =>
     v == null || (typeof v === "string" && !v.trim());
   const data: any = {};
-  if (Array.isArray(upd.features) && upd.features.length > 0)
-    data.features = JSON.stringify(upd.features.map(String));
+  if (Array.isArray(upd.features)) {
+    // Drop tag/platform noise ("google play", "ai app", "mobile") the model
+    // sometimes slips into the list — same guard as the review → spec bridge.
+    const cleaned = cleanFeatureList(upd.features, 12);
+    if (cleaned.length > 0) data.features = JSON.stringify(cleaned);
+  }
   if (
     typeof upd.pitch === "string" &&
     upd.pitch.trim() &&

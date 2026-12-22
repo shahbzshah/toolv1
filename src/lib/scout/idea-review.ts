@@ -134,17 +134,24 @@ const LEAD_SYSTEM = [
   "Merge their work into one decision-ready brief for the founder.",
   "Rules:",
   "- Never invent facts, numbers, apps or quotes beyond what the specialists reported. Keep their numbered source citations.",
-  "- Surface REAL disagreements (e.g. Monetisation wants subscription-first while Real user voice says pricing complaints dominate) — do not invent conflict where there is none.",
+  "- Surface REAL disagreements (e.g. Monetisation wants subscription-first while Real user voice says pricing complaints dominate) — do not invent conflict where there is none. Always include the disagreements key (an empty array is fine when the specialists agree).",
   "- The feature plan is the recommended MVP scope: at most 6 entries, ordered most-important first, each add/cut/keep.",
-  "- Questions are only what the founder must decide or reveal (target user, platform, budget, advantage).",
+  "- Questions are only what the founder must decide or reveal (target user, platform, budget, advantage): at most 3, each about a DIFFERENT decision — never ask two questions that amount to the same thing.",
   'Respond with ONE JSON object and NOTHING else: {"headline":"one-sentence verdict for the founder","verdict":"go|caution|stop","featurePlan":[{"action":"add|cut|keep","feature":"...","why":"...","sources":[1]}],"disagreements":[{"topic":"...","sides":[{"agent":"specialist label","view":"..."},{"agent":"specialist label","view":"..."}]}],"questions":["..."]}',
 ].join("\n");
 
+/**
+ * Collapse whitespace and clip to `max` at a WORD boundary (never mid-word,
+ * never mid-sentence when a space is nearby) — the old hard slice cut
+ * headlines mid-sentence with no ellipsis.
+ */
 function cleanText(raw: unknown, max: number): string {
-  return String(raw ?? "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, max);
+  const t = String(raw ?? "").replace(/\s+/g, " ").trim();
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max);
+  const sp = cut.lastIndexOf(" ");
+  const base = sp > max * 0.6 ? cut.slice(0, sp) : cut;
+  return base.replace(/[\s,;:.!?–—-]+$/u, "") + "…";
 }
 
 function normVerdict(raw: unknown): IdeaReviewVerdict {
@@ -170,7 +177,7 @@ function sanitizeClaims(raw: unknown, valid: Set<number>, max = 4): IdeaReviewCl
   const out: IdeaReviewClaim[] = [];
   for (const entry of raw) {
     const o = (entry ?? {}) as { text?: unknown; sources?: unknown };
-    const text = cleanText(o.text, 240);
+    const text = cleanText(o.text, 320);
     if (text.length < 8) continue;
     out.push({ text, sources: validSourceIds(o.sources, valid) });
     if (out.length >= max) break;
@@ -183,12 +190,12 @@ function sanitizeFeatures(raw: unknown, valid: Set<number>, max = 4): IdeaReview
   const out: IdeaReviewFeature[] = [];
   for (const entry of raw) {
     const o = (entry ?? {}) as { action?: unknown; feature?: unknown; why?: unknown; sources?: unknown };
-    const feature = cleanText(o.feature, 70);
+    const feature = cleanText(o.feature, 90);
     if (feature.length < 3) continue;
     out.push({
       action: normAction(o.action),
       feature,
-      why: cleanText(o.why, 160),
+      why: cleanText(o.why, 280),
       sources: validSourceIds(o.sources, valid),
     });
     if (out.length >= max) break;
@@ -196,12 +203,71 @@ function sanitizeFeatures(raw: unknown, valid: Set<number>, max = 4): IdeaReview
   return out;
 }
 
-function sanitizeQuestions(raw: unknown, max = 3): string[] {
+const Q_STOP = new Set([
+  "the", "a", "an", "is", "are", "was", "were", "be", "been", "do", "does", "did",
+  "you", "your", "yours", "we", "our", "they", "their", "it", "its", "this", "that",
+  "these", "those", "of", "to", "in", "on", "for", "and", "or", "with", "by", "at",
+  "from", "as", "if", "will", "would", "should", "could", "can", "what", "which",
+  "how", "when", "where", "why", "about", "into", "than", "then", "there", "have",
+  "has", "had", "not", "no", "yes", "one", "first", "exactly", "really", "main",
+]);
+
+function questionTokens(q: string): Set<string> {
+  const words = q
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length > 2 && !Q_STOP.has(w))
+    .map((w) => (w.length > 4 && w.endsWith("s") ? w.slice(0, -1) : w));
+  return new Set(words);
+}
+
+/** Coarse intent bucket so "Who is the paying user?" and "Who is the target user?" collide. */
+function questionBucket(q: string): "audience" | "money" | "platform" | "advantage" | null {
+  const s = q.toLowerCase();
+  if (
+    /\b(who|whom|target (user|audience|customer|segment|market)|primary (user|audience|customer)|audience|persona|paying (user|customer)|customer segment)\b/.test(
+      s
+    )
+  )
+    return "audience";
+  if (/\b(monet\w*|pric\w*|paywall|revenue|subscri\w*|tier|charge|earn|how much|paid|free vs|iap|ads?)\b/.test(s))
+    return "money";
+  if (/\b(platform|android|ios|iphone|web|desktop|app store|play store)\b/.test(s)) return "platform";
+  if (/\b(advantage|moat|differenti\w*|unfair|edge over|competitor)\b/.test(s)) return "advantage";
+  return null;
+}
+
+/** Same question in different words? Token overlap OR same decision bucket. */
+export function isDuplicateQuestion(a: string, b: string): boolean {
+  const na = a.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+  const nb = b.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  const ta = questionTokens(a);
+  const tb = questionTokens(b);
+  if (ta.size > 0 && tb.size > 0) {
+    let shared = 0;
+    for (const t of ta) if (tb.has(t)) shared++;
+    const jaccard = shared / (ta.size + tb.size - shared);
+    if (jaccard >= 0.5) return true;
+    if (shared >= 2 && shared / Math.min(ta.size, tb.size) >= 0.75) return true;
+  }
+  const ba = questionBucket(a);
+  const bb = questionBucket(b);
+  if (ba && bb && ba === bb) return true;
+  return false;
+}
+
+function sanitizeQuestions(raw: unknown, max = 3, avoid: string[] = []): string[] {
   if (!Array.isArray(raw)) return [];
   const out: string[] = [];
+  const seen = [...avoid];
   for (const entry of raw) {
-    const q = cleanText(entry, 170);
-    if (q.length < 8 || out.includes(q)) continue;
+    const q = cleanText(entry, 220);
+    if (q.length < 8) continue;
+    if (seen.some((s) => isDuplicateQuestion(q, s))) continue;
+    seen.push(q);
     out.push(q);
     if (out.length >= max) break;
   }
@@ -213,12 +279,12 @@ function sanitizeDisagreements(raw: unknown): IdeaReviewDisagreement[] {
   const out: IdeaReviewDisagreement[] = [];
   for (const entry of raw) {
     const o = (entry ?? {}) as { topic?: unknown; sides?: unknown };
-    const topic = cleanText(o.topic, 90);
+    const topic = cleanText(o.topic, 120);
     if (topic.length < 4) continue;
     const sides = (Array.isArray(o.sides) ? o.sides : [])
       .map((s) => {
         const side = (s ?? {}) as { agent?: unknown; view?: unknown };
-        return { agent: cleanText(side.agent, 40), view: cleanText(side.view, 200) };
+        return { agent: cleanText(side.agent, 40), view: cleanText(side.view, 240) };
       })
       .filter((s) => s.agent && s.view);
     if (sides.length < 2) continue;
@@ -233,6 +299,8 @@ type RunCtx = {
   registry: SourceRegistry;
   budget: { searches: number; maxSearches: number };
   onAgent?: (agent: IdeaReviewAgent) => void;
+  /** Specialists that never answered (label + short reason) — partial panel. */
+  missed: { label: string; reason: string }[];
 };
 
 async function gatherForLens(
@@ -335,13 +403,33 @@ async function runLens(
   }).catch(() => null);
 
   try {
-    const raw = await chat(
-      [
-        { role: "system", content: REVIEW_SYSTEM },
-        { role: "user", content: userContent },
-      ],
-      { temperature: 0.2, maxTokens: 2000, userId: ctx.userId, timeoutMs: 50000 }
-    );
+    // Per-specialist resilience: one slow/failed call no longer loses the
+    // whole panel — retry once (slightly longer timeout), then report failed.
+    let raw = "";
+    let lastErr: unknown = null;
+    for (let i = 0; i < 2; i++) {
+      try {
+        const reply = await chat(
+          [
+            { role: "system", content: REVIEW_SYSTEM },
+            { role: "user", content: userContent },
+          ],
+          { temperature: 0.2, maxTokens: 2000, userId: ctx.userId, timeoutMs: i === 0 ? 38000 : 45000 }
+        );
+        if (reply && reply.trim()) {
+          raw = reply;
+          break;
+        }
+        lastErr = new Error("empty reply");
+      } catch (err) {
+        lastErr = err;
+      }
+      if (i === 0) {
+        emit("analysing", "Slow reply — retrying once…");
+        await new Promise((r) => setTimeout(r, 800));
+      }
+    }
+    if (!raw) throw lastErr ?? new Error("no reply");
     await completeAiUsage(attempt, estimateTokens(raw.length));
     const j = parseJsonLoose<Record<string, unknown>>(raw);
     const result: IdeaReviewAgentResult = {
@@ -349,7 +437,7 @@ async function runLens(
       label: lens.label,
       lens: lens.lens,
       verdict: normVerdict(j.verdict),
-      summary: cleanText(j.summary, 420),
+      summary: cleanText(j.summary, 520),
       claims: sanitizeClaims(j.claims, valid),
       features: sanitizeFeatures(j.features, valid),
       questions: sanitizeQuestions(j.questions),
@@ -357,13 +445,26 @@ async function runLens(
     emit("done", undefined, result.claims.length);
     return result;
   } catch (err) {
+    const reason = failReason(err);
     console.warn(
-      `[review] specialist ${lens.id} failed:`,
+      `[review] specialist ${lens.id} failed (${reason}):`,
       err instanceof Error ? err.message.slice(0, 160) : err
     );
-    emit("failed", err instanceof Error ? err.message.slice(0, 90) : "failed");
+    ctx.missed.push({ label: lens.label, reason });
+    emit("failed", `${reason} — retried once`);
     return null;
   }
+}
+
+/** Short human reason for a failed/missing specialist call. */
+function failReason(err: unknown): string {
+  const msg = (err instanceof Error ? err.message : String(err ?? "")).toLowerCase();
+  if (/timeout|timed out|abort/.test(msg)) return "timed out";
+  if (/empty response|empty reply/.test(msg)) return "empty reply";
+  if (/429|rate.?limit/.test(msg)) return "rate-limited";
+  if (/401|403/.test(msg)) return "key rejected";
+  if (/404|410/.test(msg)) return "model unavailable";
+  return "provider error";
 }
 
 type MergedReview = {
@@ -374,7 +475,10 @@ type MergedReview = {
   questions: string[];
 };
 
-function fallbackMerge(agents: IdeaReviewAgentResult[]): MergedReview {
+function fallbackMerge(
+  agents: IdeaReviewAgentResult[],
+  missed: { label: string; reason: string }[] = []
+): MergedReview {
   const cautions = agents.filter((a) => a.verdict === "caution").length;
   const stops = agents.filter((a) => a.verdict === "stop").length;
   const gos = agents.filter((a) => a.verdict === "go").length;
@@ -392,24 +496,30 @@ function fallbackMerge(agents: IdeaReviewAgentResult[]): MergedReview {
     }
     if (featurePlan.length >= 6) break;
   }
-  const questions: string[] = [];
-  for (const a of agents) {
-    for (const q of a.questions) if (!questions.includes(q)) questions.push(q);
-  }
+  // Dedupe across specialists by MEANING (not exact string) and cap at 3.
+  const allQuestions: string[] = [];
+  for (const a of agents) for (const q of a.questions) allQuestions.push(q);
+  const questions = sanitizeQuestions(allQuestions, 3);
   const split = [
     gos ? `${gos} of ${agents.length} say go` : "",
     cautions ? `${cautions} caution` : "",
     stops ? `${stops} say stop` : "",
   ].filter(Boolean);
+  const missedNote =
+    missed.length > 0
+      ? ` · ${missed.length} specialist${missed.length === 1 ? "" : "s"} didn't answer (${missed
+          .map((m) => `${m.label}: ${m.reason}`)
+          .join(", ")})`
+      : "";
   return {
     headline:
       agents.length === 0
         ? "The review panel returned no reviews."
-        : `Panel split: ${split.join(", ")} — see the plan below.`,
+        : `Panel split: ${split.join(", ")}${missedNote} — see the plan below.`,
     verdict,
     featurePlan,
     disagreements: [],
-    questions: questions.slice(0, 4),
+    questions,
   };
 }
 
@@ -417,7 +527,8 @@ async function synthesise(
   cand: IdeaCandidate,
   agents: IdeaReviewAgentResult[],
   registry: SourceRegistry,
-  ctx: RunCtx
+  ctx: RunCtx,
+  missed: { label: string; reason: string }[] = []
 ): Promise<MergedReview> {
   const valid = new Set(registry.all().map((s) => s.id));
 
@@ -479,7 +590,7 @@ async function synthesise(
     }
     await completeAiUsage(attempt, estimateTokens(raw.length));
     const j = parseJsonLoose<Record<string, unknown>>(raw);
-    const merged = fallbackMerge(agents);
+    const merged = fallbackMerge(agents, missed);
     const leadFeatures = sanitizeFeatures(j.featurePlan, valid, 6);
     // Lead's plan first; if its JSON came back truncated, top up with the
     // specialists' strongest proposals so the plan is never a single line.
@@ -492,9 +603,9 @@ async function synthesise(
       featurePlan.push(f);
       if (featurePlan.length >= 6) break;
     }
-    const questions = sanitizeQuestions(j.questions, 4);
+    const questions = sanitizeQuestions(j.questions, 3);
     return {
-      headline: cleanText(j.headline, 220) || merged.headline,
+      headline: cleanText(j.headline, 400) || merged.headline,
       verdict: normVerdict(j.verdict ?? merged.verdict),
       featurePlan,
       disagreements: sanitizeDisagreements(j.disagreements),
@@ -505,7 +616,7 @@ async function synthesise(
       "[review] lead synthesis failed:",
       err instanceof Error ? err.message.slice(0, 200) : err
     );
-    return fallbackMerge(agents);
+    return fallbackMerge(agents, missed);
   }
 }
 
@@ -523,6 +634,7 @@ export async function runIdeaReview(
     registry,
     budget: { searches: 0, maxSearches: 14 },
     onAgent: opts.onAgent,
+    missed: [],
   };
 
   opts.onProgress?.("Spinning up the review panel — five specialists…");
@@ -533,11 +645,18 @@ export async function runIdeaReview(
   );
 
   if (results.length === 0) {
-    throw new Error("The review panel got no answers — the AI provider may be unavailable.");
+    const why = ctx.missed.length
+      ? ctx.missed.map((m) => `${m.label}: ${m.reason}`).join(", ")
+      : "the AI provider may be unavailable";
+    throw new Error(
+      `The review panel got no answers (${why}) — the AI service is slow or down right now. Retry in a moment.`
+    );
   }
 
   opts.onProgress?.(
-    `${results.length} of ${LENSES.length} specialist reviews in — lead is merging…`
+    ctx.missed.length
+      ? `${results.length} of ${LENSES.length} specialist reviews in — ${ctx.missed.length} didn't answer; lead is merging the rest…`
+      : `${results.length} of ${LENSES.length} specialist reviews in — lead is merging…`
   );
   opts.onAgent?.({
     id: "lead",
@@ -545,7 +664,7 @@ export async function runIdeaReview(
     state: "analysing",
     note: "Merging the panel into one plan…",
   });
-  const merged = await synthesise(cand, results, registry, ctx);
+  const merged = await synthesise(cand, results, registry, ctx, ctx.missed);
   opts.onAgent?.({
     id: "lead",
     label: "Lead synthesis",
@@ -570,6 +689,7 @@ export async function runIdeaReview(
     questions: merged.questions,
     sources,
     revision: 1,
+    ...(ctx.missed.length > 0 ? { missed: ctx.missed } : {}),
   };
 }
 
@@ -706,19 +826,37 @@ export async function reviseIdeaReview(
   const revision =
     (typeof prev.revision === "number" && prev.revision > 0 ? prev.revision : 1) + 1;
 
+  // Questions: only genuinely NEW ones — drop anything the founder already
+  // answered (same wording or same meaning), keep unanswered earlier
+  // questions that are still open, cap at 3.
+  const normQ = (q: string) => q.toLowerCase().replace(/\s+/g, " ").trim();
+  const answeredNow = new Set(
+    [...(prev.answers ?? []), ...answers].map((a) => normQ(a.question))
+  );
+  const allAsked = [
+    ...(prev.answers ?? []).map((a) => a.question),
+    ...(prev.questions ?? []),
+    ...answers.map((a) => a.question),
+  ];
+  const leadQuestions = sanitizeQuestions(j.questions, 3, allAsked);
+  const stillOpen = (prev.questions ?? [])
+    .filter((q) => !answeredNow.has(normQ(q)))
+    .filter((q) => !leadQuestions.some((lq) => isDuplicateQuestion(lq, q)));
+  const nextQuestions = [...leadQuestions, ...stillOpen].slice(0, 3);
+
   return {
     ...prev,
     generatedAt: new Date().toISOString(),
     revision,
     answers: [...(prev.answers ?? []), ...answers],
     changes: sanitizeChanges(j.changes, 5),
-    headline: cleanText(j.headline, 220) || prev.headline,
+    headline: cleanText(j.headline, 400) || prev.headline,
     verdict: normVerdict(j.verdict ?? prev.verdict),
     featurePlan: leadFeatures.length ? leadFeatures : prev.featurePlan,
     disagreements: Array.isArray(j.disagreements)
       ? sanitizeDisagreements(j.disagreements)
       : prev.disagreements,
-    questions: sanitizeQuestions(j.questions, 3),
+    questions: nextQuestions,
   };
 }
 

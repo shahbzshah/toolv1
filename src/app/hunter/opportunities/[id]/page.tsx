@@ -1110,6 +1110,8 @@ export default function OpportunityDetailPage({
     reviewing,
     revising,
     agents: reviewAgents,
+    notice: reviewNotice,
+    startedAt: reviewStartedAt,
     error: reviewError,
     run: runReview,
     answer: answerReview,
@@ -1845,6 +1847,8 @@ export default function OpportunityDetailPage({
             reviewing={reviewing}
             revising={revising}
             agents={reviewAgents}
+            notice={reviewNotice}
+            startedAt={reviewStartedAt}
             error={reviewError}
             onRun={() => void runReview()}
             onAnswer={(a) => void answerReview(a)}

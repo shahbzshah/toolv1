@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Expander } from "@/components/ui";
 import ResearchAgents from "@/components/scout/ResearchAgents";
 import { timeAgo } from "@/lib/hunter/ui";
@@ -78,6 +78,8 @@ export default function TeamReviewPanel({
   reviewing,
   revising = false,
   agents,
+  notice,
+  startedAt,
   error,
   onRun,
   onAnswer,
@@ -87,6 +89,10 @@ export default function TeamReviewPanel({
   /** True while the lead re-plans from the founder's answers. */
   revising?: boolean;
   agents: IdeaReviewAgent[];
+  /** Latest server progress line ("3 of 5 specialist reviews in…"). */
+  notice?: string;
+  /** Epoch ms when the running review started — drives the elapsed timer. */
+  startedAt?: number | null;
   error: string;
   onRun: () => void;
   /** Phase 3: submit answers to the open questions → plan revision. */
@@ -98,6 +104,17 @@ export default function TeamReviewPanel({
     .map((q) => ({ question: q, answer: (drafts[q] ?? "").trim() }))
     .filter((a) => a.answer.length > 0);
   const busy = reviewing || revising;
+  // Honest timing: count real elapsed seconds while a run is in flight
+  // instead of promising a fixed duration.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!busy) return;
+    setNow(Date.now());
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [busy]);
+  const elapsed = busy && startedAt ? Math.max(0, Math.floor((now - startedAt) / 1000)) : 0;
+  const elapsedLabel = `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")}`;
   const submitAnswers = () => {
     if (!onAnswer || filled.length === 0) return;
     onAnswer(filled);
@@ -132,13 +149,21 @@ export default function TeamReviewPanel({
         </div>
       </div>
 
-      {reviewing && agents.length === 0 && (
-        <p className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Icon name="psychology" className="text-primary text-[18px]" />
-          Spinning up the panel — specialists are checking sources…
-        </p>
-      )}
       <ResearchAgents agents={agents} live={reviewing} title="Review panel" />
+      {reviewing && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
+          <span className="flex items-center gap-2">
+            <Icon name="psychology" className="text-primary text-[18px]" />
+            {notice || "Spinning up the panel — specialists are checking sources…"}
+          </span>
+          {startedAt ? (
+            <span className="font-mono text-[11px]">
+              {elapsedLabel} elapsed · typically 1.5–3 min; a slow AI can take longer — keep
+              this tab open.
+            </span>
+          ) : null}
+        </div>
+      )}
       {error && (
         <p
           role="alert"
@@ -161,10 +186,18 @@ export default function TeamReviewPanel({
                 {review.revision && review.revision > 1 ? ` · revision ${review.revision}` : ""}
               </span>
             </p>
-            <p className="mt-1 text-sm font-medium leading-relaxed text-foreground">
+            <p className="mt-1 text-sm font-medium leading-relaxed text-foreground break-words">
               {review.headline}
             </p>
           </div>
+
+          {review.missed && review.missed.length > 0 && (
+            <p className="rounded-md border border-score-medium/30 bg-score-medium/10 px-3 py-2 text-sm leading-relaxed text-foreground">
+              Partial panel —{" "}
+              {review.missed.map((m) => `${m.label} didn't answer (${m.reason})`).join("; ")}.
+              The rest of the review below is complete.
+            </p>
+          )}
 
           {review.changes && review.changes.length > 0 && (
             <div className="rounded-md border border-primary/30 bg-primary/5 px-4 py-3">
@@ -209,34 +242,37 @@ export default function TeamReviewPanel({
             </div>
           )}
 
-          {review.disagreements.length > 0 && (
-            <div>
-              <h3 className="font-serif text-lg font-medium text-foreground">
-                Where the panel disagrees
-              </h3>
-              <ul className="mt-2 space-y-2.5">
-                {review.disagreements.map((d, i) => (
-                  <li
-                    key={`${d.topic}-${i}`}
-                    className="rounded-md border border-border bg-background p-3"
-                  >
-                    <p className="text-sm font-medium text-foreground">{d.topic}</p>
-                    <ul className="mt-1.5 space-y-1">
-                      {d.sides.map((s, j) => (
-                        <li key={j} className="text-sm leading-relaxed text-muted-foreground">
-                          <span className="font-mono text-[11px] uppercase text-foreground">
-                            {s.agent}
-                          </span>
-                          {" — "}
-                          {s.view}
-                        </li>
-                      ))}
-                    </ul>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
+          <div>
+            <h3 className="font-serif text-lg font-medium text-foreground">
+              Where the panel disagrees
+            </h3>
+            {review.disagreements.length === 0 && (
+              <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
+                No material disagreement between the specialists on this revision.
+              </p>
+            )}
+            <ul className="mt-2 space-y-2.5">
+              {review.disagreements.map((d, i) => (
+                <li
+                  key={`${d.topic}-${i}`}
+                  className="rounded-md border border-border bg-background p-3"
+                >
+                  <p className="text-sm font-medium text-foreground">{d.topic}</p>
+                  <ul className="mt-1.5 space-y-1">
+                    {d.sides.map((s, j) => (
+                      <li key={j} className="text-sm leading-relaxed text-muted-foreground">
+                        <span className="font-mono text-[11px] uppercase text-foreground">
+                          {s.agent}
+                        </span>
+                        {" — "}
+                        {s.view}
+                      </li>
+                    ))}
+                  </ul>
+                </li>
+              ))}
+            </ul>
+          </div>
 
           {review.answers && review.answers.length > 0 && (
             <div>

@@ -229,9 +229,22 @@ export async function getSetting(key: string): Promise<string | null> {
   // override without touching the Vercel dashboard.
   try {
     const row = await prisma.appSetting.findUnique({ where: { key } });
-    if (row?.value) return await decryptValue(row.value);
+    if (row?.value) {
+      try {
+        return await decryptValue(row.value);
+      } catch (err) {
+        // A stored value that can't be decrypted almost always means this
+        // deployment's AUTH_SECRET differs from the one that saved it (e.g.
+        // two deployments sharing one DB). Say so in the logs instead of
+        // silently behaving as if nothing was ever saved.
+        console.warn(
+          `[settings] saved "${key}" exists in the DB but cannot be decrypted with this deployment's AUTH_SECRET — falling back to env. Align AUTH_SECRET across deployments or re-save the key in Settings.`,
+          err instanceof Error ? err.message.slice(0, 120) : err
+        );
+      }
+    }
   } catch {
-    // fall through to env
+    // DB unavailable — fall through to env
   }
   const def = SETTING_DEFS.find((d) => d.key === key);
   if (def?.env && process.env[def.env]) return process.env[def.env]!;
@@ -284,7 +297,7 @@ export function normalizePublicKeyPem(pem: string): string {
 
 /** For the Settings UI: which keys are configured (never returns values). */
 export async function settingsStatus(): Promise<
-  { key: string; label: string; hint: string; secret: boolean; multiline: boolean; configured: boolean; fromEnv: boolean; updatedAt: string | null; value: string | null }[]
+  { key: string; label: string; hint: string; secret: boolean; multiline: boolean; configured: boolean; fromEnv: boolean; unreadable: boolean; updatedAt: string | null; value: string | null }[]
 > {
   const defs = SETTING_DEFS.filter(
     (d) => !(process.env.NODE_ENV === "production" && d.key === "DEV_NO_AUTH_UNTIL")
@@ -298,8 +311,19 @@ export async function settingsStatus(): Promise<
       // page kept saying "From env" after a successful save.
       const row = await prisma.appSetting.findUnique({ where: { key: d.key } }).catch(() => null);
       const hasDb = !!row?.value;
+      // A saved value that fails to decrypt means this deployment's
+      // AUTH_SECRET differs from the one that wrote it — surface that in the
+      // vault instead of showing a healthy "Set" badge for a dead value.
+      let unreadable = false;
+      if (hasDb) {
+        try {
+          await decryptValue(row!.value);
+        } catch {
+          unreadable = true;
+        }
+      }
       const fromEnv = envSet && !hasDb;
-      const configured = fromEnv || hasDb;
+      const configured = fromEnv || (hasDb && !unreadable);
       const updatedAt = row?.updatedAt?.toISOString() ?? null;
       // Non-secret on/off switches expose their state ("on" | "off") so the
       // vault can render a real toggle; secrets never expose a value.
@@ -311,7 +335,7 @@ export async function settingsStatus(): Promise<
           value = "off";
         }
       }
-      return { key: d.key, label: d.label, hint: d.hint, secret: d.secret, multiline: "multiline" in d && !!(d as { multiline?: boolean }).multiline, configured, fromEnv, updatedAt, value };
+      return { key: d.key, label: d.label, hint: d.hint, secret: d.secret, multiline: "multiline" in d && !!(d as { multiline?: boolean }).multiline, configured, fromEnv, unreadable, updatedAt, value };
     })
   );
 }
