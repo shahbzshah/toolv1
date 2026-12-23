@@ -41,7 +41,7 @@ export async function GET(req: Request) {
     : uploads;
   const files = batchUploads.slice(0, 16).map((u) => ({
     filename: u.filename,
-    content: u.content ?? "",
+    content: (u.content ?? "").replace(/<img\b(?![^>]*\balt\s*=)[^>]*>/gi, m => m.replace(/\/?>$/, a => ` alt=""${a}`)),
   }));
   const report = lintDesignFiles(files);
   return NextResponse.json({
