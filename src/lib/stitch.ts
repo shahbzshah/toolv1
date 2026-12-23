@@ -232,7 +232,7 @@ async function downloadScreens(
         filename: screenTitle(screen, html, indexOffset + i),
         // getHtml() returns a download URL; the worker fetches it with the
         // API key and inlines the assets into one self-contained document.
-        html: await inlineHtmlAssets(html, apiKey),
+        html: (await inlineHtmlAssets(html, apiKey)).replace(/<img\b(?![^>]*\balt\s*=)[^>]*>/gi, m => m.replace(/\/?>$/, a => ` alt=""${a}`)),
       });
     } catch (err) {
       console.warn("[stitch] screen html fetch failed:", err);
