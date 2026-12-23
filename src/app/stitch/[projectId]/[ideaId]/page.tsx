@@ -186,6 +186,13 @@ export default function StitchPromptPage() {
   const connectPanelRef = useRef<HTMLElement | null>(null);
   useFocusTrap(connectOpen, connectPanelRef, () => setConnectOpen(false));
   const [error, setError] = useState<string | null>(null);
+  // Non-error outcome of an auto-generation attempt (e.g. the request lost
+  // its connection while Stitch kept designing, or the job is already running
+  // server-side) — shown next to `error` but without the destructive styling.
+  const [genNotice, setGenNotice] = useState<{ kind: "info" | "warn"; text: string } | null>(null);
+  // Watcher token: bumping it cancels any in-flight "wait for Stitch to
+  // finish, then import" polling loop (new run, manual sync, unlink, unmount).
+  const generateWatchRef = useRef(0);
   const [review, setReview] = useState<StitchReview | null>(null);
   const [reviewing, setReviewing] = useState(false);
   const [uploads, setUploads] = useState<DesignUpload[]>([]);
@@ -570,8 +577,10 @@ export default function StitchPromptPage() {
   /** Detach the linked Stitch project (bad link / another Stitch account). */
   async function unlinkStitchProject() {
     if (!prompt?.id || unlinkingStitch) return;
+    generateWatchRef.current += 1;
     setUnlinkingStitch(true);
     setError(null);
+    setGenNotice(null);
     try {
       const res = await apiFetch("/api/stitch/unlink", {
         method: "POST",
@@ -606,6 +615,13 @@ export default function StitchPromptPage() {
     if (importOpen) setImportError(null);
   }, [importOpen]);
 
+  // Cancel any background "wait for Stitch to finish" watcher on unmount.
+  useEffect(() => {
+    return () => {
+      generateWatchRef.current += 1;
+    };
+  }, []);
+
   /** Reload uploads and reset version selection — shared by every
    *  import path (auto-generate, link import, sync, ZIP upload). */
   async function refreshUploads(): Promise<void> {
@@ -618,10 +634,87 @@ export default function StitchPromptPage() {
     setSelectedKey(null);
   }
 
+  /**
+   * Re-read just the StitchPrompt row (linked Stitch project id, generated
+   * batch/date, claim state). A generation persists the fresh project link
+   * as soon as Stitch creates it — even when the browser's request is cut
+   * before the run finishes — so refreshing this updates the project id and
+   * "generated" line in place instead of requiring a page reload.
+   */
+  async function refreshPrompt(): Promise<StitchPrompt | null> {
+    try {
+      const res = await apiFetch(`/api/stitch-prompt?projectId=${projectId}`, undefined, {
+        redirectOn401: false,
+      });
+      if (!res.ok) return null;
+      const data = (await res.json().catch(() => ({}))) as { prompt?: StitchPrompt | null };
+      if (data.prompt) {
+        setPrompt(data.prompt);
+        return data.prompt;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Stitch keeps designing server-side when our request loses its connection
+   * (serverless/platform cut ~90s; generation takes 2–4 min). Poll the normal
+   * sync endpoint every 25s for up to 5 minutes and import the finished
+   * screens automatically; a manual Send to Stitch / Sync / Unlink cancels it.
+   */
+  const STITCH_WATCH_INTERVAL_MS = 25_000;
+  const STITCH_WATCH_ATTEMPTS = 12;
+  async function watchForGeneratedScreens(token: number) {
+    for (let attempt = 0; attempt < STITCH_WATCH_ATTEMPTS; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, STITCH_WATCH_INTERVAL_MS));
+      if (generateWatchRef.current !== token) return;
+      try {
+        const res = await apiFetch("/api/stitch/sync", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ projectId, ideaId: docsIdeaId }),
+        });
+        if (generateWatchRef.current !== token) return;
+        if (!res.ok) return; // 409 (no link/key) or server error — stop quietly
+        const json = (await res.json().catch(() => ({}))) as {
+          imported?: number;
+          updated?: number;
+        };
+        const arrived = (json.imported ?? 0) + (json.updated ?? 0);
+        if (arrived > 0) {
+          await refreshUploads();
+          const fresh = await refreshPrompt();
+          setGenNotice(null);
+          setError(null);
+          toast(
+            `Stitch finished — ${json.imported ?? 0} screen${json.imported === 1 ? "" : "s"} imported${
+              fresh?.stitchProjectId ? ` from project ${fresh.stitchProjectId}` : ""
+            }.`,
+            "success"
+          );
+          return;
+        }
+      } catch {
+        /* transient network hiccup — keep waiting */
+      }
+    }
+    if (generateWatchRef.current === token) {
+      setGenNotice({
+        kind: "info",
+        text: "Stitch hasn't reported finished screens yet. Click Send to Stitch (auto) again to resume the import — it won't start a new design.",
+      });
+    }
+  }
+
   async function runAutoGenerate(addendum?: string) {
     if (!docsIdeaId || autoGenerating) return;
+    const watchToken = ++generateWatchRef.current;
+    const previousProjectId = prompt?.stitchProjectId ?? null;
     setAutoGenerating(true);
     setError(null);
+    setGenNotice(null);
     try {
       const res = await apiFetch("/api/stitch/generate", {
         method: "POST",
@@ -644,11 +737,26 @@ export default function StitchPromptPage() {
         needsKey?: boolean;
         needsLink?: boolean;
         staleLink?: boolean;
+        generating?: boolean;
+        jobId?: string;
         imported?: number;
         alreadyGenerated?: boolean;
       };
       if (res.status === 409 && json.needsKey) {
         setConnectOpen(true);
+        return;
+      }
+      if (res.status === 409 && json.generating) {
+        // Already running server-side (e.g. the previous click's request was
+        // cut by the platform while Stitch kept designing): not an error.
+        const fresh = await refreshPrompt();
+        setGenNotice({
+          kind: "info",
+          text: `Stitch is still designing${
+            fresh?.stitchProjectId ? ` in project ${fresh.stitchProjectId}` : ""
+          }. Checking automatically — the screens import here as soon as Stitch finishes (you can also click Send to Stitch (auto) again).`,
+        });
+        void watchForGeneratedScreens(watchToken);
         return;
       }
       if (!res.ok) {
@@ -658,20 +766,52 @@ export default function StitchPromptPage() {
       // Imported screens are live: refresh the uploads list so preview
       // and the coverage audit pick up the new batch immediately.
       await refreshUploads();
+      // The route may have cleared a dead link, created a fresh Stitch
+      // project or moved generatedBatchId/generatedAt — pull the prompt row
+      // so the linked project id and date update without a page reload.
+      const fresh = await refreshPrompt();
+      const newProjectId =
+        fresh?.stitchProjectId && fresh.stitchProjectId !== previousProjectId
+          ? fresh.stitchProjectId
+          : null;
       toast(
         json.alreadyGenerated
           ? `Already generated for this prompt — ${json.imported ?? 0} screens imported earlier, no regeneration.`
-          : `Design imported from Stitch (${json.imported ?? 0} screens) - preview and coverage updated.`,
+          : `Design imported from Stitch (${json.imported ?? 0} screens)${
+              newProjectId ? ` — Stitch project ${newProjectId}` : ""
+            } - preview and coverage updated.`,
         "success"
       );
     } catch (err) {
-      if (err instanceof DOMException && err.name === "TimeoutError") {
-        setError(
-          "Stitch didn't respond in time. The job was saved and can be resumed: click Send to Stitch (auto) again after a minute, or use Sync from Stitch to pull finished screens. Check your Stitch API key in Settings - Integrations if it keeps failing."
+      const aborted =
+        err instanceof DOMException && (err.name === "TimeoutError" || err.name === "AbortError");
+      const message = err instanceof Error ? err.message : "";
+      // Network-level failure ("Failed to fetch" in Chrome, "Load failed" in
+      // Safari, "NetworkError..." in Firefox): the serverless request was cut
+      // while Stitch kept working. Refresh the prompt to show the fresh link
+      // and watch for the finished screens — never surface the raw fetch error.
+      const networkDrop =
+        err instanceof TypeError ||
+        /failed to fetch|networkerror|load failed|network request failed|network error/i.test(
+          message
         );
-      } else {
-        setError(err instanceof Error ? err.message : "Stitch generation failed.");
+      if (aborted || networkDrop) {
+        const fresh = await refreshPrompt();
+        void refreshStitchStatus();
+        setGenNotice({
+          kind: "warn",
+          text: fresh?.stitchProjectId
+            ? `The connection dropped before Stitch finished, but the request is saved${
+                fresh.stitchProjectId !== previousProjectId
+                  ? ` — fresh Stitch project ${fresh.stitchProjectId} is linked`
+                  : ` — project ${fresh.stitchProjectId} stays linked`
+              }. Stitch keeps designing in the background (2–4 min); checking automatically and importing the finished screens here. You can also click Send to Stitch (auto) again to resume the import.`
+            : "The connection dropped before Stitch answered. The job was saved — wait a minute, then click Send to Stitch (auto) again; it imports the finished screens without starting a new design.",
+        });
+        if (fresh?.stitchProjectId) void watchForGeneratedScreens(watchToken);
+        return;
       }
+      setError(message || "Stitch generation failed.");
     } finally {
       setAutoGenerating(false);
     }
@@ -728,11 +868,18 @@ export default function StitchPromptPage() {
       const imported = json.imported ?? 0;
       const updated = json.updated ?? 0;
       if (imported > 0 || updated > 0) {
+        // A manual/auto Sync that landed screens supersedes the watcher.
+        generateWatchRef.current += 1;
+        setGenNotice(null);
+        setError(null);
         await refreshUploads();
+        const fresh = await refreshPrompt();
         if (!quiet) {
           toast(
             imported > 0
-              ? `${imported} new screen${imported === 1 ? "" : "s"} imported from Stitch.`
+              ? `${imported} new screen${imported === 1 ? "" : "s"} imported from Stitch${
+                  fresh?.stitchProjectId ? ` (project ${fresh.stitchProjectId})` : ""
+                }.`
               : `${updated} screen${updated === 1 ? "" : "s"} refreshed from Stitch.`,
             "success"
           );
@@ -1652,6 +1799,18 @@ export default function StitchPromptPage() {
               {error && (
                 <p className="mt-3 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
                   {error}
+                </p>
+              )}
+              {genNotice && (
+                <p
+                  role="status"
+                  className={`mt-3 rounded-md border px-3 py-2 text-sm ${
+                    genNotice.kind === "warn"
+                      ? "border-score-medium/40 bg-score-medium/10 text-foreground"
+                      : "border-border bg-muted text-muted-foreground"
+                  }`}
+                >
+                  {genNotice.text}
                 </p>
               )}
             </Card>

@@ -72,7 +72,14 @@ export async function POST(req: Request) {
       await prisma.stitchPrompt
         .update({
           where: { id: prompt.id },
-          data: { generatedBatchId: batchId, generatedAt: new Date() },
+          data: {
+            generatedBatchId: batchId,
+            generatedAt: new Date(),
+            // Screens landed (possibly after the original request was cut):
+            // release any leftover in-flight claim so the UI stops showing
+            // "Generating since…".
+            generatingAt: null,
+          },
         })
         .catch(() => {});
     }
