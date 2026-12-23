@@ -313,3 +313,91 @@ around their rules instead of my own.
   is pressed. That is by design (prompt = snapshot), but it looks like a bug —
   if it needs fixing, store paletteId on StitchPrompt and compare.
 - Gates: tsc clean, test:color 30/30, worker + detector ALL PASS, build green.
+
+
+## Stitch fix retention + import merge (bug 40, 2026-12-23)
+
+Report: "Check if applied" reverted Lint 46 -> 0/100 with 18 floor
+image-missing-alt; fixes not retained in Stitch screens; import overwrote
+improved local screens.
+
+- **Root cause 1 - auto-import stored a 60k slice.** `POST /api/stitch/generate`
+  wrote `content: s.html.slice(0, 60000)` (no marker, no closing tags). Every
+  edit/fix import kept only the top of the document, so Design Lint scored the
+  MISSING TAIL as "no findings" (0 -> 28 -> 46 was largely truncation, 18 -> 4
+  -> 3 floor findings), the preview was cut dead, and only a force sync brought
+  the full screen back. Now `trimHtmlForStorage(s.html, 2_000_000)` like
+  `importScreensFromStitch`.
+- **Root cause 2 - force sync overwrote blindly.** Manual Sync / "Check if
+  applied" (`force: true`) treated every row as broken and replaced it with
+  whatever Stitch listed - the pre-edit screens when the canvas retarget had
+  not stuck. `importScreensFromStitch` now MERGES per filename via
+  `decideScreenMerge` (`src/lib/stitch-merge.ts`, pure, node-tested): same
+  content -> skip; incoming incomplete -> keep local full doc; complete local
+  vs complete incoming -> update only when the incoming lints at least as well
+  (rank: fewer floor, then fewer findings, then score); local incomplete
+  (legacy 60k slice) -> compare the same-length prefix of the incoming screen
+  so the missing tail does not fake a better score. Sync/import routes return
+  `kept`; the Design page toast says how many improved local screens were kept.
+- **Root cause 3 - canvas retention was unverified.** `retargetCanvasToRevisions`
+  now uses the pure `planCanvasRetarget`: normalised screen ids (`screenRefId`
+  handles `projects/<p>/screens/<id>` names), title -> label -> canvas-order
+  matching, duplicate instances of the same screen retarget together and
+  collapse, two DIFFERENT screens sharing a title are not merged. The PATCH is
+  retried once with only known ScreenInstance fields, then the canvas is
+  re-read: verified = true only when the instances now point at revisions. When
+  it does not verify, `editExistingScreens` returns the revision screens
+  directly (never the re-listed old ones) and the generate route answers
+  `canvasRetained: false` so the page warns that Stitch still shows the old
+  screens. `list_screens` results are only trusted when they actually contain
+  revision ids.
+- **Tests:** `npm run test:stitch-merge` (`scripts/stitch-merge-test.mjs`, 32
+  pure tests) covers the keep/update/same decisions, legacy slices, incomplete
+  docs and every retarget matching path. Gates: tsc 0, test:stitch-merge 32/32,
+  test:stitch 32/32, test:design 26/26, next build green. NOT verified against
+  live Stitch from this environment (no Stitch key here) - the canvas
+  verification + `[stitch] canvas retarget ...` logs report it on the next real
+  edit.
+
+
+## Stitch duplicate canvas copies collapse (follow-up, 2026-12-23)
+
+Report (project 4265719736383088805): 12 visible titled screens, 7 distinct
+titles, 5 duplicates - Export & ZIP x3, Resize & Upscale x3, Batch Workspace
+x2, Compare/Presets/Pro/Settings x1. `edit_screens` creates revisions, the
+canvas keeps originals, retarget/collapse does not stick, duplicates pile up.
+
+- **Why it piled up:** `editExistingScreens` selected every screen from
+  list_screens, so with duplicate copies present every send re-edited all 12
+  and Stitch returned 12 revisions (duplicate titles). The old planner matched
+  revisions by title -> first revision per title, then guarded against reuse
+  per source id (`ownerByRevision`), pushed the other copies to `unmatched`,
+  and the order fallback mapped those onto the duplicate-title revisions
+  again -> 12 distinct targets, nothing collapsed.
+- **Fix (`src/lib/stitch-canvas.ts`, new pure module):**
+  - `pickCanonicalScreenIds`: edit ONE screen per distinct title, in canvas
+    order (`readCanvasInstances` via REST GET first; falls back to deduping
+    the list_screens rows when the canvas can't be read). Runs `edit_screens`
+    with 7 ids, not 12.
+  - `planCanvasRetarget`: groups canvas instances by screen identity (title,
+    else label, else id); every group touched by the edit retargets at the
+    first revision matching its title, the first instance survives, every
+    other copy is dropped (`collapsed`). Duplicate-title revisions collapse
+    the same way (first per title wins). Order fallback now counts GROUPS,
+    so leftover duplicate-title revisions can't re-expand duplicates. Groups
+    not edited, and non-screen instances, stay untouched.
+  - `isCanvasRetargetApplied`: verification now requires the re-read canvas
+    to have EXACTLY the planned instance count (7) and exactly `retargeted`
+    instances on revision screens - not just "any revision seen".
+- **Caller (`src/lib/stitch.ts`):** outcome carries `retargeted`, `collapsed`,
+  `canvasInstances`, `verified`; logs `[stitch] canvas retarget verified: 7
+  screen(s) on revision screens, 5 duplicate instance(s) collapsed, canvas now
+  7` (or a `not verified` warning with the expected counts). `list_screens` is
+  only trusted after verification when it has no more rows than the collapsed
+  canvas and serves revision ids; otherwise the revision handles are imported.
+- **Tests:** `scripts/stitch-merge-test.mjs` now 46 pure tests (12-instance /
+  7-title fixture from the report -> 7 retargeted, 5 collapsed; stale 12-screen
+  selection with duplicate-title revisions; subset edit leaves other groups;
+  canonical pick + both fallbacks; 3 verification cases). Gates: tsc 0,
+  test:stitch-merge 46/46, test:stitch 32/32, test:design 26/26, build green.
+  Still no live Stitch key here - the verify log line is the on-prod proof.

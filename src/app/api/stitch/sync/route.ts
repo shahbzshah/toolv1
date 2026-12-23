@@ -62,7 +62,7 @@ export async function POST(req: Request) {
   const stitchProjectId = prompt.stitchProjectId;
 
   try {
-    const { batchId, created, updated, skipped } = await importScreensFromStitch(
+    const { batchId, created, updated, kept, skipped } = await importScreensFromStitch(
       auth.user.id,
       projectId,
       stitchProjectId,
@@ -89,6 +89,7 @@ export async function POST(req: Request) {
       batchId,
       imported: created.length,
       updated,
+      kept,
       skipped,
       uploads: created,
     });

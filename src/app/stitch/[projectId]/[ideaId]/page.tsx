@@ -741,6 +741,7 @@ export default function StitchPromptPage() {
         jobId?: string;
         imported?: number;
         alreadyGenerated?: boolean;
+        canvasRetained?: boolean;
       };
       if (res.status === 409 && json.needsKey) {
         setConnectOpen(true);
@@ -774,6 +775,15 @@ export default function StitchPromptPage() {
         fresh?.stitchProjectId && fresh.stitchProjectId !== previousProjectId
           ? fresh.stitchProjectId
           : null;
+      // An edit run answers canvasRetained=false when the edits were imported
+      // here but Stitch's project canvas still points at the old screens —
+      // say so plainly instead of implying Stitch holds the fixes.
+      if (json.canvasRetained === false) {
+        setGenNotice({
+          kind: "warn",
+          text: "Fixes were applied to the screens imported here, but Stitch's project canvas still shows the previous screens. The next Check if applied will not overwrite these improved local screens — send the fixes again if Stitch still hasn't taken them.",
+        });
+      }
       toast(
         json.alreadyGenerated
           ? `Already generated for this prompt — ${json.imported ?? 0} screens imported earlier, no regeneration.`
@@ -823,8 +833,11 @@ export default function StitchPromptPage() {
    * refocus) stay silent unless something actually arrives; manual
    * clicks always report back.
    */
-  async function syncFromStitch(manual: boolean, quiet = false) {
-    if (!docsIdeaId || syncingStitch) return;
+  async function syncFromStitch(
+    manual: boolean,
+    quiet = false
+  ): Promise<{ imported: number; updated: number; kept: number } | null> {
+    if (!docsIdeaId || syncingStitch) return null;
     lastSyncRef.current = Date.now();
     setSyncingStitch(true);
     try {
@@ -840,12 +853,13 @@ export default function StitchPromptPage() {
         staleLink?: boolean;
         imported?: number;
         updated?: number;
+        kept?: number;
         noScreens?: boolean;
       };
       if (res.status === 409) {
         if (json.needsKey) {
           if (manual) setConnectOpen(true);
-          return;
+          return null;
         }
         if (json.needsLink && json.staleLink) {
           // Linked project can't be read with the current key: show the
@@ -854,19 +868,24 @@ export default function StitchPromptPage() {
           if (!quiet || manual) {
             setError(json.error || "The linked Stitch project isn't reachable with the current Stitch key.");
           }
-          return;
+          return null;
         }
         if (manual) {
           if (json.needsLink) setImportOpen(true);
         }
-        return;
+        return null;
       }
       if (!res.ok) {
         if (manual) setError(json.error || "Sync failed.");
-        return;
+        return null;
       }
       const imported = json.imported ?? 0;
       const updated = json.updated ?? 0;
+      const kept = json.kept ?? 0;
+      const keptNote =
+        kept > 0
+          ? ` Kept ${kept} improved local screen${kept === 1 ? "" : "s"} — Stitch still has the older version${kept === 1 ? "" : "s"}.`
+          : "";
       if (imported > 0 || updated > 0) {
         // A manual/auto Sync that landed screens supersedes the watcher.
         generateWatchRef.current += 1;
@@ -879,8 +898,8 @@ export default function StitchPromptPage() {
             imported > 0
               ? `${imported} new screen${imported === 1 ? "" : "s"} imported from Stitch${
                   fresh?.stitchProjectId ? ` (project ${fresh.stitchProjectId})` : ""
-                }.`
-              : `${updated} screen${updated === 1 ? "" : "s"} refreshed from Stitch.`,
+                }.${keptNote}`
+              : `${updated} screen${updated === 1 ? "" : "s"} refreshed from Stitch.${keptNote}`,
             "success"
           );
         }
@@ -888,12 +907,16 @@ export default function StitchPromptPage() {
         toast(
           json.noScreens
             ? "No screens listed in Stitch yet — if a generation is in progress it can take a few minutes to appear. Try Sync again shortly."
-            : "Everything is already up to date.",
+            : kept > 0
+              ? `Stitch's screens are older than ${kept} improved local screen${kept === 1 ? "" : "s"} — kept the local copies, nothing was overwritten.`
+              : "Everything is already up to date.",
           "success"
         );
       }
+      return { imported, updated, kept };
     } catch {
       if (manual) setError("Sync failed. Try again.");
+      return null;
     } finally {
       setSyncingStitch(false);
     }
@@ -1147,13 +1170,23 @@ export default function StitchPromptPage() {
   }
 
   async function checkLintApplied() {
-    await syncFromStitch(true, true);
+    // Force sync re-downloads every screen from Stitch, then merges per file:
+    // a screen that lints worse than the local copy is KEPT, never written
+    // back over it — so this re-check can't revert an improved design.
+    const sync = await syncFromStitch(true, true);
     const report = await loadLint();
     if (report) {
+      const kept = sync?.kept ?? 0;
+      const keptNote =
+        kept > 0
+          ? ` Kept ${kept} improved local screen${kept === 1 ? "" : "s"} — Stitch still has the older version${kept === 1 ? "" : "s"}, so nothing was overwritten.`
+          : "";
       toast(
-        report.findings.length === 0
-          ? `Lint re-checked — no findings remain (${report.score}/100).`
-          : `Lint re-checked — ${report.score}/100, ${report.findings.length} finding${report.findings.length === 1 ? "" : "s"} remaining (${report.counts.floor} floor).`,
+        `${
+          report.findings.length === 0
+            ? `Lint re-checked — no findings remain (${report.score}/100).`
+            : `Lint re-checked — ${report.score}/100, ${report.findings.length} finding${report.findings.length === 1 ? "" : "s"} remaining (${report.counts.floor} floor).`
+        }${keptNote}`,
         report.findings.length === 0 ? "success" : "info"
       );
     }

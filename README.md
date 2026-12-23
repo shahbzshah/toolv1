@@ -52,12 +52,24 @@ Hunter → Refine → Design → Docs → Export
    send-fixes-to-Stitch close the loop: “Send fixes to Stitch” (Design Lint,
    Feature Coverage Audit, Synthesis Scorecard) **edits the existing Stitch
    screens in place** (`edit_screens` with every screen selected, prompt =
-   the fixes only). Stitch's API returns the edited screens as new revision
-   screens without swapping them onto the project canvas, so the app
+   the fixes only). `edit_screens` gets ONE screen per distinct title (canvas
+   order), so duplicate copies left by older runs are neither re-edited nor
+   turned into more revisions. Stitch's API returns the edited screens as new
+   revision screens without swapping them onto the project canvas, so the app
    retargets the canvas (`screenInstances`) at those revisions — same
    instances, same positions, edited content — and collapses duplicate
-   canvas entries left by older runs; it never generates new screens; only
-   the first “Send to Stitch” creates the design. A Stitch project that can't
+   canvas entries onto the first instance of each screen (12 visible copies
+   for 7 design screens become 7); it never generates new screens; only the
+   first “Send to Stitch” creates the design. The retarget is verified on a
+   fresh canvas re-read (planned instance count + planned revision-pointed
+   instances): when it doesn't stick, the edited revisions are imported
+   directly and the page says Stitch still shows the older screens.
+   Screens are stored whole (no 60k slice), and every sync/import merges per
+   filename — an incoming Stitch screen replaces the local row only when it
+   lints at least as well, or the local row is an incomplete legacy slice —
+   so a better local screen is never written back to the older Stitch
+   version (“Check if applied” reports how many local screens it kept). A
+   Stitch project that can't
    be read with the current API key (another Stitch account / deleted) is
    handled explicitly: a base “Send to Stitch (auto)” run clears the dead link
    and creates one fresh project, Send fixes answers with relink guidance

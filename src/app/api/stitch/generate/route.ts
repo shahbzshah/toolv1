@@ -16,6 +16,7 @@ import {
   stitchLinkUnavailableMessage,
 } from "@/lib/stitch-link";
 import { estimateTokens, logAiUsage, completeAiUsage } from "@/lib/usage";
+import { trimHtmlForStorage } from "@/lib/design-worker";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -371,7 +372,7 @@ export async function POST(req: Request) {
       tokensIn: estimateTokens(effectivePrompt.length),
     });
 
-    const { stitchProjectId, screens } = await generateWithStitch(auth.user.id, {
+    const { stitchProjectId, screens, canvasRetained } = await generateWithStitch(auth.user.id, {
       title: idea.title,
       promptText: effectivePrompt,
       deviceType,
@@ -411,7 +412,12 @@ export async function POST(req: Request) {
           type: "html",
           filename: s.filename,
           path: `uploads/${projectId}/${s.filename}`,
-          content: s.html.slice(0, 60000),
+          // Full worker-processed screen (2M cap + truncation marker), same
+          // as importScreensFromStitch. The old 60k slice cut the document
+          // dead mid-body: previews broke and Design Lint scored the missing
+          // tail as "no findings", so a lint-fix send looked improved until
+          // the next sync restored the full screen.
+          content: trimHtmlForStorage(s.html, 2_000_000),
           batchId,
         },
         select: { id: true, filename: true },
@@ -457,6 +463,9 @@ export async function POST(req: Request) {
       uploads: created,
       jobId,
       status: "completed",
+      // Edit runs only: false = the edits were imported here but Stitch's
+      // project canvas still points at the previous screens.
+      ...(canvasRetained === undefined ? {} : { canvasRetained }),
     });
   } catch (err) {
     stopHeartbeat();

@@ -18,6 +18,7 @@
     "test:password": "node scripts/password-test.mjs",
     "test:engine": "node scripts/engine-test.mjs",
     "test:stitch": "node scripts/stitch-link-test.mjs",
+    "test:stitch-merge": "node scripts/stitch-merge-test.mjs",
     "test:design": "node scripts/design-pilot-test.mjs",
     "test:sitemap": "node scripts/sitemap-test.mjs",
     "palette:lab": "node scripts/palette-lab.mjs",
