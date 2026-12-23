@@ -216,13 +216,15 @@ function ProjectCard({
           </span>
         )}
         {/* --- foundation: pipeline strip + AI tokens --- */}
-        <span
-          className="pill bg-muted text-muted-foreground"
-          title="AI tokens used across refine and doc generation"
-        >
-          <span className="material-symbols text-[13px]">neurology</span>
-          {formatTokens(project.aiTokens)}
-        </span>
+        {project.aiTokens > 0 && (
+          <span
+            className="pill bg-muted text-muted-foreground"
+            title="AI tokens used across refine and doc generation"
+          >
+            <span className="material-symbols text-[13px]">neurology</span>
+            {formatTokens(project.aiTokens)}
+          </span>
+        )}
         {/* --- end foundation addition --- */}
       </div>
 

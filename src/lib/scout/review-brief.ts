@@ -89,9 +89,13 @@ const AUDIENCE_ONLY_Q =
 const ASKS_HOW_THEY_PAY =
   /\b(how much|pric\w*|paywall|subscri\w*|tier\w*|charge\w*|cost|model|plan|fee)\b/i;
 
-/** Strong pricing / monetisation vocabulary in an answer sentence. */
-const MONEY_STRONG =
-  /\b(monet\w*|paywall|subscri\w*|credit packs?|credit\b|freemium|free trial|tiers?|pricing|price|priced|paid (?:plan|tier)s?|premium (?:characters?|tier|plan|features?|chats?)|in-app|iap|upsell|per month|\/mo\b|per shop|per seat|per user|willing to pay|ad-supported|ads?-free|revenue|charge per|one-?time (?:purchase|unlock|payment))\b/i;
+/**
+ * Strong pricing-MODEL vocabulary in an answer sentence. Deliberately narrow:
+ * "premium character", bare "credit", "free" and "share" are product words,
+ * not models — a snippet definition sentence once landed in MONETIZATION.
+ */
+const MONEY_MODEL =
+  /\b(monetis\w*|monetiz\w*|subscri\w*|paywall|credit packs?|paid plans?|pricing|price|priced|price point|per month|\/mo\b|per shop|per seat|per user|per order|freemium|tiers?|tiered|charge per|one-?time (?:purchase|unlock|payment)|in-?app purchases?|iap|ad-supported|ads?-free|revenue|willing to pay|upsell|premium tier|premium plan)\b/i;
 /**
  * Launch budget / spend — money the founder puts IN, never the pricing model.
  * Previously "What's your launch budget?" answers landed in MONETIZATION
@@ -99,9 +103,18 @@ const MONEY_STRONG =
  */
 const BUDGET_ANY =
   /\b(launch budget|budget|marketing (?:spend|budget)|spend (?:on|\() ?(?:launch|ads|marketing|growth|promotion)|how much (?:can|will|do|are you|would you)\b[^?]*\b(?:spend|invest|afford|put in)|runway|out-of-pocket|bootstrap(?:ping)? (?:cost|budget)|startup costs?|can afford)\b/i;
-/** Audience vocabulary in an answer sentence. */
+/** People nouns — who the product is FOR (no bare "fans": fan-fiction isn't an audience). */
 const AUDIENCE_TEXT =
-  /\b(consumer|consumers|user|users|chatters?|audience|customers?|shops?|kiosks?|merchants?|sellers?|buyers?|students?|parents?|professionals?|teams?|creators?|gamers?|fans?|people|millennials?|gen ?z|teens?|small (?:business|shops?)|smbs?|niche|persona|demographic)\b/i;
+  /\b(consumers?|users?|chatters?|audience|customers?|shops?|kiosks?|merchants?|sellers?|buyers?|students?|parents?|professionals?|teams?|creators?|gamers?|people|millennials?|gen ?z|teens?|adults?|women|men|small (?:business(?:es)?|shops?)|smbs?|founders?|freelancers?|personas?)\b/i;
+/** Questions that ask about topics other than who the product is for. */
+const NON_AUDIENCE_Q =
+  /\b(genres?|verticals?|niches?|categories|snippets?|feature list|paywall|pricing|monetis\w*|monetiz\w*|subscription|budget|platform|stack|api|integration|screens?)\b/i;
+/** Questions that ask about definitions/mechanics rather than a decision. */
+const NON_MONEY_TOPIC =
+  /\b(genres?|snippets?|definition|feature list|screens?|stack|api|integration)\b|\bwhat (?:is|are)\b|\bhow (?:does|do|should)\b[^?]*\bwork\b/i;
+/** A sentence that defines a feature/mechanic ("a snippet is a shareable card…"). */
+const DEFINITION_SENTENCE =
+  /\b(?:snippet|snippets|card|feature|screen|button|flow|loop)\b[^.]*\b(?:is|are|means|renders?|displays?|shows?|lets?)\b|\b(?:is|are|means|renders?|displays?|shows?|lets?)\b[^.]*\b(?:snippet|snippets|card|feature|screen|button|flow|loop)\b/i;
 
 /**
  * Split an answer into sentences / clauses. Terminators (. ! ?) stay attached
@@ -170,34 +183,52 @@ export function answerForTopic(
     .reverse(); // latest first
 
   if (topic === "audience") {
-    // 1. Answers to audience questions (target-user preferred over "paying user").
+    const isAudienceSentence = (s: string) =>
+      AUDIENCE_TEXT.test(s) &&
+      !MONEY_MODEL.test(s) &&
+      !BUDGET_ANY.test(s) &&
+      !DEFINITION_SENTENCE.test(s);
+    // 1. Answers to audience questions — skipping genre / mechanic questions
+    //    ("Which genres/vertical …?" is not a target-user answer), preferring
+    //    answers that name people over list-like ones, and the target-user
+    //    question over "who is the paying user".
     const audienceAnswers = list.filter(
-      (a) => AUDIENCE_Q.test(a.q) && !BUDGET_ANY.test(a.q)
+      (a) =>
+        AUDIENCE_Q.test(a.q) &&
+        !BUDGET_ANY.test(a.q) &&
+        !(NON_AUDIENCE_Q.test(a.q) && !/^\s*who\b/i.test(a.q))
     );
+    const namesPeople = (a: CleanAnswer) => AUDIENCE_TEXT.test(a.ans);
     const ordered = [
-      ...audienceAnswers.filter((a) => !/\bpaying\b/i.test(a.q)),
-      ...audienceAnswers.filter((a) => /\bpaying\b/i.test(a.q)),
+      ...audienceAnswers.filter((a) => namesPeople(a) && !/\bpaying\b/i.test(a.q)),
+      ...audienceAnswers.filter((a) => namesPeople(a) && /\bpaying\b/i.test(a.q)),
+      ...audienceAnswers.filter((a) => !namesPeople(a) && !/\bpaying\b/i.test(a.q)),
+      ...audienceAnswers.filter((a) => !namesPeople(a) && /\bpaying\b/i.test(a.q)),
     ];
     for (const a of ordered) {
-      if (!MONEY_STRONG.test(a.ans)) return a.ans;
+      if (!MONEY_MODEL.test(a.ans)) return a.ans;
       // Multi-part answer: keep the audience sentences, drop the paywall part.
-      const picked = pickSentences(
-        a.ans,
-        (s) => AUDIENCE_TEXT.test(s) && !MONEY_STRONG.test(s) && !BUDGET_ANY.test(s),
-        2
-      );
+      const picked = pickSentences(a.ans, isAudienceSentence, 2);
       if (picked) return picked;
       const kept = splitSentences(a.ans)
-        .filter((s) => !MONEY_STRONG.test(s) && !BUDGET_ANY.test(s))
+        .filter(
+          (s) => !MONEY_MODEL.test(s) && !BUDGET_ANY.test(s) && !DEFINITION_SENTENCE.test(s)
+        )
         .join(" ");
       return kept || a.ans;
     }
-    // 2. No audience question: audience sentences from any non-budget answer.
+    // 2. No usable audience question: a sentence that describes PEOPLE (not a
+    //    genre list or a feature definition) from an answer that isn't about
+    //    genres/snippets/mechanics.
     for (const a of list) {
-      if (BUDGET_ANY.test(a.q)) continue;
+      if (BUDGET_ANY.test(a.q) || NON_AUDIENCE_Q.test(a.q)) continue;
       const picked = pickSentences(
         a.ans,
-        (s) => AUDIENCE_TEXT.test(s) && !MONEY_STRONG.test(s) && !BUDGET_ANY.test(s),
+        (s) =>
+          isAudienceSentence(s) &&
+          /\b(who|that|aged|ages?|\d{2}\s*[-–]\s*\d{2}|looking for|want|wants|need|needs|love|loves|already|selling|use|uses|using|buy|buys|buying|chat|chats|chatting|pay|pays|paying|spend|spends)\b/i.test(
+            s
+          ),
         2
       );
       if (picked) return picked;
@@ -210,16 +241,17 @@ export function answerForTopic(
   for (const a of list) {
     if (BUDGET_ANY.test(a.q)) continue;
     if (AUDIENCE_ONLY_Q.test(a.q) && !ASKS_HOW_THEY_PAY.test(a.q)) continue;
-    if (!MONEY_Q.test(a.q)) continue;
+    if (!MONEY_Q.test(a.q) && !MONEY_MODEL.test(a.q)) continue;
     return a.ans;
   }
-  // 2. Any answer sentence that names a pricing model, skipping budget talk
-  // (and discounting budget-question answers entirely).
+  // 2. A loose answer sentence that reads as a pricing MODEL — skipping
+  // budget talk, genre / snippet / definition questions, and sentences that
+  // merely define a feature.
   for (const a of list) {
-    if (BUDGET_ANY.test(a.q)) continue;
+    if (BUDGET_ANY.test(a.q) || NON_MONEY_TOPIC.test(a.q)) continue;
     const picked = pickSentences(
       a.ans,
-      (s) => MONEY_STRONG.test(s) && !BUDGET_ANY.test(s),
+      (s) => MONEY_MODEL.test(s) && !BUDGET_ANY.test(s) && !DEFINITION_SENTENCE.test(s),
       2
     );
     if (picked) return picked;

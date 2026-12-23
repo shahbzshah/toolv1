@@ -405,7 +405,13 @@ export default function StitchPromptPage() {
       .then(async (r) => {
         if (!r.ok) return;
         const d = await r.json().catch(() => null);
-        if (d && typeof d.display === "string") setTokensUsed(d.display);
+        // Hide the counter for a project with no logged AI usage yet (it reads
+        // "0 tokens used" otherwise).
+        const meaningful =
+          d &&
+          typeof d.display === "string" &&
+          (typeof d.tokens !== "number" || d.tokens > 0);
+        setTokensUsed(meaningful ? d.display : null);
       })
       .catch(() => {
         // ignore
