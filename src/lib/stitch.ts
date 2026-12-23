@@ -433,16 +433,21 @@ async function retargetCanvasToRevisions(
   // planned instances (duplicates collapsed) with exactly the planned number
   // pointing at revision screens. Anything else means Stitch still shows
   // old/duplicate screens and the edited revisions must be imported directly.
-  const after = await readCanvasInstances(apiKey, stitchProjectId);
-  const verified =
-    !!after &&
-    isCanvasRetargetApplied({
+  let verified = false;
+  for (let i = 0; i < 5 && !verified; i++) {
+    if (i) await new Promise(r => setTimeout(r, 2000));
+    const after = await readCanvasInstances(apiKey, stitchProjectId);
+    verified = !!after && isCanvasRetargetApplied({
       projectId: stitchProjectId,
       after,
       expectedInstances: plan.instances.length,
       targetRevisionIds: plan.revisionIds,
       retargeted: plan.retargeted,
     });
+    if (!verified && i === 2) {
+      await fetch(`${projectUrl}?updateMask=screenInstances`, {method:"PATCH",headers,body:JSON.stringify({name:`projects/${stitchProjectId}`,screenInstances:plan.instances.map(compactScreenInstance)})}).catch(()=>null);
+    }
+  }
   if (verified) {
     console.info(
       `[stitch] canvas retarget verified: ${plan.retargeted} screen(s) on revision screens, ${plan.collapsed} duplicate instance(s) collapsed, canvas now ${plan.instances.length}`
