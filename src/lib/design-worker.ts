@@ -157,7 +157,8 @@ export function trimHtmlForStorage(html: string, max: number): string {
  * is left as-is and the original document is returned.
  */
 export async function inlineHtmlAssets(html: string, apiKey?: string): Promise<string> {
-  if (!html || html.includes(WORKER_MARKER)) return html;
+  if (!html) return html;
+  if (html.includes(WORKER_MARKER)) return html.replace(/<img\b(?![^>]*\balt\s*=)[^>]*>/gi, m => m.replace(/\/?>$/, a => ` alt=""${a}`));
   const resolved = await resolveHtmlContent(html, apiKey);
   // Still a bare URL (fetch failed / blocked): return unchanged and do NOT
   // mark it, so the backfill can retry once Stitch serves the file.
