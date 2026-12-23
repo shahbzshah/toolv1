@@ -103,17 +103,37 @@ const BUDGET_ANY =
 const AUDIENCE_TEXT =
   /\b(consumer|consumers|user|users|chatters?|audience|customers?|shops?|kiosks?|merchants?|sellers?|buyers?|students?|parents?|professionals?|teams?|creators?|gamers?|fans?|people|millennials?|gen ?z|teens?|small (?:business|shops?)|smbs?|niche|persona|demographic)\b/i;
 
-/** Split an answer into sentences / clauses (abbreviations like e.g. kept). */
+/**
+ * Split an answer into sentences / clauses. Terminators (. ! ?) stay attached
+ * to their sentence so picked excerpts keep their full stop, and common
+ * abbreviations (e.g. i.e. etc. vs.) are not treated as sentence boundaries.
+ */
 function splitSentences(text: string): string[] {
   const t = String(text ?? "")
     .replace(/\s+/g, " ")
     .replace(/\b(e\.g|i\.e|etc|vs|eg|ie)\./gi, "$1\u0000")
     .trim();
   if (!t) return [];
-  return t
-    .split(/(?:[.!?]\s+)|(?:\s*[;\n]\s*)/)
-    .map((s) => s.replace(/\u0000/g, ".").trim())
-    .filter((s) => s.length > 0);
+  const out: string[] = [];
+  let buf = "";
+  const flush = () => {
+    const s = buf.replace(/\u0000/g, ".").replace(/^[\s;]+|[\s;]+$/g, "").trim();
+    if (s) out.push(s);
+    buf = "";
+  };
+  for (let i = 0; i < t.length; i++) {
+    const ch = t[i];
+    if (ch === "\n" || ch === ";") {
+      flush();
+      continue;
+    }
+    buf += ch;
+    if ((ch === "." || ch === "!" || ch === "?") && /\s/.test(t[i + 1] ?? " ")) {
+      flush();
+    }
+  }
+  flush();
+  return out;
 }
 
 function pickSentences(

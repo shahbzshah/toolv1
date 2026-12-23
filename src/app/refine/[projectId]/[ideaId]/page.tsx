@@ -369,7 +369,13 @@ export default function RefinePage({
       .then(async (r) => {
         if (!r.ok) return;
         const d = await readJson(r);
-        if (d && typeof d.display === "string") setTokensUsed(d.display);
+        // A project with no AI usage logged yet counts 0 — showing "0 tokens
+        // used" next to a moving daily quota just reads like a bug.
+        const meaningful =
+          d &&
+          typeof d.display === "string" &&
+          (typeof d.tokens !== "number" || d.tokens > 0);
+        setTokensUsed(meaningful ? d.display : null);
       })
       .catch(() => {
         // advisory — ignore

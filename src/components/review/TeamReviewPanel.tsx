@@ -350,7 +350,14 @@ export default function TeamReviewPanel({
           )}
 
           <div>
-            <h3 className="font-serif text-lg font-medium text-foreground">Specialist reviews</h3>
+            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <h3 className="font-serif text-lg font-medium text-foreground">
+                Specialist reviews
+              </h3>
+              <span className="font-mono text-[11px] text-muted-foreground">
+                plan revision {review.revision ?? 1}
+              </span>
+            </div>
             <div className="mt-1 divide-y divide-border">
               {review.agents.map((a) => (
                 <Expander

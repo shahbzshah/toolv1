@@ -253,6 +253,25 @@ function questionBucket(q: string): "audience" | "money" | "platform" | "advanta
   return null;
 }
 
+/** Coarse subject of a disagreement or answer ("money" / "audience" / "platform"). */
+function disagreementBucket(text: string): "audience" | "money" | "platform" | null {
+  const s = text.toLowerCase();
+  if (
+    /\b(monet\w*|pric\w*|pay|pays|paying|payment\w*|paywall|revenue|subscri\w*|tier\w*|charge\w*|paid|ads?|business model|iap|earn\w*|credit packs?|freemium)\b/.test(
+      s
+    )
+  )
+    return "money";
+  if (
+    /\b(who (?:it|this|the (?:app|product|idea|tool|service)) (?:is for|serves)|target (?:user|audience|customer)|audience|persona|demographic|consumer chatters|b2b|b2c)\b/.test(
+      s
+    )
+  )
+    return "audience";
+  if (/\b(platform|android|ios|mobile vs|web vs|app store|play store)\b/.test(s)) return "platform";
+  return null;
+}
+
 /** Same question in different words? Token overlap OR same decision bucket. */
 export function isDuplicateQuestion(a: string, b: string): boolean {
   const na = a.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
@@ -761,7 +780,7 @@ const REVISE_SYSTEM = [
   "- pitch: rewrite the 2-3 sentence product pitch so it reflects the answers (what it is, who it is for, why it wins, how it makes money) — real prose, not labelled fragments.",
   "- changes: 1-4 short bullets naming what changed because of the answers (e.g. 'Target = parents → added child-mode').",
   "- questions: only NEW questions the answers did not cover (usually 0-2). Never repeat a question that was answered.",
-  "- disagreements: keep only disagreements that still stand given the answers; an empty array is fine.",
+  "- disagreements: keep only disagreements that STILL STAND after the answers. Any debate the answers resolve (monetisation/pricing, target user, platform, wedge/positioning) must be removed — never re-list a settled argument; an empty array [] is the right answer when nothing stands.",
   'Respond with ONE JSON object and NOTHING else: {"headline":"...","verdict":"go|caution|stop","pitch":"updated 2-3 sentence pitch","featurePlan":[{"action":"add|cut|keep","feature":"...","why":"...","sources":[1]}],"disagreements":[{"topic":"...","sides":[{"agent":"...","view":"..."},{"agent":"...","view":"..."}]}],"changes":["..."],"questions":["..."]}',
 ].join("\n");
 
@@ -902,6 +921,30 @@ export async function reviseIdeaReview(
     .filter((q) => !leadQuestions.some((lq) => isDuplicateQuestion(lq, q)));
   const nextQuestions = [...leadQuestions, ...stillOpen].slice(0, 3);
 
+  // Disagreements: let the lead's list through, minus any debate the answers
+  // just settled by subject (the lead sometimes re-lists the old split).
+  const answeredBuckets = new Set<string>();
+  for (const a of allAnswers) {
+    const qb = questionBucket(a.question) ?? disagreementBucket(a.question);
+    if (qb) answeredBuckets.add(qb);
+    const looksBudget = /\b(budget|launch cost|afford|runway|spend on|spend at most)\b/i.test(
+      `${a.question} ${a.answer}`
+    );
+    if (!looksBudget) {
+      const ab = disagreementBucket(a.answer);
+      if (ab) answeredBuckets.add(ab);
+    }
+  }
+  const bucketOfDisagreement = (d: IdeaReviewDisagreement) =>
+    disagreementBucket(`${d.topic} ${d.sides.map((s) => `${s.agent} ${s.view}`).join(" ")}`);
+  const resolvedByAnswers = (d: IdeaReviewDisagreement) => {
+    const b = bucketOfDisagreement(d);
+    return !!b && answeredBuckets.has(b);
+  };
+  const leadDisagreements = Array.isArray(j.disagreements)
+    ? sanitizeDisagreements(j.disagreements).filter((d) => !resolvedByAnswers(d))
+    : prev.disagreements.filter((d) => !resolvedByAnswers(d));
+
   return {
     ...prev,
     generatedAt: new Date().toISOString(),
@@ -912,9 +955,7 @@ export async function reviseIdeaReview(
     pitch: cleanText(j.pitch, 700) || prev.pitch,
     verdict: normVerdict(j.verdict ?? prev.verdict),
     featurePlan: leadFeatures.length ? leadFeatures : prev.featurePlan,
-    disagreements: Array.isArray(j.disagreements)
-      ? sanitizeDisagreements(j.disagreements)
-      : prev.disagreements,
+    disagreements: leadDisagreements,
     questions: nextQuestions,
   };
 }
