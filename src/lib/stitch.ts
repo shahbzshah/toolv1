@@ -171,6 +171,165 @@ type StitchScreenLike = {
   id?: string;
 };
 
+type RawEditScreen = {
+  id?: string;
+  name?: string;
+  title?: string;
+  htmlCode?: { downloadUrl?: string };
+  screenshot?: { downloadUrl?: string };
+};
+
+function rawScreenId(s: { id?: string; name?: string } | null | undefined): string {
+  if (!s) return "";
+  if (s.id) return String(s.id);
+  const name = typeof s.name === "string" ? s.name : "";
+  return name.split("/screens/").pop() ?? "";
+}
+
+function normTitle(t: unknown): string {
+  return String(t ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+/**
+ * The screens returned by `edit_screens` that are NEW revisions (ids not among
+ * the selected originals). Stitch's API-key edit path mints edited revision
+ * screens and returns them in outputComponents, but does NOT swap them into
+ * the project canvas — see retargetCanvasToRevisions.
+ */
+function editRevisionScreens(raw: unknown, selectedIds: string[]): RawEditScreen[] {
+  const selected = new Set(selectedIds);
+  const out: RawEditScreen[] = [];
+  const seen = new Set<string>();
+  const comps = (raw as { outputComponents?: unknown } | null)?.outputComponents;
+  if (!Array.isArray(comps)) return out;
+  for (const comp of comps) {
+    const screens = (comp as { design?: { screens?: unknown } } | null)?.design?.screens;
+    if (!Array.isArray(screens)) continue;
+    for (const s of screens) {
+      const sid = rawScreenId(s as { id?: string; name?: string });
+      if (!sid || selected.has(sid) || seen.has(sid)) continue;
+      seen.add(sid);
+      out.push(s as RawEditScreen);
+    }
+  }
+  return out;
+}
+
+/**
+ * Put edited screens into the project IN PLACE.
+ *
+ * Verified live: `edit_screens` (API-key auth) creates edited revision screens
+ * and returns them, but the project canvas (`screenInstances`) keeps pointing
+ * at the originals — the Stitch app reports "N screens created" while the
+ * project still shows the old screens, and leftovers pile up on the canvas.
+ * The REST API allows PATCHing `screenInstances` with an API key, so we
+ * retarget each edited instance at its revision screen: same instance ids,
+ * same positions/labels, edited content. Instances that end up pointing at the
+ * same revision (duplicates from the old generate-on-fix behaviour) collapse
+ * to one. Returns how many instances were retargeted.
+ */
+async function retargetCanvasToRevisions(
+  apiKey: string,
+  stitchProjectId: string,
+  selectedIds: string[],
+  titlesById: Map<string, string>,
+  revisions: RawEditScreen[]
+): Promise<number> {
+  const base = (process.env.STITCH_API_BASE_URL || "https://stitch.googleapis.com").replace(
+    /\/+$/,
+    ""
+  );
+  const projectUrl = `${base}/v1/projects/${stitchProjectId}`;
+  const headers = { "X-Goog-Api-Key": apiKey, "Content-Type": "application/json" };
+
+  const res = await fetch(projectUrl, { headers });
+  if (!res.ok) {
+    console.warn("[stitch] canvas read failed:", res.status);
+    return 0;
+  }
+  const project = (await res.json()) as { screenInstances?: Array<Record<string, unknown>> };
+  const instances = Array.isArray(project.screenInstances) ? project.screenInstances : [];
+  if (instances.length === 0) return 0;
+
+  const revByName = new Map<string, string>();
+  for (const r of revisions) {
+    const t = normTitle(r.title);
+    const id = rawScreenId(r);
+    if (t && id && !revByName.has(t)) {
+      revByName.set(t, `projects/${stitchProjectId}/screens/${id}`);
+    }
+  }
+
+  const selected = new Set(selectedIds);
+  let retargeted = 0;
+  const next = instances.map((inst) => {
+    const src = typeof inst.sourceScreen === "string" ? inst.sourceScreen : "";
+    if (!src) return inst; // design-system / asset instances stay untouched
+    const sid = src.split("/screens/").pop() || "";
+    if (!selected.has(sid)) return inst;
+    const label = typeof inst.label === "string" ? inst.label : "";
+    const oldTitle = titlesById.get(sid) || label;
+    const target = revByName.get(normTitle(oldTitle)) || revByName.get(normTitle(label));
+    if (!target) return inst;
+    retargeted += 1;
+    return { ...inst, sourceScreen: target };
+  });
+
+  if (retargeted === 0 && revisions.length > 0) {
+    // No title matched (screens renamed in the edit): map the revisions onto
+    // the selected instances in canvas order when the counts line up.
+    const sel: Array<{ i: number; inst: Record<string, unknown> }> = [];
+    instances.forEach((inst, i) => {
+      const src = typeof inst.sourceScreen === "string" ? inst.sourceScreen : "";
+      const sid = src.split("/screens/").pop() || "";
+      if (src && selected.has(sid)) sel.push({ i, inst });
+    });
+    if (sel.length > 0 && sel.length === revisions.length) {
+      for (let k = 0; k < sel.length; k++) {
+        const id = rawScreenId(revisions[k]);
+        if (!id) continue;
+        next[sel[k].i] = {
+          ...sel[k].inst,
+          sourceScreen: `projects/${stitchProjectId}/screens/${id}`,
+        };
+        retargeted += 1;
+      }
+    }
+  }
+  if (retargeted === 0) return 0;
+
+  // Collapse duplicate canvas entries that now point at the same revision.
+  const seenTargets = new Set<string>();
+  const deduped = next.filter((inst) => {
+    const src = typeof inst.sourceScreen === "string" ? inst.sourceScreen : "";
+    if (!src) return true;
+    if (seenTargets.has(src)) return false;
+    seenTargets.add(src);
+    return true;
+  });
+
+  const patch = await fetch(`${projectUrl}?updateMask=screenInstances`, {
+    method: "PATCH",
+    headers,
+    body: JSON.stringify({
+      name: `projects/${stitchProjectId}`,
+      screenInstances: deduped,
+    }),
+  });
+  if (!patch.ok) {
+    console.warn(
+      "[stitch] canvas retarget failed:",
+      patch.status,
+      (await patch.text().catch(() => "")).slice(0, 200)
+    );
+    return 0;
+  }
+  return retargeted;
+}
+
 /**
  * Apply a revision to an EXISTING Stitch project by editing its screens in
  * place (`edit_screens`), never generating new ones. The SDK's
@@ -205,8 +364,15 @@ async function editExistingScreens(
       "STITCH_NO_SCREENS_TO_EDIT: This Stitch project has no screens yet — run Send to Stitch (auto) once to generate the design, then send fixes."
     );
   }
+  const titlesById = new Map<string, string>();
+  for (const s of existing) {
+    const id = s.screenId || s.id || "";
+    const t = (s.data as { title?: unknown } | undefined)?.title;
+    if (id) titlesById.set(id, typeof t === "string" ? t : "");
+  }
+  let editRaw: unknown = null;
   try {
-    await client.callTool("edit_screens", {
+    editRaw = await client.callTool("edit_screens", {
       projectId: stitchProjectId,
       selectedScreenIds: ids,
       prompt: promptText,
@@ -230,6 +396,40 @@ async function editExistingScreens(
       .finally(() => recoveryClient.close().catch(() => {}))) as StitchScreenLike[];
     if (listed.length === 0) throw editErr;
     return listed;
+  }
+  // The API returns the edited screens as NEW revision screens. Retarget the
+  // project canvas at them so the edit shows up IN PLACE (no new screens
+  // piling up in the Stitch project), then list the canvas — which now
+  // returns the edited revisions.
+  const revisions = editRevisionScreens(editRaw, ids);
+  if (revisions.length > 0) {
+    let retargeted = 0;
+    try {
+      retargeted = await retargetCanvasToRevisions(
+        apiKey,
+        stitchProjectId,
+        ids,
+        titlesById,
+        revisions
+      );
+    } catch (err) {
+      console.warn("[stitch] canvas retarget error:", err);
+    }
+    if (retargeted > 0) {
+      try {
+        const fresh = (await project.screens()) as StitchScreenLike[];
+        if (fresh.length > 0) return fresh;
+      } catch {
+        /* fall through to the revision handles below */
+      }
+    }
+    // Canvas not retargetable: return the revision screens directly so the
+    // app still imports the EDITED design instead of the untouched originals.
+    return revisions.map((r) => ({
+      data: r,
+      screenId: rawScreenId(r),
+      getHtml: async () => r.htmlCode?.downloadUrl ?? "",
+    })) as StitchScreenLike[];
   }
   try {
     return (await project.screens()) as StitchScreenLike[];
