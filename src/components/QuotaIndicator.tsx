@@ -4,9 +4,11 @@ import { useEffect, useState } from "react";
 
 /**
  * Compact AI quota pill (progress ring + compact used count, e.g. "108k").
- * Fetches /api/usage on mount; hides silently if the fetch fails so it can
- * never break the page. Turns amber past 150/200 and rust-red past 180/200
- * as a pre-429 warning. Used in the header and inline on Refine/Docs.
+ * Fetches /api/usage on mount and stays live: refetches when the tab regains
+ * focus/visibility and when a page dispatches the "tt:ai-usage" event after
+ * an AI call. Hides silently if the fetch fails so it can never break the
+ * page. Turns amber past 150/200 and rust-red past 180/200 as a pre-429
+ * warning. Used in the header and inline on Refine/Docs.
  * The full "used of quota" figure stays in the aria-label/title.
  */
 export default function QuotaIndicator() {
@@ -15,20 +17,34 @@ export default function QuotaIndicator() {
 
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/usage", { cache: "no-store" })
-      .then((res) => (res.ok ? res.json() : Promise.reject()))
-      .then((data) => {
-        if (cancelled) return;
-        if (typeof data?.used === "number" && typeof data?.quota === "number") {
-          setUsed(data.used);
-          setQuota(data.quota);
-        }
-      })
-      .catch(() => {
-        /* hide silently on failure */
-      });
+    const load = () => {
+      fetch("/api/usage", { cache: "no-store" })
+        .then((res) => (res.ok ? res.json() : Promise.reject()))
+        .then((data) => {
+          if (cancelled) return;
+          if (typeof data?.used === "number" && typeof data?.quota === "number") {
+            setUsed(data.used);
+            setQuota(data.quota);
+          }
+        })
+        .catch(() => {
+          /* hide silently on failure */
+        });
+    };
+    load();
+    const onFocus = () => load();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") load();
+    };
+    const onUsage = () => load();
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("tt:ai-usage", onUsage);
     return () => {
       cancelled = true;
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("tt:ai-usage", onUsage);
     };
   }, []);
 

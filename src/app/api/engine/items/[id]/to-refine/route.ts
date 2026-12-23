@@ -140,7 +140,7 @@ export async function POST(
   )
     .filter(Boolean)
     .join("\n\n")
-    .slice(0, 12000);
+    .slice(0, 16000);
   const platform =
     source.platform === "mobile" || item.platformHint === "mobile"
       ? "mobile"

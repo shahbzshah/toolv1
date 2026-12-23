@@ -190,12 +190,12 @@ function sanitizeFeatures(raw: unknown, valid: Set<number>, max = 4): IdeaReview
   const out: IdeaReviewFeature[] = [];
   for (const entry of raw) {
     const o = (entry ?? {}) as { action?: unknown; feature?: unknown; why?: unknown; sources?: unknown };
-    const feature = cleanText(o.feature, 120);
+    const feature = cleanText(o.feature, 260);
     if (feature.length < 3) continue;
     out.push({
       action: normAction(o.action),
       feature,
-      why: cleanText(o.why, 360),
+      why: cleanText(o.why, 480),
       sources: validSourceIds(o.sources, valid),
     });
     if (out.length >= max) break;

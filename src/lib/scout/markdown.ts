@@ -27,8 +27,9 @@ export function renderMarkdown(src: string): string {
       .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
       .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
       .replace(/\u0000IL(\d+)\u0000/g, (_m, n: string) => `<code>${inl[Number(n)]}</code>`);
+  const listItemRe = /^\s*(?:[-*+]|\d+[.)])\s+/;
   const isSpecial = (l: string): boolean =>
-    /^(#{1,4} |---+\s*$|\|.*\|\s*$|&gt; |\u0000CB\d+\u0000$|\s*[-*] |\d+\. )/.test(l);
+    /^(#{1,4} |---+\s*$|\|.*\|\s*$|&gt; |\u0000CB\d+\u0000$)/.test(l) || listItemRe.test(l);
   const lines = s.split("\n");
   const out: string[] = [];
   let i = 0;
@@ -80,22 +81,45 @@ export function renderMarkdown(src: string): string {
       out.push(`<blockquote>${inline(buf.join(" "))}</blockquote>`);
       continue;
     }
-    if (/^\s*[-*] /.test(l)) {
+    if (/^\s*[-*+]\s+/.test(l)) {
       const items: string[] = [];
-      while (i < lines.length && /^\s*[-*] /.test(lines[i])) {
-        items.push(lines[i].replace(/^\s*[-*] /, ""));
+      while (i < lines.length) {
+        const m = lines[i].match(/^\s*[-*+]\s+(.*)$/);
+        if (!m) break;
+        items.push(m[1]);
         i += 1;
+        // Indented wrapped continuation lines belong to the current item —
+        // without this a wrapped bullet split the list.
+        while (i < lines.length && /^\s+\S/.test(lines[i]) && !listItemRe.test(lines[i])) {
+          items[items.length - 1] += " " + lines[i].trim();
+          i += 1;
+        }
       }
       out.push(`<ul>${items.map((t) => `<li>${inline(t)}</li>`).join("")}</ul>`);
       continue;
     }
-    if (/^\d+\. /.test(l)) {
+    if (/^\s*\d+[.)]\s+/.test(l)) {
       const items: string[] = [];
-      while (i < lines.length && /^\d+\. /.test(lines[i])) {
-        items.push(lines[i].replace(/^\d+\. /, ""));
+      const startNum = Number((l.match(/^\s*(\d+)/) as RegExpMatchArray)[1]) || 1;
+      while (i < lines.length) {
+        const m = lines[i].match(/^\s*\d+[.)]\s+(.*)$/);
+        if (!m) break;
+        items.push(m[1]);
         i += 1;
+        // Same wrapping fix for numbered lists: an indented continuation
+        // line (e.g. the wrapped rest of a founder question) stays inside
+        // its item instead of splitting the <ol> so the next item restarts
+        // at "1.".
+        while (i < lines.length && /^\s+\S/.test(lines[i]) && !listItemRe.test(lines[i])) {
+          items[items.length - 1] += " " + lines[i].trim();
+          i += 1;
+        }
       }
-      out.push(`<ol>${items.map((t) => `<li>${inline(t)}</li>`).join("")}</ol>`);
+      out.push(
+        `<ol${startNum !== 1 ? ` start="${startNum}"` : ""}>${items
+          .map((t) => `<li>${inline(t)}</li>`)
+          .join("")}</ol>`
+      );
       continue;
     }
     if (!l.trim()) {

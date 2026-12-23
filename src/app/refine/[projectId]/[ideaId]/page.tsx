@@ -106,6 +106,8 @@ type IdeaVersionRow = {
   title: string;
   note: string | null;
   createdAt: string;
+  /** JSON feature list snapshot (used for the original-scope baseline). */
+  features?: string | null;
 };
 
 // Decisions are built from each chat POST response's `appliedUpdates` —
@@ -177,6 +179,11 @@ export default function RefinePage({
   const [versionsLoading, setVersionsLoading] = useState(false);
   const [versionsError, setVersionsError] = useState("");
   const [restoringId, setRestoringId] = useState<string | null>(null);
+  // Earliest History snapshot's feature list — the scope the idea started
+  // with, before any AI update. Offered as a one-click restore when the
+  // current list grew past it.
+  const [baselineScope, setBaselineScope] = useState<string[] | null>(null);
+  const [restoringScope, setRestoringScope] = useState(false);
   // Chat lives in a floating overlay opened from a compact search-style
   // bar; the page column shows a latest-exchange preview instead.
   const [chatOpen, setChatOpen] = useState(false);
@@ -269,9 +276,24 @@ export default function RefinePage({
       decisionsRestored.current = true;
     }
     // Version badge: count IdeaVersion snapshots without opening History.
+    // Also remember the EARLIEST snapshot's feature list (the scope the idea
+    // started with) so drift can be restored.
     if (versionsRes.status === "fulfilled" && versionsRes.value.ok) {
       const vd = (await readJson(versionsRes.value)) ?? {};
-      if (Array.isArray(vd.versions)) setVersionCount(vd.versions.length);
+      if (Array.isArray(vd.versions)) {
+        setVersionCount(vd.versions.length);
+        const earliest = vd.versions[vd.versions.length - 1];
+        let base: unknown = [];
+        try {
+          base = JSON.parse(earliest?.features ?? "[]");
+        } catch {
+          base = [];
+        }
+        const baseList = Array.isArray(base)
+          ? base.map((x) => String(x ?? "").trim()).filter(Boolean)
+          : [];
+        setBaselineScope(baseList.length > 0 ? baseList : null);
+      }
     }
     let data: any;
     try {
@@ -333,6 +355,12 @@ export default function RefinePage({
   // Item 9 follow-up: the header token counter must move after each exchange,
   // not only on reload — re-read the project total after every AI call.
   const refreshTokens = useCallback(() => {
+    // Let the header quota pill know usage changed (it listens for this).
+    try {
+      window.dispatchEvent(new Event("tt:ai-usage"));
+    } catch {
+      /* non-browser */
+    }
     apiFetch(`/api/usage?projectId=${projectId}`)
       .then(async (r) => {
         if (!r.ok) return;
@@ -831,6 +859,72 @@ export default function RefinePage({
     }
   }
 
+  /**
+   * One-click repair for a drifted feature scope: put the MVP checklist back
+   * to the earliest History snapshot's list (the scope the idea started with)
+   * when the current list is a pure expansion of it. Snapshots the current
+   * state first, so it stays undoable from History.
+   */
+  async function restoreOriginalScope() {
+    if (!ideaId || restoringScope) return;
+    setRestoringScope(true);
+    setError("");
+    try {
+      const res = await apiFetch(`/api/ideas/${ideaId}/restore-scope`, {
+        method: "POST",
+      });
+      if (res.status === 401) return; // redirect already fired
+      const data = (await readJson(res)) ?? {};
+      if (!res.ok) throw new Error(data.error || "Could not restore the original scope.");
+      if (data.idea) {
+        setIdea({
+          ...data.idea,
+          updatedAt: data.idea.updatedAt ?? new Date().toISOString(),
+        });
+      }
+      const restored = Array.isArray(data.features) ? data.features.map(String) : [];
+      if (restored.length > 0) setBaselineScope(restored);
+      if (data.versionCreated) setVersionCount((c) => (c == null ? c : c + 1));
+      setDecisions((prev) => [
+        ...prev,
+        {
+          createdAt: new Date().toISOString(),
+          keys: ["features"],
+          summary: `MVP scope restored to the original ${restored.length} features`,
+        },
+      ]);
+      toast(`Scope restored to the original ${restored.length} features`, "success");
+      versionsLoadedRef.current = false;
+      setVersions(null);
+      await loadVersions();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not restore the original scope.");
+    } finally {
+      setRestoringScope(false);
+    }
+  }
+
+  // "Updated …" in the Living spec header reflects the newest change on the
+  // idea, the saved brief, or the decisions log — a brief save alone used to
+  // leave it reading "Updated 2h ago".
+  const lastChangedAt = (() => {
+    const times = [
+      idea?.updatedAt ?? null,
+      briefUpdatedAt ?? null,
+      ...decisions.map((d) => d.createdAt ?? null),
+    ].filter((x): x is string => typeof x === "string" && x.length > 0);
+    let best: string | null = null;
+    let bestMs = -Infinity;
+    for (const t of times) {
+      const ms = new Date(t).getTime();
+      if (Number.isFinite(ms) && ms > bestMs) {
+        bestMs = ms;
+        best = t;
+      }
+    }
+    return best;
+  })();
+
   return (
     <div className="flex w-full flex-col gap-4 px-4 py-6 md:px-6 md:py-8">
       {/* The "Back to Hunter" link lives in the header's project strip, so
@@ -1223,7 +1317,7 @@ export default function RefinePage({
                 title="A snapshot is saved to History before every change"
               >
                 {versionCount != null ? `v${versionCount + 1}` : "Auto-Synced"}
-                {idea?.updatedAt ? ` · Updated ${timeAgo(idea.updatedAt)}` : ""}
+                {lastChangedAt ? ` · Updated ${timeAgo(lastChangedAt)}` : ""}
               </span>
               <button
                 onClick={() => setShowFullIdea(true)}
@@ -1315,10 +1409,23 @@ export default function RefinePage({
                 Core Feature Scope
               </span>
               {idea && idea.features.length > 0 && (
-                <span className="shrink-0 rounded-md border border-score-high/30 bg-score-high/10 px-2 py-1 font-mono text-[11px] font-semibold text-score-high">
-                  {idea.features.length} MVP{" "}
-                  {idea.features.length === 1 ? "feature" : "features"}
-                </span>
+                <div className="flex shrink-0 items-center gap-2">
+                  {baselineScope && baselineScope.length < idea.features.length && (
+                    <button
+                      type="button"
+                      onClick={() => void restoreOriginalScope()}
+                      disabled={restoringScope}
+                      title="The list grew past the scope the project started with — restore the original features (undoable from History)"
+                      className="rounded-md border border-border px-2 py-1 font-mono text-[11px] text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground disabled:opacity-50"
+                    >
+                      {restoringScope ? "Restoring…" : `Restore original ${baselineScope.length}`}
+                    </button>
+                  )}
+                  <span className="shrink-0 rounded-md border border-score-high/30 bg-score-high/10 px-2 py-1 font-mono text-[11px] font-semibold text-score-high">
+                    {idea.features.length} MVP{" "}
+                    {idea.features.length === 1 ? "feature" : "features"}
+                  </span>
+                </div>
               )}
             </div>
             {!idea ? (
@@ -1377,8 +1484,8 @@ export default function RefinePage({
             }
           >
             {briefContent ? (
-              <div className="max-h-24 overflow-y-auto whitespace-pre-wrap rounded-md border border-border bg-background p-3 font-mono text-[11.5px] leading-relaxed text-muted-foreground">
-                {briefContent}
+              <div className="max-h-56 overflow-y-auto rounded-md border border-border bg-background p-3">
+                <ScoutMarkdown text={briefContent} className="md-token text-sm leading-relaxed" />
               </div>
             ) : (
               <p className="text-xs text-muted-foreground">
@@ -1566,8 +1673,8 @@ export default function RefinePage({
             {briefContent && (
               <div>
                 <h3 className="label-caps text-muted-foreground">Refined brief</h3>
-                <div className="mt-1 whitespace-pre-wrap rounded-md border border-border bg-background p-4 text-sm leading-relaxed">
-                  {briefContent}
+                <div className="mt-1 rounded-md border border-border bg-background p-4">
+                  <ScoutMarkdown text={briefContent} className="md-token text-sm leading-relaxed" />
                 </div>
               </div>
             )}

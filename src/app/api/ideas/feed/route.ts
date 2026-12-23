@@ -22,8 +22,15 @@ function sourceForEngine(key: string): FeedSource {
   return "news";
 }
 
-const oneLine = (s: string | null | undefined, max = 240): string =>
-  String(s || "").replace(/\s+/g, " ").trim().slice(0, max);
+const oneLine = (s: string | null | undefined, max = 240): string => {
+  const t = String(s || "").replace(/\s+/g, " ").trim();
+  if (t.length <= max) return t;
+  // Word-boundary clip with an ellipsis — a hard slice left card descriptions
+  // ending mid-sentence ("…with personality. W").
+  const cut = t.slice(0, max);
+  const sp = cut.lastIndexOf(" ");
+  return (sp > max * 0.6 ? cut.slice(0, sp) : cut).replace(/[\s,;:.!?–—-]+$/u, "") + "…";
+};
 
 /**
  * GET /api/ideas/feed — the one inbox: every idea the app has collected for

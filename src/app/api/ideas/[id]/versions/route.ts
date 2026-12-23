@@ -29,6 +29,9 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
       title: true,
       note: true,
       createdAt: true,
+      // Included so Refine can offer "Restore original scope" from the
+      // earliest snapshot's feature list.
+      features: true,
     },
   });
   return NextResponse.json({ versions });

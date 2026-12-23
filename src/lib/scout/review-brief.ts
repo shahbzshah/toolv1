@@ -48,7 +48,7 @@ export function cleanFeatureList(list: unknown, max = 8): string[] {
   const seen = new Set<string>();
   for (const entry of list) {
     if (typeof entry !== "string") continue;
-    const f = entry.replace(/\s+/g, " ").trim().slice(0, 140);
+    const f = oneLine(entry.replace(/\s+/g, " ").trim(), 260);
     if (f.length < 4 || isTagLikeFeature(f)) continue;
     const key = f.toLowerCase();
     if (seen.has(key)) continue;
@@ -206,8 +206,8 @@ export function reviewToSpec(review: IdeaReview | null | undefined): ReviewSpec 
     for (const f of plan.slice(0, 8)) {
       if (!f) continue;
       lines.push(
-        `- ${String(f.action ?? "add").toUpperCase()}: ${oneLine(f.feature, 200)}${
-          f.why ? ` — ${oneLine(f.why, 420)}` : ""
+        `- ${String(f.action ?? "add").toUpperCase()}: ${oneLine(f.feature, 260)}${
+          f.why ? ` — ${oneLine(f.why, 480)}` : ""
         }`
       );
     }
@@ -238,6 +238,6 @@ export function reviewToSpec(review: IdeaReview | null | undefined): ReviewSpec 
     targetAudience,
     monetization,
     features,
-    brief: lines.join("\n").slice(0, 9500),
+    brief: lines.join("\n").slice(0, 14000),
   };
 }

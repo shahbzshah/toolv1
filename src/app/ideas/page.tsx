@@ -117,6 +117,9 @@ export default function IdeasPage() {
   // honest hint + a manual Retry instead of a silent "Gathering ideas…".
   const [feedSlow, setFeedSlow] = useState(false);
   const feedReqRef = useRef(0);
+  // Render the inbox in pages (40 at a time) — "410 ideas" used to mount all
+  // cards at once and stall the page.
+  const [visibleCount, setVisibleCount] = useState(40);
   const [chip, setChip] = useState<FeedChipId>("all");
   const [q, setQ] = useState("");
   const [busyKey, setBusyKey] = useState("");
@@ -372,6 +375,11 @@ export default function IdeasPage() {
     return sorted;
   }, [feed, chip, q]);
 
+  // A new filter or search starts from the first page again.
+  useEffect(() => {
+    setVisibleCount(40);
+  }, [chip, q, feed]);
+
   return (
     <main className="w-full px-4 md:px-6">
       <div className="sc-page" style={{ maxWidth: 1080 }}>
@@ -538,7 +546,7 @@ export default function IdeasPage() {
           </p>
         ) : (
           <div className="sc-cards">
-            {chipItems.map((it, idx) => (
+            {chipItems.slice(0, visibleCount).map((it, idx) => (
               <IdeaCard
                 key={it.id}
                 it={it}
@@ -550,6 +558,20 @@ export default function IdeasPage() {
                 onReview={() => router.push(`/engine/${it.refId}`)}
               />
             ))}
+            {chipItems.length > visibleCount && (
+              <div className="flex items-center justify-between gap-3 rounded-md border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
+                <span className="font-mono">
+                  Showing {visibleCount} of {chipItems.length} ideas
+                </span>
+                <button
+                  type="button"
+                  className="sc-mini"
+                  onClick={() => setVisibleCount((c) => c + 40)}
+                >
+                  Show {Math.min(40, chipItems.length - visibleCount)} more
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
