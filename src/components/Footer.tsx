@@ -1,4 +1,5 @@
 import Link from "next/link";
+import EnvBadge from "@/components/EnvBadge";
 
 /** Shared footer: trust links. Rendered in the root layout so it appears
  *  on every page, including the public share page. */
@@ -20,6 +21,8 @@ export default function Footer() {
             Contact
           </Link>
         </nav>
+        {/* Which host/environment this tab is actually on (prod vs preview vs local). */}
+        <EnvBadge />
       </div>
     </footer>
   );

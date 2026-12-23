@@ -46,8 +46,8 @@ export async function POST(req: Request) {
     try {
       await sendEmail(
         user.email,
-        "Reset your The-Tool password",
-        `<p>You requested a password reset for The-Tool.</p>
+        "Reset your TheTool password",
+        `<p>You requested a password reset for TheTool.</p>
          <p><a href="${resetUrl}">Click here to reset your password</a> (expires in 1 hour).</p>
          <p>If you didn't request this, ignore this email.</p>`
       );

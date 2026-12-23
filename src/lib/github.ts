@@ -171,8 +171,8 @@ export async function pushPackToGitHub(opts: {
     method: "POST",
     body: JSON.stringify({
       message: created
-        ? "Initial commit: export pack from Ideas App"
-        : "Update export pack from Ideas App",
+        ? "Initial commit: export pack from TheTool"
+        : "Update export pack from TheTool",
       tree: tree.sha,
       ...(headSha ? { parents: [headSha] } : {}),
     }),

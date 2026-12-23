@@ -32,7 +32,7 @@ export default function ForgotPasswordPage() {
     <div className="mx-auto flex min-h-dvh max-w-md flex-col items-center justify-center px-4 py-8">
       <div className="mb-6 text-center">
         <p className="font-serif text-3xl font-medium tracking-tight text-foreground">
-          Ideas App
+          TheTool
         </p>
         <p className="mt-1 text-sm text-muted-foreground">
           Turn a Play Store keyword into a finished build pack.

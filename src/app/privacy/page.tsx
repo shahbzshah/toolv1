@@ -2,8 +2,8 @@ import Link from "next/link";
 import Card from "@/components/ui/card";
 
 export const metadata = {
-  title: "Privacy — Ideas App",
-  description: "How Ideas App handles your data.",
+  title: "Privacy — TheTool",
+  description: "How TheTool handles your data.",
 };
 
 export default function PrivacyPage() {

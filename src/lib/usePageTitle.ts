@@ -2,7 +2,7 @@
 
 import { useEffect } from "react";
 
-const SUFFIX = "Ideas App";
+const SUFFIX = "TheTool";
 
 /**
  * Sets the document title for a client route. Pages that export `metadata`

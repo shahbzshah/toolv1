@@ -30,10 +30,10 @@ export type Palette = {
 export const PALETTES: Palette[] = [
   // ---- Dark palettes ----
   // The app's own Smoke & Volt theme — also the default when no app-type
-  // keywords match (see pickPalette), so designs match The-Tool itself.
+  // keywords match (see pickPalette), so designs match TheTool itself.
   {
     id: "smoke-volt",
-    name: "Smoke & Volt (Ideas App)",
+    name: "Smoke & Volt (TheTool)",
     mode: "dark",
     background: "#12131A",
     surface: "#1E1F26",
@@ -292,7 +292,7 @@ export function pickPalette(input: PaletteInput): Palette {
   }));
   const best = Math.max(...scored.map((s) => s.score));
   // No keyword match at all → the app's own Smoke & Volt palette, so a
-  // design with no strong type signal still matches The-Tool's theme.
+  // design with no strong type signal still matches TheTool's theme.
   if (best === 0) {
     const brand = PALETTES.find((p) => p.id === "smoke-volt");
     if (brand && wantsDark) return brand;

@@ -1,7 +1,7 @@
 import { ImageResponse } from "next/og";
 
 export const runtime = "edge";
-export const alt = "The-Tool — Idea to App Pipeline";
+export const alt = "TheTool — Idea to App Pipeline";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 
@@ -22,10 +22,10 @@ export default function OpenGraphImage() {
         }}
       >
         <div style={{ fontSize: 28, color: "#5dd62c", fontWeight: 700 }}>
-          tool.megahent.cv
+          thetool.megahent.cv
         </div>
         <div style={{ fontSize: 84, fontWeight: 800, lineHeight: 1.05, marginTop: 16 }}>
-          The-Tool
+          TheTool
         </div>
         <div style={{ fontSize: 36, color: "#b8b8ae", marginTop: 20, maxWidth: 900 }}>
           Idea to app pipeline — trends, documentation, export packs for AI

@@ -55,8 +55,8 @@ export async function sendVerificationEmail(user: {
     url = `${appBaseUrl()}/verify/${token}`;
     await sendEmail(
       user.email,
-      "Verify your Ideas App email",
-      `<p>Confirm this email address for your Ideas App account.</p>
+      "Verify your TheTool email",
+      `<p>Confirm this email address for your TheTool account.</p>
        <p><a href="${url}">Verify your email</a> (expires in 24 hours).</p>
        <p>If you didn't create this account, ignore this email.</p>`
     );

@@ -2,7 +2,7 @@ import type { MetadataRoute } from "next";
 
 /** Public pages only — authenticated app surfaces stay out. */
 export default function sitemap(): MetadataRoute.Sitemap {
-  const base = "https://tool.megahent.cv";
+  const base = "https://thetool.megahent.cv";
   const pages: Array<[string, number]> = [
     ["/", 1],
     ["/about", 0.8],

@@ -1,5 +1,5 @@
 /**
- * Shared shapes for the Scout feature (the crawler chat blended into The-Tool).
+ * Shared shapes for the Scout feature (the crawler chat blended into TheTool).
  * Client-safe: no node imports here.
  */
 

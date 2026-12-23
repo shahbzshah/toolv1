@@ -54,25 +54,25 @@ const editorial = localFont({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://tool.megahent.cv"),
+  metadataBase: new URL("https://thetool.megahent.cv"),
   title: {
-    default: "The-Tool — Idea to App Pipeline",
-    template: "%s — The-Tool",
+    default: "TheTool — Idea to App Pipeline",
+    template: "%s — TheTool",
   },
   description:
     "Generate app ideas with AI + trends, create Stitch prompts, and export full documentation for AI coding tools.",
   alternates: { canonical: "/" },
   openGraph: {
     type: "website",
-    siteName: "The-Tool",
-    url: "https://tool.megahent.cv",
-    title: "The-Tool — Idea to App Pipeline",
+    siteName: "TheTool",
+    url: "https://thetool.megahent.cv",
+    title: "TheTool — Idea to App Pipeline",
     description:
       "Generate app ideas with AI + trends, create Stitch prompts, and export full documentation for AI coding tools.",
   },
   twitter: {
     card: "summary_large_image",
-    title: "The-Tool — Idea to App Pipeline",
+    title: "TheTool — Idea to App Pipeline",
     description:
       "Generate app ideas with AI + trends, create Stitch prompts, and export full documentation for AI coding tools.",
   },
@@ -114,8 +114,8 @@ export default function RootLayout({
             __html: JSON.stringify({
               "@context": "https://schema.org",
               "@type": "WebSite",
-              name: "The-Tool",
-              url: "https://tool.megahent.cv",
+              name: "TheTool",
+              url: "https://thetool.megahent.cv",
               description:
                 "Generate app ideas with AI + trends, create Stitch prompts, and export full documentation for AI coding tools.",
             }),

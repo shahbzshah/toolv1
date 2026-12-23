@@ -366,7 +366,7 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
         className="mh-sidebar sticky top-0 hidden h-dvh w-60 shrink-0 flex-col justify-between overflow-hidden border-r border-border lg:flex motion-safe:transition-[margin-left] motion-safe:duration-200"
       >
         <div className="flex flex-col gap-6 overflow-y-auto p-3">
-          <Link href="/" className="group flex items-center gap-2 px-2 pt-2" aria-label="Ideas App — home">
+          <Link href="/" className="group flex items-center gap-2 px-2 pt-2" aria-label="TheTool — home">
             <span className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-primary text-primary-foreground" aria-hidden>
               <svg viewBox="0 0 24 24" className="h-4 w-4" fill="currentColor">
                 <rect x="5" y="4" width="5" height="16" rx="1.5" />
@@ -374,7 +374,7 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
               </svg>
             </span>
             <span className="whitespace-nowrap font-serif text-lg font-semibold leading-none tracking-tight text-foreground transition-colors group-hover:text-primary">
-              Ideas App
+              TheTool
             </span>
           </Link>
           <nav aria-label="Workspace" className="flex flex-col gap-1">
@@ -480,8 +480,8 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
     >
       <div className="mx-auto flex w-full max-w-[1580px] items-center justify-between gap-4 px-4 py-2.5 md:px-6">
         <div className="flex min-w-0 items-center gap-6">
-          {/* Wordmark — Ideas App */}
-          <Link href="/" className="group flex shrink-0 items-center gap-2 lg:hidden" aria-label="Ideas App — home">
+          {/* Wordmark — TheTool */}
+          <Link href="/" className="group flex shrink-0 items-center gap-2 lg:hidden" aria-label="TheTool — home">
             <div className="flex h-7 w-7 items-center justify-center rounded-[10px] bg-primary text-primary-foreground" aria-hidden>
               <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="currentColor">
                 <rect x="5" y="4" width="5" height="16" rx="1.5" />
@@ -490,7 +490,7 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
             </div>
             <div className="flex flex-col">
               <span className="font-serif text-lg font-semibold leading-none tracking-tight text-foreground transition-colors group-hover:text-primary">
-                Ideas App
+                TheTool
               </span>
             </div>
           </Link>

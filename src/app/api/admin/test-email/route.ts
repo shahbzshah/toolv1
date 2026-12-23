@@ -25,7 +25,7 @@ export async function POST(req: Request) {
   try {
     await sendEmail(
       to.trim(),
-      "The-Tool email test",
+      "TheTool email test",
       "<p>If you're reading this, Resend is working.</p>"
     );
     return NextResponse.json({ ok: true });

@@ -62,8 +62,8 @@ export async function POST(req: Request) {
   try {
     await sendEmail(
       newEmail,
-      "Confirm your new Ideas App email",
-      `<p>Confirm this email address for your Ideas App account (${user.email}).</p>
+      "Confirm your new TheTool email",
+      `<p>Confirm this email address for your TheTool account (${user.email}).</p>
        <p><a href="${url}">Confirm new email</a> (expires in 24 hours).</p>
        <p>Until you confirm, your current email stays active. If you didn't request this, ignore this email.</p>`
     );

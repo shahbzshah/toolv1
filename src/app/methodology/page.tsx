@@ -2,8 +2,8 @@ import Link from "next/link";
 import Card from "@/components/ui/card";
 
 export const metadata = {
-  title: "Methodology — Ideas App",
-  description: "How Ideas App scores opportunities, estimates revenue, and generates documents.",
+  title: "Methodology — TheTool",
+  description: "How TheTool scores opportunities, estimates revenue, and generates documents.",
 };
 
 export default function MethodologyPage() {

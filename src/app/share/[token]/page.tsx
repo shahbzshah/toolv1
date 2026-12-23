@@ -231,10 +231,10 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { token } = await params;
   const data = await loadShare(token);
-  if (!data) return { title: "Shared idea — Ideas App" };
+  if (!data) return { title: "Shared idea — TheTool" };
   return {
-    title: `${data.projectName} — Ideas App`,
-    description: `Shared dossier: ${data.docs.length} document${data.docs.length === 1 ? "" : "s"} from Ideas App.`,
+    title: `${data.projectName} — TheTool`,
+    description: `Shared dossier: ${data.docs.length} document${data.docs.length === 1 ? "" : "s"} from TheTool.`,
   };
 }
 
@@ -253,7 +253,7 @@ export default async function SharePage({
     <div id="top" className="mx-auto max-w-[1200px] px-4 py-10 md:px-6 md:py-16">
       {/* Masthead */}
       <header className="mb-10 border-b border-border pb-8 text-center">
-        <p className="label-caps mb-3 text-primary">Shared from Ideas App</p>
+        <p className="label-caps mb-3 text-primary">Shared from TheTool</p>
         <h1 className="font-serif text-4xl tracking-tight text-foreground md:text-5xl">
           {projectName}
         </h1>
@@ -412,7 +412,7 @@ export default async function SharePage({
       {/* Footer */}
       <footer className="border-t border-border pt-8 text-center">
         <p className="text-sm text-muted-foreground">
-          This page was generated with Ideas App — from idea to full
+          This page was generated with TheTool — from idea to full
           documentation in one pipeline.
         </p>
         <Link

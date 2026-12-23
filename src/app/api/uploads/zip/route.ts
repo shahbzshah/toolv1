@@ -71,7 +71,7 @@ export async function GET(req: Request) {
   // A tiny readme so the folder is self-explanatory in the builder.
   zip.file(
     "README.txt",
-    `Stitch design export from Ideas App — ${project.name}\n` +
+    `Stitch design export from TheTool — ${project.name}\n` +
       `Files: ${uploads.length}\n` +
       `HTML screens are self-contained (styles and images inlined).\n`
   );

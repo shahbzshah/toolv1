@@ -1054,7 +1054,7 @@ function EvidenceSections({ evidence, opp }: { evidence: any; opp: Opportunity }
           </h2>
         </div>
         <p className="mt-2 text-sm text-muted-foreground">
-          These are plain links for spot-checking — The-Tool does not scrape these sites.
+          These are plain links for spot-checking — TheTool does not scrape these sites.
         </p>
         <div className="mt-3 flex flex-wrap gap-3">
           <a

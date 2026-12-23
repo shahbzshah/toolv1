@@ -59,7 +59,7 @@ export default function LoginPage() {
     <div className="mx-auto flex min-h-dvh w-full max-w-[420px] flex-col justify-center px-4 py-8">
       <div className="mb-6 text-center">
         <p className="font-serif text-3xl font-medium tracking-tight text-foreground">
-          Ideas App
+          TheTool
         </p>
         <p className="mt-1 text-sm text-muted-foreground">
           Turn a Play Store keyword into a finished build pack.
@@ -76,7 +76,7 @@ export default function LoginPage() {
         </div>
         <h1 className="mt-5 font-serif text-2xl">Welcome back</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Sign in to your Ideas App.
+          Sign in to your TheTool.
         </p>
         {error && (
           <p

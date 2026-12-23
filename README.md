@@ -1,4 +1,4 @@
-# Ideas App
+# TheTool
 
 Find underrated Play Store opportunities, refine them with AI, design them in
 Stitch, document them into a full build pack, and export the pack to a zip or

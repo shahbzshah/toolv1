@@ -2,8 +2,8 @@ import Link from "next/link";
 import Card from "@/components/ui/card";
 
 export const metadata = {
-  title: "Contact — Ideas App",
-  description: "How to reach the maker of Ideas App.",
+  title: "Contact — TheTool",
+  description: "How to reach the maker of TheTool.",
 };
 
 export default function ContactPage() {
@@ -16,7 +16,7 @@ export default function ContactPage() {
         Contact
       </h1>
       <p className="mt-2 text-base leading-relaxed text-muted-foreground">
-        Ideas App is a personal project by Megah. There is no support desk —
+        TheTool is a personal project by Megah. There is no support desk —
         the fastest way to reach him is GitHub.
       </p>
 
@@ -37,12 +37,12 @@ export default function ContactPage() {
             <li>
               This app&apos;s repo:{" "}
               <a
-                href="https://github.com/shahbzshah/The-Tool"
+                href="https://github.com/shahbzshah/TheTool"
                 target="_blank"
                 rel="noreferrer"
                 className="text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary"
               >
-                github.com/shahbzshah/The-Tool
+                github.com/shahbzshah/TheTool
               </a>
             </li>
             <li className="text-muted-foreground">

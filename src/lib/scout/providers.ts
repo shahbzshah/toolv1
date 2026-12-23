@@ -1,5 +1,5 @@
 /**
- * Model picker + streaming for Scout rooms, built on The-Tool's AI config:
+ * Model picker + streaming for Scout rooms, built on TheTool's AI config:
  *  - "megahai" → the shared Megahent AI key from Settings (MEGAHAI_API_KEY);
  *  - "openai"  → the signed-in user's own OpenAI-compatible key (BYOK).
  * Rooms are AI-only: there is no local engine — with nothing picked, a room

@@ -83,7 +83,7 @@ export default function VerifyEmailCard({
         )}
         <div className="mt-6 flex flex-wrap items-center gap-3">
           <Link href="/" className="btn-primary inline-flex items-center rounded-md px-4 py-2 text-sm">
-            Go to Ideas App
+            Go to TheTool
           </Link>
           {(state === "error" || state === "missing") && (
             <Link href="/login" className="text-sm text-muted-foreground underline hover:text-foreground">

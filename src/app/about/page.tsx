@@ -2,8 +2,8 @@ import Link from "next/link";
 import Card from "@/components/ui/card";
 
 export const metadata = {
-  title: "About — Ideas App",
-  description: "What Ideas App is, who it is for, and what data it analyzes.",
+  title: "About — TheTool",
+  description: "What TheTool is, who it is for, and what data it analyzes.",
 };
 
 export default function AboutPage() {
@@ -13,10 +13,10 @@ export default function AboutPage() {
         ← Back to Home
       </Link>
       <h1 className="mt-4 font-serif text-3xl font-semibold text-foreground md:text-4xl">
-        About Ideas App
+        About TheTool
       </h1>
       <p className="mt-2 text-base leading-relaxed text-muted-foreground">
-        Ideas App turns a Play Store keyword into a finished build pack an AI
+        TheTool turns a Play Store keyword into a finished build pack an AI
         coding tool can build from.
       </p>
 
@@ -56,7 +56,7 @@ export default function AboutPage() {
         </Card>
         <Card label="Contact">
           <p className="text-sm leading-relaxed text-foreground">
-            Ideas App is a personal project by Megah (shahbzshah on GitHub).
+            TheTool is a personal project by Megah (shahbzshah on GitHub).
             Questions and bug reports go through the{" "}
             <Link href="/contact" className="text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary">
               contact page
