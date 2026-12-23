@@ -190,8 +190,9 @@ export type GeneratedScreen = { filename: string; html: string };
  * @param revision  "" for the base prompt, else the fix text (hashed)
  */
 export function generationKeyFor(promptId: string, deviceType: string, revision = ""): string {
+  const rev = revision ? `${revision}:${Date.now()}` : revision;
   return createHash("sha256")
-    .update(`${promptId}:${deviceType}:${revision}`)
+    .update(`${promptId}:${deviceType}:${rev}`)
     .digest("hex");
 }
 
