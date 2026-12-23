@@ -21,6 +21,7 @@ import {
   isDesignPilotEnabled,
   recordThemeEvent,
 } from "@/lib/design-selection";
+import { STITCH_LINK_RESET } from "@/lib/stitch-link";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -496,8 +497,23 @@ Respond with JSON:
         designThemeSnapshot: designSelection ? JSON.stringify(designSelection.snapshot) : null,
         designDirectionReason: designSelection?.reason ?? null,
         designDirectionSource: designSelection?.source ?? null,
+        // A regenerated prompt is a new design brief: forget the previous
+        // Stitch project link, its idempotency state and generated batch.
+        // Imported uploads stay until the next generation replaces them.
+        ...STITCH_LINK_RESET,
       },
     });
+
+    // Stitch job rows are keyed by the prompt id + device type, which don't
+    // change when the prompt text is regenerated — clear their result/link so
+    // the next Send to Stitch generates fresh instead of replaying the old
+    // batch or resuming the old project.
+    await prisma.stitchGenerationJob
+      .updateMany({
+        where: { projectId },
+        data: { status: "cancelled", externalProjectId: null, batchId: null },
+      })
+      .catch(() => {});
 
     if (designSelection && !designSelection.reused) {
       if (shuffleTheme) {

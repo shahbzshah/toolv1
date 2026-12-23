@@ -1,7 +1,16 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
-import { generationKeyFor, importScreensFromStitch, StitchNotConnectedError } from "@/lib/stitch";
+import {
+  generationKeyFor,
+  importScreensFromStitch,
+  resolveStitchKey,
+  StitchNotConnectedError,
+} from "@/lib/stitch";
+import {
+  isStitchLinkUnavailable,
+  stitchImportLinkUnavailableMessage,
+} from "@/lib/stitch-link";
 import { estimateTokens, logAiUsage, completeAiUsage } from "@/lib/usage";
 
 export const runtime = "nodejs";
@@ -30,7 +39,9 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Missing projectId, ideaId or Stitch link." }, { status: 400 });
   }
   const idMatch =
-    stitchUrl.match(/projects\/(\d{6,})/) || stitchUrl.trim().match(/^(\d{6,})$/);
+    stitchUrl.match(/(?:projects?|screens)\/(\d{6,})/) ||
+    stitchUrl.match(/[?&](?:projectId|project)=\s*(\d{6,})/) ||
+    stitchUrl.trim().match(/^(\d{6,})$/);
   if (!idMatch) {
     return NextResponse.json(
       { error: "That doesn't look like a Stitch project link. Paste the project URL from Stitch." },
@@ -105,15 +116,24 @@ export async function POST(req: Request) {
     console.error("[stitch/import] failed:", err);
     const raw = err instanceof Error ? err.message : "";
     const code = (err as { code?: string })?.code;
+    if (code === "NOT_FOUND" || isStitchLinkUnavailable(err)) {
+      const resolved = await resolveStitchKey(auth.user.id).catch(() => null);
+      return NextResponse.json(
+        {
+          error: stitchImportLinkUnavailableMessage(resolved?.source ?? null),
+          needsLink: true,
+          keySource: resolved?.source ?? null,
+        },
+        { status: 409 }
+      );
+    }
     const friendly = raw.includes("STITCH_DOWNLOAD_BLOCKED")
       ? "Stitch blocks API-key downloads of screen HTML right now. Download the ZIP in Stitch and drop it in the Artifact Archive below — it imports exactly the same way."
       : raw.includes("has no screens yet")
         ? raw
         : code === "AUTH_FAILED"
           ? "Stitch rejected the API key. Reconnect it in Settings."
-          : code === "NOT_FOUND"
-            ? "That Stitch project wasn't found with this key. Make sure the key belongs to the Google account that owns the project."
-            : "Import failed. Check the link and try again, or drop the ZIP in the Archive below.";
+          : "Import failed. Check the link and try again, or drop the ZIP in the Archive below.";
     return NextResponse.json({ error: friendly }, { status: 502 });
   }
 }

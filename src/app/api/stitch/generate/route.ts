@@ -1,7 +1,20 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
-import { generateWithStitch, generationKeyFor, importScreensFromStitch, StitchNotConnectedError } from "@/lib/stitch";
+import {
+  generateWithStitch,
+  generationKeyFor,
+  importScreensFromStitch,
+  resolveStitchKey,
+  StitchNotConnectedError,
+} from "@/lib/stitch";
+import {
+  decideStitchLinkAction,
+  isStitchLinkUnavailable,
+  STITCH_LINK_RESET,
+  stitchKeySourceLabel,
+  stitchLinkUnavailableMessage,
+} from "@/lib/stitch-link";
 import { estimateTokens, logAiUsage, completeAiUsage } from "@/lib/usage";
 
 export const runtime = "nodejs";
@@ -170,11 +183,21 @@ export async function POST(req: Request) {
   // pointing at a project that never received screens, while the real design
   // lives in the newest imported batch. Prefer the newest imported stitch
   // batch's project, then the prompt's stored id, then the job's id.
-  const newestBatch = await prisma.upload.findFirst({
-    where: { projectId, type: "html", batchId: { startsWith: "stitch-" } },
-    orderBy: { createdAt: "desc" },
-    select: { batchId: true },
-  });
+  //
+  // Only when this prompt still HAS a link state though: after a prompt
+  // regeneration or a manual unlink the prompt's link fields are cleared and
+  // stale stitch uploads from the old prompt must not resurrect the old
+  // project — the run creates a fresh Stitch project instead.
+  const linkStateKnown = Boolean(
+    prompt.stitchProjectId || prompt.generationKey || prompt.generatedAt
+  );
+  const newestBatch = linkStateKnown
+    ? await prisma.upload.findFirst({
+        where: { projectId, type: "html", batchId: { startsWith: "stitch-" } },
+        orderBy: { createdAt: "desc" },
+        select: { batchId: true },
+      })
+    : null;
   const batchProjectId = newestBatch?.batchId?.replace(/^stitch-/, "") ?? null;
   const resumeProjectId = batchProjectId ?? prompt.stitchProjectId ?? existingJob?.externalProjectId ?? null;
 
@@ -251,6 +274,9 @@ export async function POST(req: Request) {
   }, 30_000);
   const stopHeartbeat = () => clearInterval(heartbeat);
   const resumeTargetProjectId = job.externalProjectId ?? resumeProjectId;
+  // Project id this run may reuse. A base run clears it when the linked
+  // project is unreachable with the current key (see the relink branch).
+  let stitchTarget: string | null = resumeTargetProjectId;
 
   await prisma.stitchPrompt.update({
     where: { id: prompt.id },
@@ -271,7 +297,28 @@ export async function POST(req: Request) {
       } catch (err) {
         const raw = err instanceof Error ? err.message : "";
         // No screens yet is the normal first-run case — fall through and generate.
-        if (!raw.includes("has no screens yet")) throw err;
+        if (!raw.includes("has no screens yet")) {
+          if (
+            decideStitchLinkAction({ revision: false, linkUnavailable: isStitchLinkUnavailable(err) }) !==
+            "relink"
+          ) {
+            throw err;
+          }
+          // The linked project no longer exists or belongs to another Stitch
+          // account/key. Forget the dead link and let this base run create one
+          // fresh project instead of failing every retry with the same error.
+          console.warn(
+            "[stitch/generate] linked project unreachable — clearing the link and generating a fresh project:",
+            raw.slice(0, 200)
+          );
+          await prisma.stitchPrompt
+            .update({ where: { id: prompt.id }, data: STITCH_LINK_RESET })
+            .catch(() => {});
+          await prisma.stitchGenerationJob
+            .update({ where: { id: jobId }, data: { externalProjectId: null } })
+            .catch(() => {});
+          stitchTarget = null;
+        }
       }
       if (resumed) {
         const batchId = `stitch-${resumeTargetProjectId}`;
@@ -332,8 +379,9 @@ export async function POST(req: Request) {
       // generate the first design.
       edit: Boolean(revision),
       // Apply inside the project this prompt already owns — reconciled above
-      // so it is the project that actually holds the current screens.
-      stitchProjectId: resumeTargetProjectId,
+      // so it is the project that actually holds the current screens (null
+      // after a dead link was cleared: create one fresh project).
+      stitchProjectId: stitchTarget,
       // Never overwrite a known project: project creation only happens for a
       // prompt that has no Stitch project yet (one prompt = one project).
       onProjectCreated: async (sid) => {
@@ -432,6 +480,26 @@ export async function POST(req: Request) {
     if (err instanceof StitchNotConnectedError) {
       return NextResponse.json(
         { error: "Stitch is not connected yet. Add your Stitch API key to auto-generate.", needsKey: true },
+        { status: 409 }
+      );
+    }
+    if (isStitchLinkUnavailable(err)) {
+      // Revision (or any run that still names a project) pointed at a Stitch
+      // project the current key can't read: answer with relink guidance
+      // instead of the generic "generation failed" retry loop.
+      const resolved = await resolveStitchKey(auth.user.id).catch(() => null);
+      const keySource = resolved?.source ?? null;
+      console.warn(
+        `[stitch/generate] linked Stitch project unreachable (key source: ${stitchKeySourceLabel(keySource)}):`,
+        err instanceof Error ? err.message.slice(0, 200) : err
+      );
+      return NextResponse.json(
+        {
+          error: stitchLinkUnavailableMessage(keySource),
+          needsLink: true,
+          staleLink: true,
+          keySource,
+        },
         { status: 409 }
       );
     }

@@ -1,7 +1,12 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
-import { importScreensFromStitch, StitchNotConnectedError } from "@/lib/stitch";
+import { importScreensFromStitch, resolveStitchKey, StitchNotConnectedError } from "@/lib/stitch";
+import {
+  isStitchLinkUnavailable,
+  stitchKeySourceLabel,
+  stitchLinkUnavailableMessage,
+} from "@/lib/stitch-link";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -91,6 +96,25 @@ export async function POST(req: Request) {
     if (raw.includes("has no screens yet")) {
       // Upstream listing quirk for some projects — nothing new, not an error.
       return NextResponse.json({ ok: true, stitchProjectId, imported: 0, updated: 0, skipped: 0, noScreens: true });
+    }
+    if (isStitchLinkUnavailable(err)) {
+      // The stored link can't be read with the current key (another Stitch
+      // account / deleted project): tell the user which key and how to relink.
+      const resolved = await resolveStitchKey(auth.user.id).catch(() => null);
+      const keySource = resolved?.source ?? null;
+      console.warn(
+        `[stitch/sync] linked project unreachable (key source: ${stitchKeySourceLabel(keySource)}):`,
+        raw.slice(0, 200)
+      );
+      return NextResponse.json(
+        {
+          error: stitchLinkUnavailableMessage(keySource),
+          needsLink: true,
+          staleLink: true,
+          keySource,
+        },
+        { status: 409 }
+      );
     }
     console.error("[stitch/sync] failed:", err);
     const code = (err as { code?: string })?.code;

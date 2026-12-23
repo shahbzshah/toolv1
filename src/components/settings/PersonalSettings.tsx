@@ -548,12 +548,30 @@ function AiPanel() {
 }
 
 function IntegrationsPanel() {
-  const [stitchSource, setStitchSource] = useState<"yours" | "shared" | null>(null);
+  const [stitchSource, setStitchSource] = useState<"yours" | "shared" | "env" | null>(null);
+  const [stitchUnreadable, setStitchUnreadable] = useState<{ own: boolean; shared: boolean }>({
+    own: false,
+    shared: false,
+  });
   const [stitchKeyInput, setStitchKeyInput] = useState("");
   const [stitchBusy, setStitchBusy] = useState(false);
   const [stitchNotice, setStitchNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [github, setGithub] = useState<{ connected: boolean; login: string | null; oauthConfigured?: boolean; isAdmin?: boolean } | null>(null);
   const [githubBusy, setGithubBusy] = useState(false);
+
+  type StitchStatusShape = {
+    connected?: boolean;
+    source?: "yours" | "shared" | "env" | null;
+    ownKeyUnreadable?: boolean;
+    sharedKeyUnreadable?: boolean;
+  };
+  const applyStitchStatus = (stmt: StitchStatusShape | undefined) => {
+    setStitchSource(stmt?.connected ? stmt.source ?? null : null);
+    setStitchUnreadable({
+      own: !!stmt?.ownKeyUnreadable,
+      shared: !!stmt?.sharedKeyUnreadable,
+    });
+  };
 
   async function loadGithub() {
     try {
@@ -567,8 +585,8 @@ function IntegrationsPanel() {
     (async () => {
       try {
         const res = await apiFetch("/api/me/stitch-config");
-        const json = (await res.json().catch(() => ({}))) as { stitch?: { connected: boolean; source: "yours" | "shared" | null } };
-        if (res.ok && json.stitch?.connected) setStitchSource(json.stitch.source);
+        const json = (await res.json().catch(() => ({}))) as { stitch?: StitchStatusShape };
+        if (res.ok) applyStitchStatus(json.stitch);
       } catch {
         /* ignore */
       }
@@ -587,10 +605,10 @@ function IntegrationsPanel() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ apiKey: key }),
       });
-      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      const json = (await res.json().catch(() => ({}))) as { error?: string; stitch?: StitchStatusShape };
       if (!res.ok) throw new Error(json.error || "Stitch rejected that key.");
       setStitchKeyInput("");
-      setStitchSource("yours");
+      applyStitchStatus(json.stitch ?? { connected: true, source: "yours" });
       setStitchNotice({ kind: "ok", text: "Stitch connected. \"Send to Stitch (auto)\" on the Design page will generate and import automatically." });
     } catch (err) {
       setStitchNotice({ kind: "error", text: err instanceof Error ? err.message : "Could not connect Stitch." });
@@ -604,9 +622,9 @@ function IntegrationsPanel() {
     setStitchNotice(null);
     try {
       const res = await apiFetch("/api/me/stitch-config", { method: "DELETE" });
-      const json = (await res.json().catch(() => ({}))) as { stitch?: { source: "yours" | "shared" | null } };
+      const json = (await res.json().catch(() => ({}))) as { stitch?: StitchStatusShape };
       if (!res.ok) throw new Error("Could not remove the Stitch key.");
-      setStitchSource(json.stitch?.source ?? null);
+      applyStitchStatus(json.stitch);
       setStitchNotice({ kind: "ok", text: "Your Stitch key was removed." });
     } catch {
       setStitchNotice({ kind: "error", text: "Could not remove the Stitch key." });
@@ -632,8 +650,25 @@ function IntegrationsPanel() {
           <h2 className="font-serif text-xl font-medium text-foreground">Stitch auto-generation</h2>
           <p className="mt-1 text-sm text-muted-foreground">
             The &ldquo;Send to Stitch (auto)&rdquo; hand generates your design via Google&apos;s Stitch API and imports the screens into your project.{" "}
-            {stitchSource === "yours" ? "Connected with your own Stitch API key." : stitchSource === "shared" ? "Connected with the shared app key." : "Not connected yet - add your key below."}
+            {stitchSource === "yours"
+              ? "Connected with your own Stitch API key."
+              : stitchSource === "shared"
+                ? "Connected with the shared app key."
+                : stitchSource === "env"
+                  ? "Connected with the STITCH_API_KEY env key."
+                  : "Not connected yet - add your key below."}
           </p>
+          {(stitchUnreadable.own || stitchUnreadable.shared) && (
+            <p className="mt-2 rounded-md border border-score-medium/40 bg-score-medium/10 px-3 py-2 text-xs text-foreground">
+              {stitchUnreadable.own
+                ? "A previously saved Stitch key can't be decrypted on this deployment (AUTH_SECRET differs from the one that saved it). Paste your key again below, or restore the original AUTH_SECRET."
+                : ""}
+              {stitchUnreadable.own && stitchUnreadable.shared ? " " : ""}
+              {stitchUnreadable.shared
+                ? "The shared STITCH_API_KEY setting stored in the database also can't be decrypted here — align AUTH_SECRET across deployments or re-save it in Settings → System."
+                : ""}
+            </p>
+          )}
         </div>
         {stitchNotice && <Notice notice={stitchNotice} />}
         <label className="flex flex-col gap-1.5">

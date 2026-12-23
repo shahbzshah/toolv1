@@ -57,7 +57,12 @@ Hunter → Refine → Design → Docs → Export
    retargets the canvas (`screenInstances`) at those revisions — same
    instances, same positions, edited content — and collapses duplicate
    canvas entries left by older runs; it never generates new screens; only
-   the first “Send to Stitch (auto)” creates the design.
+   the first “Send to Stitch” creates the design. A Stitch project that can't
+   be read with the current API key (another Stitch account / deleted) is
+   handled explicitly: a base “Send to Stitch (auto)” run clears the dead link
+   and creates one fresh project, Send fixes answers with relink guidance
+   (never a new project), the **Unlink** control detaches a bad link, and
+   regenerating the prompt resets the link + idempotency state.
 4. **Docs** — generate **19 document kinds** (Refined Brief, PRD, BRD,
    Technical Spec, User Stories, Workflow, Database Schema, API Spec,
    Design System, UI Inventory, Folder Structure, Rules, Architecture,

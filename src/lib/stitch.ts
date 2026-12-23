@@ -1,9 +1,14 @@
 import { createHash } from "crypto";
 import { Stitch, StitchToolClient } from "@google/stitch-sdk";
 import { prisma } from "@/lib/db";
-import { decryptValue, encryptValue, getSetting } from "@/lib/settings";
+import { decryptValue, encryptValue } from "@/lib/settings";
 import { inlineHtmlAssets, trimHtmlForStorage } from "@/lib/design-worker";
 import { resolveUploadContents } from "@/lib/upload-content";
+import {
+  StitchLinkUnavailableError,
+  isStitchLinkUnavailable,
+  type StitchKeySource,
+} from "@/lib/stitch-link";
 
 /**
  * The Stitch "hand": server-side generation via Google's official Stitch
@@ -20,35 +25,99 @@ export class StitchNotConnectedError extends Error {
   }
 }
 
-/** The effective Stitch API key for a user: own key, else app-level. */
-export async function getStitchKey(userId: string): Promise<string | null> {
+export type ResolvedStitchKey = {
+  key: string;
+  source: StitchKeySource;
+  /** A saved per-user key exists but can't be decrypted with this deployment's AUTH_SECRET. */
+  ownKeyUnreadable: boolean;
+  /** The DB shared STITCH_API_KEY exists but can't be decrypted with this deployment's AUTH_SECRET. */
+  sharedKeyUnreadable: boolean;
+};
+
+/**
+ * Resolve the effective Stitch API key AND where it came from: the user's own
+ * key (UserAiConfig) wins, then the app-level STITCH_API_KEY setting (DB),
+ * then the STITCH_API_KEY env var. Undecryptable stored keys (e.g. a shared
+ * DB encrypted with a different AUTH_SECRET) are reported instead of being
+ * silently treated as "no key".
+ */
+async function probeStitchKeys(userId: string): Promise<{
+  resolved: { key: string; source: StitchKeySource } | null;
+  ownKeyUnreadable: boolean;
+  sharedKeyUnreadable: boolean;
+}> {
+  let ownKeyUnreadable = false;
   const row = await prisma.userAiConfig
     .findUnique({ where: { userId }, select: { stitchKeyEnc: true } })
     .catch(() => null);
   if (row?.stitchKeyEnc) {
     try {
-      const key = await decryptValue(row.stitchKeyEnc);
-      if (key) return key;
+      const key = (await decryptValue(row.stitchKeyEnc)).trim();
+      if (key) return { resolved: { key, source: "yours" }, ownKeyUnreadable, sharedKeyUnreadable: false };
     } catch {
-      /* fall through to the shared key */
+      ownKeyUnreadable = true;
     }
   }
-  return getSetting("STITCH_API_KEY");
+
+  let sharedKeyUnreadable = false;
+  const setting = await prisma.appSetting
+    .findUnique({ where: { key: "STITCH_API_KEY" } })
+    .catch(() => null);
+  if (setting?.value) {
+    try {
+      const key = (await decryptValue(setting.value)).trim();
+      if (key) return { resolved: { key, source: "shared" }, ownKeyUnreadable, sharedKeyUnreadable };
+    } catch {
+      sharedKeyUnreadable = true;
+      console.warn(
+        '[stitch] saved "STITCH_API_KEY" exists in the DB but cannot be decrypted with this deployment\'s AUTH_SECRET — falling back to env. Align AUTH_SECRET across deployments or re-save the key in Settings.'
+      );
+    }
+  }
+
+  const env = process.env.STITCH_API_KEY?.trim();
+  if (env) return { resolved: { key: env, source: "env" }, ownKeyUnreadable, sharedKeyUnreadable };
+  return { resolved: null, ownKeyUnreadable, sharedKeyUnreadable };
+}
+
+/** Effective Stitch key plus its source (null when no usable key exists). */
+export async function resolveStitchKey(userId: string): Promise<ResolvedStitchKey | null> {
+  const probe = await probeStitchKeys(userId);
+  if (!probe.resolved) return null;
+  return {
+    ...probe.resolved,
+    ownKeyUnreadable: probe.ownKeyUnreadable,
+    sharedKeyUnreadable: probe.sharedKeyUnreadable,
+  };
+}
+
+/** The effective Stitch API key for a user: own key, else app-level. */
+export async function getStitchKey(userId: string): Promise<string | null> {
+  return (await resolveStitchKey(userId))?.key ?? null;
 }
 
 export type StitchStatus = {
   connected: boolean;
-  source: "yours" | "shared" | null;
+  source: StitchKeySource | null;
+  /** true = saved own key exists in the DB but can't be decrypted here (re-enter it). */
+  ownKeyUnreadable: boolean;
+  /** true = saved shared DB key exists but can't be decrypted here (align AUTH_SECRET). */
+  sharedKeyUnreadable: boolean;
 };
 
-/** Detection for the UI: is the hand connected, and with whose key? */
+/**
+ * Detection for the UI: is a USABLE key available, with whose key, and are
+ * any saved keys undecryptable on this deployment. A saved-but-unreadable
+ * key is never reported as connected on its own.
+ */
 export async function stitchStatus(userId: string): Promise<StitchStatus> {
-  const row = await prisma.userAiConfig
-    .findUnique({ where: { userId }, select: { stitchKeyEnc: true } })
-    .catch(() => null);
-  if (row?.stitchKeyEnc) return { connected: true, source: "yours" };
-  const shared = await getSetting("STITCH_API_KEY");
-  return shared ? { connected: true, source: "shared" } : { connected: false, source: null };
+  const probe = await probeStitchKeys(userId);
+  return {
+    connected: !!probe.resolved,
+    source: probe.resolved?.source ?? null,
+    ownKeyUnreadable: probe.ownKeyUnreadable,
+    sharedKeyUnreadable: probe.sharedKeyUnreadable,
+  };
 }
 
 export async function saveStitchKey(userId: string, plainKey: string): Promise<void> {
@@ -350,6 +419,7 @@ async function editExistingScreens(
   try {
     existing = await project.screens();
   } catch (err) {
+    if (isStitchLinkUnavailable(err)) throw StitchLinkUnavailableError.from(err);
     throw new Error(
       `Could not read the Stitch project's screens before editing: ${
         err instanceof Error ? err.message : String(err)
@@ -381,6 +451,9 @@ async function editExistingScreens(
   } catch (editErr) {
     const message = editErr instanceof Error ? editErr.message : String(editErr);
     console.warn("[stitch] edit_screens call failed:", message);
+    // Project gone / owned by another Stitch account: surface as the dead-link
+    // error so the route can answer with the relink guidance.
+    if (isStitchLinkUnavailable(editErr)) throw StitchLinkUnavailableError.from(editErr);
     // Stitch's docs say not to retry edit_screens: on a connection/timeout
     // failure the edit may still finish server-side. Only recover (list the
     // screens again) for those; auth / validation errors must surface as-is.
@@ -550,6 +623,9 @@ export async function generateWithStitch(
         // "No screens to edit" is answered with its own instruction — nothing
         // was generated, so it must not read like a duplicate-blocked failure.
         if (originalMessage.startsWith("STITCH_NO_SCREENS_TO_EDIT")) throw err;
+        // Dead link (deleted project / another Stitch account): typed error the
+        // route turns into the relink guidance — never a duplicate project.
+        if (isStitchLinkUnavailable(err)) throw StitchLinkUnavailableError.from(err);
         console.warn(
           "[stitch] update of the prompt's existing Stitch project failed — refusing to create a duplicate:",
           err
@@ -590,7 +666,14 @@ export async function listProjectScreens(
   const client = new StitchToolClient({ apiKey, timeout: 120_000 });
   try {
     const sdk = new Stitch(client);
-    const screens = await sdk.project(stitchProjectId).screens();
+    const project = sdk.project(stitchProjectId);
+    let screens: Awaited<ReturnType<typeof project.screens>>;
+    try {
+      screens = await project.screens();
+    } catch (err) {
+      if (isStitchLinkUnavailable(err)) throw StitchLinkUnavailableError.from(err);
+      throw err;
+    }
     if (screens.length === 0) {
       throw new Error("That Stitch project has no screens yet — generate the design there first, then import.");
     }
@@ -625,7 +708,13 @@ export async function importScreensFromStitch(
   const client = new StitchToolClient({ apiKey, timeout: 120_000 });
   try {
     const sdk = new Stitch(client);
-    const screens = await sdk.project(stitchProjectId).screens();
+    let screens: Awaited<ReturnType<ReturnType<Stitch["project"]>["screens"]>>;
+    try {
+      screens = await sdk.project(stitchProjectId).screens();
+    } catch (err) {
+      if (isStitchLinkUnavailable(err)) throw StitchLinkUnavailableError.from(err);
+      throw err;
+    }
     if (screens.length === 0) {
       throw new Error("That Stitch project has no screens yet — generate the design there first, then import.");
     }

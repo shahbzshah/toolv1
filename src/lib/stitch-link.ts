@@ -1,0 +1,121 @@
+/**
+ * Pure decisions for Stitch project links: classify upstream errors as a
+ * dead/unreachable link, decide whether a run resumes, relinks or asks the
+ * user to relink, and phrase the guidance. No DB / SDK imports so the route
+ * handlers and scripts/stitch-link-test.mjs share the exact same rules.
+ */
+
+export type StitchKeySource = "yours" | "shared" | "env";
+
+export type StitchLinkAction = "resume" | "relink" | "needs-link";
+
+/** Fields reset when the Stitch project link is detached (StitchPrompt row). */
+export const STITCH_LINK_RESET = {
+  stitchProjectId: null,
+  generationKey: null,
+  generatedBatchId: null,
+  generatedAt: null,
+  generatingAt: null,
+} as const;
+
+export class StitchLinkUnavailableError extends Error {
+  readonly linkUnavailable = true;
+  readonly code: string;
+  constructor(message: string, code = "NOT_FOUND") {
+    super(message);
+    this.name = "StitchLinkUnavailableError";
+    this.code = code;
+  }
+  static from(err: unknown): StitchLinkUnavailableError {
+    if (err instanceof StitchLinkUnavailableError) return err;
+    const code = stitchErrorCode(err) || "NOT_FOUND";
+    const message = stitchErrorMessage(err) || "Stitch project not found.";
+    return new StitchLinkUnavailableError(message, code);
+  }
+}
+
+export function stitchErrorCode(err: unknown): string {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === "string" ? code : "";
+}
+
+export function stitchErrorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === "string") return err;
+  if (err && typeof err === "object" && typeof (err as { message?: unknown }).message === "string") {
+    return (err as { message: string }).message;
+  }
+  return "";
+}
+
+const LINK_GONE_CODES = new Set(["NOT_FOUND", "PERMISSION_DENIED"]);
+const TRANSIENT =
+  /rate[ _-]?limit|timed out|timeout|aborted|etimedout|econn|socket|connection closed|connection reset/;
+
+/**
+ * True when an upstream error means the linked Stitch project can't be read
+ * with the current key: deleted, or owned by another Stitch account/key.
+ * Deliberately false for timeouts, rate limits, auth failures, download
+ * blocks and "has no screens yet" (the normal first-run case).
+ */
+export function isStitchLinkUnavailable(err: unknown): boolean {
+  if (err instanceof StitchLinkUnavailableError) return true;
+  if (err && (err as { linkUnavailable?: unknown }).linkUnavailable === true) return true;
+  const code = stitchErrorCode(err);
+  if (code && LINK_GONE_CODES.has(code)) return true;
+  const lower = stitchErrorMessage(err).toLowerCase();
+  if (!lower) return false;
+  if (lower.includes("has no screens yet")) return false;
+  if (lower.includes("download_blocked") || lower.includes("download blocked")) return false;
+  if (lower.includes("api keys are not supported")) return false;
+  if (TRANSIENT.test(lower)) return false;
+  return (
+    /\bnot[ _-]?found\b/.test(lower) ||
+    /permission[ _-]?denied/.test(lower) ||
+    /\bproject\b[^.]*\b(does not exist|doesn't exist|not accessible|no longer exists)\b/.test(lower) ||
+    /\b(no such project|project not found)\b/.test(lower) ||
+    /\b404\b/.test(lower)
+  );
+}
+
+/**
+ * What a run targeting an existing Stitch project id should do:
+ *  - resume: link is fine — import what it already holds / edit it.
+ *  - relink: base run on a dead link — clear the link and create one fresh
+ *    project (the old id is not reachable with this key anyway).
+ *  - needs-link: revision (send fixes) on a dead link — NEVER create a new
+ *    project automatically; surface an actionable message instead.
+ */
+export function decideStitchLinkAction(opts: {
+  revision: boolean;
+  linkUnavailable: boolean;
+}): StitchLinkAction {
+  if (!opts.linkUnavailable) return "resume";
+  return opts.revision ? "needs-link" : "relink";
+}
+
+export function stitchKeySourceLabel(source: StitchKeySource | null | undefined): string {
+  if (source === "yours") return "your Stitch key";
+  if (source === "shared") return "the shared app Stitch key";
+  if (source === "env") return "the STITCH_API_KEY env key";
+  return "the connected Stitch key";
+}
+
+/** Error text when the linked Stitch project can't be reached with the current key. */
+export function stitchLinkUnavailableMessage(source: StitchKeySource | null | undefined): string {
+  return (
+    `The linked Stitch project isn't reachable with ${stitchKeySourceLabel(source)} — ` +
+    "it belongs to another Stitch account or was deleted. Click Unlink next to the Stitch " +
+    "project id, then run Send to Stitch (auto) to create a fresh project, or connect the " +
+    "API key from the account that owns the project (Settings → AI → Stitch)."
+  );
+}
+
+/** Error text for import-by-link when the pasted project isn't visible to the key. */
+export function stitchImportLinkUnavailableMessage(source: StitchKeySource | null | undefined): string {
+  return (
+    `That Stitch project wasn't found with ${stitchKeySourceLabel(source)}. ` +
+    "Make sure the link is from the Stitch account whose API key is connected " +
+    "(Settings → AI → Stitch), or connect the key from the account that owns the project."
+  );
+}

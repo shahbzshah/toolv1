@@ -146,6 +146,12 @@ function ElementCard({ title, children }: { title: string; children: React.React
   );
 }
 
+const STITCH_SOURCE_SHORT: Record<"yours" | "shared" | "env", string> = {
+  yours: "your key",
+  shared: "shared app key",
+  env: "STITCH_API_KEY env",
+};
+
 export default function StitchPromptPage() {
   const params = useParams<{ projectId: string; ideaId: string }>();
   const projectId = params.projectId;
@@ -157,6 +163,12 @@ export default function StitchPromptPage() {
   const [copied, setCopied] = useState(false);
   // Stitch auto hand: connected = a usable Stitch API key exists (own or shared).
   const [stitchConnected, setStitchConnected] = useState<boolean | null>(null);
+  const [stitchSource, setStitchSource] = useState<"yours" | "shared" | "env" | null>(null);
+  const [stitchKeyUnreadable, setStitchKeyUnreadable] = useState<{ own: boolean; shared: boolean }>({
+    own: false,
+    shared: false,
+  });
+  const [unlinkingStitch, setUnlinkingStitch] = useState(false);
   const [autoGenerating, setAutoGenerating] = useState(false);
   const [syncingStitch, setSyncingStitch] = useState(false);
   const lastSyncRef = useRef(0);
@@ -166,6 +178,7 @@ export default function StitchPromptPage() {
   const [connectBusy, setConnectBusy] = useState(false);
   const [connectError, setConnectError] = useState("");
   const [importUrl, setImportUrl] = useState("");
+  const [importError, setImportError] = useState<string | null>(null);
   const [importingLink, setImportingLink] = useState(false);
   // Import dialog: bring an already-generated design in by link or ZIP.
   const [importOpen, setImportOpen] = useState(false);
@@ -533,10 +546,20 @@ export default function StitchPromptPage() {
       const res = await apiFetch("/api/me/stitch-config");
       if (res.status === 401) return false;
       const json = (await res.json().catch(() => ({}))) as {
-        stitch?: { connected: boolean };
+        stitch?: {
+          connected: boolean;
+          source?: "yours" | "shared" | "env" | null;
+          ownKeyUnreadable?: boolean;
+          sharedKeyUnreadable?: boolean;
+        };
       };
       const connected = !!json.stitch?.connected;
       setStitchConnected(connected);
+      setStitchSource(json.stitch?.source ?? null);
+      setStitchKeyUnreadable({
+        own: !!json.stitch?.ownKeyUnreadable,
+        shared: !!json.stitch?.sharedKeyUnreadable,
+      });
       return connected;
     } catch {
       setStitchConnected(false);
@@ -544,10 +567,44 @@ export default function StitchPromptPage() {
     }
   }
 
+  /** Detach the linked Stitch project (bad link / another Stitch account). */
+  async function unlinkStitchProject() {
+    if (!prompt?.id || unlinkingStitch) return;
+    setUnlinkingStitch(true);
+    setError(null);
+    try {
+      const res = await apiFetch("/api/stitch/unlink", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projectId, promptId: prompt.id }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(json.error || "Could not unlink the Stitch project.");
+      setPrompt((cur) =>
+        cur
+          ? { ...cur, stitchProjectId: null, generatedAt: null, generatingAt: null }
+          : cur
+      );
+      toast(
+        "Stitch project unlinked — imported screens stay; Send to Stitch (auto) creates a fresh Stitch project.",
+        "success"
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not unlink the Stitch project.");
+    } finally {
+      setUnlinkingStitch(false);
+    }
+  }
+
   useEffect(() => {
     void refreshStitchStatus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // A fresh import dialog starts without the previous attempt's error.
+  useEffect(() => {
+    if (importOpen) setImportError(null);
+  }, [importOpen]);
 
   /** Reload uploads and reset version selection — shared by every
    *  import path (auto-generate, link import, sync, ZIP upload). */
@@ -585,6 +642,8 @@ export default function StitchPromptPage() {
       const json = (await res.json().catch(() => ({}))) as {
         error?: string;
         needsKey?: boolean;
+        needsLink?: boolean;
+        staleLink?: boolean;
         imported?: number;
         alreadyGenerated?: boolean;
       };
@@ -592,7 +651,10 @@ export default function StitchPromptPage() {
         setConnectOpen(true);
         return;
       }
-      if (!res.ok) throw new Error(json.error || "Stitch generation failed.");
+      if (!res.ok) {
+        if (json.needsLink) void refreshStitchStatus();
+        throw new Error(json.error || "Stitch generation failed.");
+      }
       // Imported screens are live: refresh the uploads list so preview
       // and the coverage audit pick up the new batch immediately.
       await refreshUploads();
@@ -635,14 +697,27 @@ export default function StitchPromptPage() {
         error?: string;
         needsKey?: boolean;
         needsLink?: boolean;
+        staleLink?: boolean;
         imported?: number;
         updated?: number;
         noScreens?: boolean;
       };
       if (res.status === 409) {
+        if (json.needsKey) {
+          if (manual) setConnectOpen(true);
+          return;
+        }
+        if (json.needsLink && json.staleLink) {
+          // Linked project can't be read with the current key: show the
+          // guidance (and the Unlink button next to the project id) instead
+          // of silently retrying the same dead link on every refocus.
+          if (!quiet || manual) {
+            setError(json.error || "The linked Stitch project isn't reachable with the current Stitch key.");
+          }
+          return;
+        }
         if (manual) {
-          if (json.needsKey) setConnectOpen(true);
-          else if (json.needsLink) setImportOpen(true);
+          if (json.needsLink) setImportOpen(true);
         }
         return;
       }
@@ -712,6 +787,8 @@ export default function StitchPromptPage() {
       setConnectKey("");
       setConnectOpen(false);
       setStitchConnected(true);
+      setStitchSource("yours");
+      setStitchKeyUnreadable({ own: false, shared: false });
       toast("Stitch connected. Generating your design…", "success");
       // Continue automatically — the job the user asked for resumes now.
       void runAutoGenerate();
@@ -728,6 +805,7 @@ export default function StitchPromptPage() {
     const url = (urlOverride ?? importUrl).trim();
     if (!url || importingLink || !docsIdeaId) return;
     setImportingLink(true);
+    setImportError(null);
     setError(null);
     try {
       const res = await apiFetch("/api/stitch/import", {
@@ -748,6 +826,7 @@ export default function StitchPromptPage() {
       if (!res.ok) throw new Error(json.error || "Import failed.");
       await refreshUploads();
       setImportUrl("");
+      setImportError(null);
       setImportOpen(false);
       toast(
         json.imported
@@ -756,7 +835,9 @@ export default function StitchPromptPage() {
         "success"
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Import failed.");
+      const message = err instanceof Error ? err.message : "Import failed.";
+      setError(message);
+      setImportError(message);
     } finally {
       setImportingLink(false);
     }
@@ -1472,11 +1553,34 @@ export default function StitchPromptPage() {
                 </p>
               )}
               {prompt.stitchProjectId && (
-                <p className="mb-3 font-mono text-[11px] text-muted-foreground">
-                  Stitch project {prompt.stitchProjectId}
-                  {prompt.generatedAt ? `, generated ${new Date(prompt.generatedAt).toLocaleDateString()}` : ""}
-                  {" · prompt key "}
-                  <span title={prompt.id}>{prompt.id.slice(-8)}</span>
+                <div className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px] text-muted-foreground">
+                  <span>
+                    Stitch project {prompt.stitchProjectId}
+                    {prompt.generatedAt ? `, generated ${new Date(prompt.generatedAt).toLocaleDateString()}` : ""}
+                    {" · prompt key "}
+                    <span title={prompt.id}>{prompt.id.slice(-8)}</span>
+                    {stitchSource ? ` · key: ${STITCH_SOURCE_SHORT[stitchSource]}` : ""}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void unlinkStitchProject()}
+                    disabled={unlinkingStitch}
+                    title="Forget this Stitch project link (imported screens stay). The next Send to Stitch (auto) creates a fresh Stitch project."
+                    className="rounded border border-border px-2 py-0.5 font-sans text-[11px] font-medium text-muted-foreground transition-colors hover:border-destructive/50 hover:text-destructive disabled:opacity-50"
+                  >
+                    {unlinkingStitch ? "Unlinking…" : "Unlink"}
+                  </button>
+                </div>
+              )}
+              {(stitchKeyUnreadable.own || stitchKeyUnreadable.shared) && (
+                <p className="mb-3 rounded-md border border-score-medium/40 bg-score-medium/10 px-3 py-2 text-xs text-foreground">
+                  {stitchKeyUnreadable.own
+                    ? "Your saved Stitch key can't be decrypted on this deployment — reconnect it in Settings → AI → Stitch."
+                    : ""}
+                  {stitchKeyUnreadable.own && stitchKeyUnreadable.shared ? " " : ""}
+                  {stitchKeyUnreadable.shared
+                    ? "The shared STITCH_API_KEY setting can't be decrypted here — align AUTH_SECRET across deployments or re-save it in Settings → System."
+                    : ""}
                 </p>
               )}
               <p className="max-h-[420px] min-h-[180px] overflow-y-auto whitespace-pre-wrap rounded-md border border-border bg-background p-4 font-mono text-sm leading-relaxed text-foreground/90">
@@ -2004,9 +2108,34 @@ export default function StitchPromptPage() {
                   <Spinner className="h-4 w-4" /> Checking design files...
                 </p>
               ) : uploads.length === 0 ? (
-                <p className="mt-3 text-sm text-muted-foreground">
-                  Generate or import Stitch screens to run Design Lint.
-                </p>
+                <>
+                  <p className="mt-3 text-sm text-muted-foreground">
+                    Generate or import Stitch screens to run Design Lint — the actions below unlock as soon as screens are imported.
+                  </p>
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed border-border bg-background p-3">
+                    <p className="min-w-0 text-xs text-muted-foreground">
+                      No screens imported yet — run Send to Stitch (auto) or Import generated UI first.
+                    </p>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <button
+                        type="button"
+                        disabled
+                        title="Import or generate Stitch screens first"
+                        className="btn-secondary !px-3 !py-1.5 !text-xs disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        Copy lint fixes
+                      </button>
+                      <button
+                        type="button"
+                        disabled
+                        title="Import or generate Stitch screens first"
+                        className="btn-primary !px-3 !py-1.5 !text-xs disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        Send lint fixes to Stitch
+                      </button>
+                    </div>
+                  </div>
+                </>
               ) : !lintReport || lintReport.files === 0 ? (
                 <p className="mt-3 text-sm text-muted-foreground">
                   No HTML screens with stored content to lint yet.
@@ -2187,11 +2316,26 @@ export default function StitchPromptPage() {
                   description="Draft them in Refine with “Draft idea from analysis”, then upload your Stitch export here to check coverage."
                 />
               ) : uploads.length === 0 ? (
-                <EmptyState
-                  icon="upload_file"
-                  title="No exports uploaded yet"
-                  description="Your features are already in the Stitch prompt above — Stitch was told to design screens for every one of them. Upload your Stitch export and this checklist will verify each feature made it into the design."
-                />
+                <div className="space-y-3">
+                  <EmptyState
+                    icon="upload_file"
+                    title="No exports uploaded yet"
+                    description="Your features are already in the Stitch prompt above — Stitch was told to design screens for every one of them. Upload your Stitch export and this checklist will verify each feature made it into the design."
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed border-border bg-background p-3">
+                    <p className="min-w-0 text-xs text-muted-foreground">
+                      Send fixes to Stitch unlocks once screens are imported — it edits those screens in place.
+                    </p>
+                    <button
+                      type="button"
+                      disabled
+                      title="Import or generate Stitch screens first"
+                      className="btn-primary !px-3 !py-1.5 !text-xs disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Send fixes to Stitch
+                    </button>
+                  </div>
+                </div>
               ) : (
                 <>
                   <ul className="space-y-2">
@@ -2251,18 +2395,30 @@ export default function StitchPromptPage() {
                   <span className="material-symbols text-[18px] text-primary">search</span>
                   Synthesis Scorecard
                 </h2>
-                <button
-                  onClick={runReview}
-                  disabled={reviewing || uploads.length === 0}
-                  title={uploads.length === 0 ? "Upload a Stitch export first" : undefined}
-                  className="btn-secondary !px-4 !py-1.5 !text-sm disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {reviewing
-                    ? "Reviewing…"
-                    : review
-                      ? "Re-run review"
-                      : "Review my design"}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    onClick={runReview}
+                    disabled={reviewing || uploads.length === 0}
+                    title={uploads.length === 0 ? "Upload a Stitch export first" : undefined}
+                    className="btn-secondary !px-4 !py-1.5 !text-sm disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {reviewing
+                      ? "Reviewing…"
+                      : review
+                        ? "Re-run review"
+                        : "Review my design"}
+                  </button>
+                  {uploads.length === 0 && (
+                    <button
+                      type="button"
+                      disabled
+                      title="Import or generate Stitch screens first"
+                      className="btn-primary !px-3 !py-1.5 !text-xs disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Send fixes to Stitch
+                    </button>
+                  )}
+                </div>
               </div>
               <p className="mb-4 text-sm text-muted-foreground">
                 Compares your idea&apos;s features against your uploaded Stitch
@@ -2549,6 +2705,14 @@ export default function StitchPromptPage() {
               Screens already in this project are skipped — importing the same
               link twice never duplicates.
             </p>
+            {importError && (
+              <p
+                role="alert"
+                className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs leading-relaxed text-destructive"
+              >
+                {importError}
+              </p>
+            )}
             <div className="flex flex-wrap justify-end gap-2">
               <button type="button" onClick={() => setImportOpen(false)} className="btn-ghost">
                 Cancel
