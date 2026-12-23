@@ -145,6 +145,9 @@ export default function RefinePage({
   const [draftError, setDraftError] = useState("");
   const [briefUpdatedAt, setBriefUpdatedAt] = useState<string | null>(null);
   const [briefContent, setBriefContent] = useState<string | null>(null);
+  // True once the initial docs fetch settled — keeps the header from flashing
+  // "Brief not saved yet" before a saved brief has had a chance to load.
+  const [briefLoaded, setBriefLoaded] = useState(false);
   const [briefSaving, setBriefSaving] = useState(false);
   const [saveContinueBusy, setSaveContinueBusy] = useState(false);
   const [analysisText, setAnalysisText] = useState<string | null>(null);
@@ -324,6 +327,7 @@ export default function RefinePage({
     } catch {
       // ignore
     }
+    setBriefLoaded(true);
 
     // Restore a conversation snapshot from a login redirect first —
     // it is newer than the DB history.
@@ -961,7 +965,9 @@ export default function RefinePage({
                 Project Spec #{projectId.slice(0, 8).toUpperCase()}
               </span>
               <span className="h-1 w-1 rounded-full bg-border" />
-              {briefUpdatedAt ? (
+              {!briefLoaded ? (
+                <span>Loading brief…</span>
+              ) : briefUpdatedAt ? (
                 <span className="text-score-medium">
                   Brief last modified {timeAgo(briefUpdatedAt)}
                 </span>
@@ -1487,6 +1493,8 @@ export default function RefinePage({
               <div className="max-h-56 overflow-y-auto rounded-md border border-border bg-background p-3">
                 <ScoutMarkdown text={briefContent} className="md-token text-sm leading-relaxed" />
               </div>
+            ) : !briefLoaded ? (
+              <p className="text-xs text-muted-foreground">Loading…</p>
             ) : (
               <p className="text-xs text-muted-foreground">
                 The AI writes the full brief from your discussion — or just say “save the brief” in chat.

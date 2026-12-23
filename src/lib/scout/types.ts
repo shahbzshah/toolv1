@@ -68,6 +68,8 @@ export type IdeaReview = {
   sources: SourceRef[];
   /** 1-based plan revision: 1 = first panel run, 2+ = re-planned after answers. */
   revision?: number;
+  /** Lead-written 2-3 sentence product pitch (what it is, who, why, how it earns). */
+  pitch?: string;
   /** Founder answers folded into this revision (all of them, cumulative). */
   answers?: IdeaReviewAnswer[];
   /** What the lead changed in this revision because of the answers. */

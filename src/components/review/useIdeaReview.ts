@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";
+import { notifyAiUsage } from "@/lib/ai-usage-notify";
 import type { IdeaReview, IdeaReviewAgent, IdeaReviewAnswer } from "@/lib/scout/types";
 
 /**
@@ -128,6 +129,8 @@ export function useIdeaReview(endpoint: string) {
       );
     } finally {
       setReviewing(false);
+      // The panel makes 6+ AI calls — move the header quota pill right away.
+      notifyAiUsage();
     }
   }, [endpoint]);
 
@@ -156,6 +159,7 @@ export function useIdeaReview(endpoint: string) {
         setError("Could not update the plan from your answers — try again.");
       } finally {
         setRevising(false);
+        notifyAiUsage();
       }
     },
     [endpoint]

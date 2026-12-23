@@ -196,13 +196,18 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     }
   }
 
+  // Latest stored revision: served as the cache when refresh is false, and —
+  // when the user re-runs the panel — its founder answers and revision number
+  // are carried into the new run (a re-run must not discard what the founder
+  // already answered).
+  const latestRow = await prisma.engineReview.findFirst({
+    where: { itemId },
+    orderBy: { createdAt: "desc" },
+  });
+  const latestReview = parseReview(latestRow?.content);
+
   if (!body.refresh) {
-    const row = await prisma.engineReview.findFirst({
-      where: { itemId },
-      orderBy: { createdAt: "desc" },
-    });
-    const cached = parseReview(row?.content);
-    if (cached) return NextResponse.json({ review: cached, cached: true });
+    if (latestReview) return NextResponse.json({ review: latestReview, cached: true });
   }
 
   const gate = await checkAiAccess(userId);
@@ -233,6 +238,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           userId,
           onProgress: (m) => send({ notice: m }),
           onAgent: (a) => send({ agent: a }),
+          priorAnswers: latestReview?.answers ?? [],
+          priorRevision: latestReview?.revision ?? (latestReview ? 1 : 0),
         });
         await prisma.engineReview
           .create({ data: { itemId, content: JSON.stringify(review) } })

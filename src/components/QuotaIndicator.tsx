@@ -40,8 +40,14 @@ export default function QuotaIndicator() {
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("tt:ai-usage", onUsage);
+    // Safety net: poll while the tab is visible so a call made from another
+    // page/tab still lands here within 30 s even if no event reached us.
+    const poll = window.setInterval(() => {
+      if (document.visibilityState === "visible") load();
+    }, 30000);
     return () => {
       cancelled = true;
+      window.clearInterval(poll);
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("tt:ai-usage", onUsage);

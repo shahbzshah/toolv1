@@ -56,6 +56,13 @@ export type IdeaReviewOpts = {
   userId: string;
   onProgress?: (message: string) => void;
   onAgent?: (agent: IdeaReviewAgent) => void;
+  /**
+   * Founder answers given on an earlier panel run — re-runs keep them as
+   * facts (never discarded) and continue the revision numbering.
+   */
+  priorAnswers?: IdeaReviewAnswer[];
+  /** Revision number of the review being replaced (0/undefined = none). */
+  priorRevision?: number;
 };
 
 type LensTool = "web" | "play_store" | "hn";
@@ -135,9 +142,11 @@ const LEAD_SYSTEM = [
   "Rules:",
   "- Never invent facts, numbers, apps or quotes beyond what the specialists reported. Keep their numbered source citations.",
   "- Surface REAL disagreements (e.g. Monetisation wants subscription-first while Real user voice says pricing complaints dominate) — do not invent conflict where there is none. Always include the disagreements key (an empty array is fine when the specialists agree).",
-  "- The feature plan is the recommended MVP scope: at most 6 entries, ordered most-important first, each add/cut/keep.",
+  "- The feature plan is the recommended MVP scope: at most 6 entries, ordered most-important first, each add/cut/keep. Never list the same feature twice (no duplicate add/cut rows).",
+  "- If FOUNDER ANSWERS are on record they are settled facts: the plan, features and pitch must follow them and the questions must not re-ask anything they answer.",
+  "- Write \"pitch\" as real 2-3 sentence product prose for the founder — what it is, who it is for, why it wins and how it makes money — never a list of labelled fragments.",
   "- Questions are only what the founder must decide or reveal (target user, platform, budget, advantage): at most 3, each about a DIFFERENT decision — never ask two questions that amount to the same thing.",
-  'Respond with ONE JSON object and NOTHING else: {"headline":"one-sentence verdict for the founder","verdict":"go|caution|stop","featurePlan":[{"action":"add|cut|keep","feature":"...","why":"...","sources":[1]}],"disagreements":[{"topic":"...","sides":[{"agent":"specialist label","view":"..."},{"agent":"specialist label","view":"..."}]}],"questions":["..."]}',
+  'Respond with ONE JSON object and NOTHING else: {"headline":"one-sentence verdict for the founder","verdict":"go|caution|stop","pitch":"2-3 sentence pitch","featurePlan":[{"action":"add|cut|keep","feature":"...","why":"...","sources":[1]}],"disagreements":[{"topic":"...","sides":[{"agent":"specialist label","view":"..."},{"agent":"specialist label","view":"..."}]}],"questions":["..."]}',
 ].join("\n");
 
 /**
@@ -188,10 +197,16 @@ function sanitizeClaims(raw: unknown, valid: Set<number>, max = 4): IdeaReviewCl
 function sanitizeFeatures(raw: unknown, valid: Set<number>, max = 4): IdeaReviewFeature[] {
   if (!Array.isArray(raw)) return [];
   const out: IdeaReviewFeature[] = [];
+  const seen = new Set<string>();
   for (const entry of raw) {
     const o = (entry ?? {}) as { action?: unknown; feature?: unknown; why?: unknown; sources?: unknown };
     const feature = cleanText(o.feature, 260);
     if (feature.length < 3) continue;
+    // Dedupe by normalised name — the lead sometimes repeats a cut/add row
+    // ("Cut: Massive character library" twice). First occurrence wins.
+    const key = feature.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    if (seen.has(key)) continue;
+    seen.add(key);
     out.push({
       action: normAction(o.action),
       feature,
@@ -470,6 +485,8 @@ function failReason(err: unknown): string {
 type MergedReview = {
   headline: string;
   verdict: IdeaReviewVerdict;
+  /** Lead-written 2-3 sentence pitch ("" when the lead call failed). */
+  pitch: string;
   featurePlan: IdeaReviewFeature[];
   disagreements: IdeaReviewDisagreement[];
   questions: string[];
@@ -517,6 +534,7 @@ function fallbackMerge(
         ? "The review panel returned no reviews."
         : `Panel split: ${split.join(", ")}${missedNote} — see the plan below.`,
     verdict,
+    pitch: "",
     featurePlan,
     disagreements: [],
     questions,
@@ -528,7 +546,8 @@ async function synthesise(
   agents: IdeaReviewAgentResult[],
   registry: SourceRegistry,
   ctx: RunCtx,
-  missed: { label: string; reason: string }[] = []
+  missed: { label: string; reason: string }[] = [],
+  prior: IdeaReviewAnswer[] = []
 ): Promise<MergedReview> {
   const valid = new Set(registry.all().map((s) => s.id));
 
@@ -556,11 +575,20 @@ async function synthesise(
     .join("\n\n")
     .slice(0, 3600);
 
+  const priorLines = prior
+    .map((a) => `- Q: ${cleanText(a.question, 240)} → A: ${cleanText(a.answer, 600)}`)
+    .join("\n")
+    .slice(0, 2400);
   const userContent = [
     `Idea: ${cand.title}${cand.category ? ` — ${cand.category}` : ""}`,
     `Pitch: ${(cand.pitch || "(no pitch yet)").slice(0, 400)}`,
+    priorLines
+      ? `FOUNDER ANSWERS ALREADY ON RECORD (settled facts — keep the plan, pitch and features aligned with them; never re-ask these):\n${priorLines}`
+      : "",
     `Specialist reviews:\n${brief}`,
-  ].join("\n\n");
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 
   const attempt = await logAiUsage({
     userId: ctx.userId,
@@ -607,6 +635,7 @@ async function synthesise(
     return {
       headline: cleanText(j.headline, 500) || merged.headline,
       verdict: normVerdict(j.verdict ?? merged.verdict),
+      pitch: cleanText(j.pitch, 700),
       featurePlan,
       disagreements: sanitizeDisagreements(j.disagreements),
       questions: questions.length ? questions : merged.questions,
@@ -637,10 +666,33 @@ export async function runIdeaReview(
     missed: [],
   };
 
+  // Answers from an earlier run are settled facts for this run too — a re-run
+  // must never erase what the founder already decided (and the revision
+  // numbering continues instead of resetting to 1).
+  const prior: IdeaReviewAnswer[] = (opts.priorAnswers ?? [])
+    .map((a) => ({
+      question: cleanText(a?.question, 300),
+      answer: cleanText(a?.answer, 800),
+    }))
+    .filter((a) => a.question.length >= 5 && a.answer.length >= 1);
+  const priorFact = prior.length
+    ? `FOUNDER ANSWERS ALREADY ON RECORD (settled facts — the plan, features and pitch must follow them, and questions must not re-ask them): ${prior
+        .map((a) => `Q: ${a.question} → A: ${a.answer}`)
+        .join(" | ")
+        .slice(0, 1300)}`
+    : "";
+  const panelCand: IdeaCandidate = priorFact
+    ? { ...cand, facts: [priorFact, ...(cand.facts ?? [])] }
+    : cand;
+  const revision =
+    typeof opts.priorRevision === "number" && opts.priorRevision > 0
+      ? opts.priorRevision + 1
+      : 1;
+
   opts.onProgress?.("Spinning up the review panel — five specialists…");
   // Bounded concurrency 3: five simultaneous reasoning calls made the provider
   // gateway slower (timeouts + empty responses), 3 keeps each call healthy.
-  const results = (await mapLimit(LENSES, 3, (lens) => runLens(lens, cand, ctx))).filter(
+  const results = (await mapLimit(LENSES, 3, (lens) => runLens(lens, panelCand, ctx))).filter(
     (x): x is IdeaReviewAgentResult => !!x
   );
 
@@ -664,7 +716,7 @@ export async function runIdeaReview(
     state: "analysing",
     note: "Merging the panel into one plan…",
   });
-  const merged = await synthesise(cand, results, registry, ctx, ctx.missed);
+  const merged = await synthesise(panelCand, results, registry, ctx, ctx.missed, prior);
   opts.onAgent?.({
     id: "lead",
     label: "Lead synthesis",
@@ -683,12 +735,14 @@ export async function runIdeaReview(
     generatedAt: new Date().toISOString(),
     headline: merged.headline,
     verdict: merged.verdict,
+    ...(merged.pitch ? { pitch: merged.pitch } : {}),
     agents: results,
     featurePlan: merged.featurePlan,
     disagreements: merged.disagreements,
     questions: merged.questions,
     sources,
-    revision: 1,
+    revision,
+    ...(prior.length > 0 ? { answers: prior } : {}),
     ...(ctx.missed.length > 0 ? { missed: ctx.missed } : {}),
   };
 }
@@ -703,11 +757,12 @@ const REVISE_SYSTEM = [
   "Rules:",
   "- The founder answers are now facts: build the plan around them (target user, platform, budget, advantage).",
   "- Never invent numbers, app names, quotes or facts beyond the existing review. Keep [n] source citations when you reuse evidence.",
-  "- featurePlan: the revised recommended MVP scope, at most 6 entries (add/cut/keep), ordered most-important first.",
+  "- featurePlan: the revised recommended MVP scope, at most 6 entries (add/cut/keep), ordered most-important first; never list the same feature twice.",
+  "- pitch: rewrite the 2-3 sentence product pitch so it reflects the answers (what it is, who it is for, why it wins, how it makes money) — real prose, not labelled fragments.",
   "- changes: 1-4 short bullets naming what changed because of the answers (e.g. 'Target = parents → added child-mode').",
   "- questions: only NEW questions the answers did not cover (usually 0-2). Never repeat a question that was answered.",
   "- disagreements: keep only disagreements that still stand given the answers; an empty array is fine.",
-  'Respond with ONE JSON object and NOTHING else: {"headline":"...","verdict":"go|caution|stop","featurePlan":[{"action":"add|cut|keep","feature":"...","why":"...","sources":[1]}],"disagreements":[{"topic":"...","sides":[{"agent":"...","view":"..."},{"agent":"...","view":"..."}]}],"changes":["..."],"questions":["..."]}',
+  'Respond with ONE JSON object and NOTHING else: {"headline":"...","verdict":"go|caution|stop","pitch":"updated 2-3 sentence pitch","featurePlan":[{"action":"add|cut|keep","feature":"...","why":"...","sources":[1]}],"disagreements":[{"topic":"...","sides":[{"agent":"...","view":"..."},{"agent":"...","view":"..."}]}],"changes":["..."],"questions":["..."]}',
 ].join("\n");
 
 function sanitizeChanges(raw: unknown, max = 5): string[] {
@@ -776,10 +831,13 @@ export async function reviseIdeaReview(
     .map((a) => `- ${a.label} (${a.verdict}): ${a.summary.slice(0, 180)}`)
     .join("\n")
     .slice(0, 1400);
-  const answerLines = answers
+  // Every answer on record (carried from earlier runs + the new ones) is a
+  // fact for the re-plan — a revise must never forget an earlier answer.
+  const allAnswers = [...(prev.answers ?? []), ...answers];
+  const answerLines = allAnswers
     .map((a) => `Q: ${a.question.slice(0, 200)}\nA: ${a.answer.slice(0, 600)}`)
     .join("\n\n")
-    .slice(0, 2400);
+    .slice(0, 2800);
 
   const userContent = [
     `Idea: ${cand.title}${cand.category ? ` — ${cand.category}` : ""}`,
@@ -851,6 +909,7 @@ export async function reviseIdeaReview(
     answers: [...(prev.answers ?? []), ...answers],
     changes: sanitizeChanges(j.changes, 5),
     headline: cleanText(j.headline, 500) || prev.headline,
+    pitch: cleanText(j.pitch, 700) || prev.pitch,
     verdict: normVerdict(j.verdict ?? prev.verdict),
     featurePlan: leadFeatures.length ? leadFeatures : prev.featurePlan,
     disagreements: Array.isArray(j.disagreements)

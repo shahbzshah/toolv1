@@ -82,9 +82,6 @@ const AUDIENCE_Q =
   /(^who\b|\bwho\b|\btarget (?:user|audience|customer|segment|market)\b|\bprimary (?:user|audience|customer)\b|\baudience\b|\bfor whom\b|\bwhich (?:users|people|customers)\b|\bcustomer (?:segment|base)\b|\bpersona\b|\bpaying (?:user|customer)\b)/i;
 const MONEY_Q =
   /\b(monet\w*|pric\w*|pay|pays|paying|payment\w*|paywall|revenue|subscri\w*|tier\w*|charge\w*|earn\w*|upsell|credits?|in-app|iap|how much|free vs|paid|ads?|make money|business model|willing to pay)\b/i;
-/** Strong pricing vocabulary in an answer — used when the question wording is loose. */
-const PRICING_TEXT =
-  /\b(subscri\w*|paywall|credit packs?|credit\b|freemium|free trial|tier\w*|per month|\/mo\b|per shop|per seat|pricing|price point|monet\w*|ksh\s?\d|usd\s?\d|\$\s?\d|€\s?\d|£\s?\d)\b/i;
 /** Questions that are about the audience, not the money ("Who is the paying user?"). */
 const AUDIENCE_ONLY_Q =
   /^(?:who\b|which (?:users|people|customers)\b|\btarget (?:user|audience|customer|segment)\b)/i;
@@ -92,45 +89,165 @@ const AUDIENCE_ONLY_Q =
 const ASKS_HOW_THEY_PAY =
   /\b(how much|pric\w*|paywall|subscri\w*|tier\w*|charge\w*|cost|model|plan|fee)\b/i;
 
-/** Pick the founder answer that decides `topic` (latest answer wins). */
+/** Strong pricing / monetisation vocabulary in an answer sentence. */
+const MONEY_STRONG =
+  /\b(monet\w*|paywall|subscri\w*|credit packs?|credit\b|freemium|free trial|tiers?|pricing|price|priced|paid (?:plan|tier)s?|premium (?:characters?|tier|plan|features?|chats?)|in-app|iap|upsell|per month|\/mo\b|per shop|per seat|per user|willing to pay|ad-supported|ads?-free|revenue|charge per|one-?time (?:purchase|unlock|payment))\b/i;
+/**
+ * Launch budget / spend — money the founder puts IN, never the pricing model.
+ * Previously "What's your launch budget?" answers landed in MONETIZATION
+ * because a KSh amount matched the pricing regex.
+ */
+const BUDGET_ANY =
+  /\b(launch budget|budget|marketing (?:spend|budget)|spend (?:on|\() ?(?:launch|ads|marketing|growth|promotion)|how much (?:can|will|do|are you|would you)\b[^?]*\b(?:spend|invest|afford|put in)|runway|out-of-pocket|bootstrap(?:ping)? (?:cost|budget)|startup costs?|can afford)\b/i;
+/** Audience vocabulary in an answer sentence. */
+const AUDIENCE_TEXT =
+  /\b(consumer|consumers|user|users|chatters?|audience|customers?|shops?|kiosks?|merchants?|sellers?|buyers?|students?|parents?|professionals?|teams?|creators?|gamers?|fans?|people|millennials?|gen ?z|teens?|small (?:business|shops?)|smbs?|niche|persona|demographic)\b/i;
+
+/** Split an answer into sentences / clauses (abbreviations like e.g. kept). */
+function splitSentences(text: string): string[] {
+  const t = String(text ?? "")
+    .replace(/\s+/g, " ")
+    .replace(/\b(e\.g|i\.e|etc|vs|eg|ie)\./gi, "$1\u0000")
+    .trim();
+  if (!t) return [];
+  return t
+    .split(/(?:[.!?]\s+)|(?:\s*[;\n]\s*)/)
+    .map((s) => s.replace(/\u0000/g, ".").trim())
+    .filter((s) => s.length > 0);
+}
+
+function pickSentences(
+  text: string,
+  test: (s: string) => boolean,
+  max = 2
+): string {
+  return splitSentences(text)
+    .filter(test)
+    .slice(0, max)
+    .join(" ")
+    .trim();
+}
+
+type CleanAnswer = { q: string; ans: string };
+
+/**
+ * Pick the founder answer content that decides `topic` (latest wins), by
+ * MEANING rather than position:
+ *  - never reads a launch-budget answer as monetisation;
+ *  - when the founder packed several decisions into one answer, keeps only
+ *    the audience-flavoured (or money-flavoured) sentences.
+ */
 export function answerForTopic(
   answers: IdeaReviewAnswer[] | undefined,
   topic: "audience" | "money"
 ): string | null {
-  const list = [...(answers ?? [])].reverse();
+  const list: CleanAnswer[] = [...(answers ?? [])]
+    .map((a) => ({
+      q: String(a?.question ?? "").replace(/\s+/g, " ").trim(),
+      ans: String(a?.answer ?? "").replace(/\s+/g, " ").trim(),
+    }))
+    .filter((a) => a.q && a.ans)
+    .reverse(); // latest first
+
   if (topic === "audience") {
-    const matches: { q: string; ans: string }[] = [];
-    for (const a of list) {
-      const q = String(a?.question ?? "").replace(/\s+/g, " ").trim();
-      const ans = String(a?.answer ?? "").replace(/\s+/g, " ").trim();
-      if (!q || !ans) continue;
-      if (AUDIENCE_Q.test(q)) matches.push({ q, ans });
+    // 1. Answers to audience questions (target-user preferred over "paying user").
+    const audienceAnswers = list.filter(
+      (a) => AUDIENCE_Q.test(a.q) && !BUDGET_ANY.test(a.q)
+    );
+    const ordered = [
+      ...audienceAnswers.filter((a) => !/\bpaying\b/i.test(a.q)),
+      ...audienceAnswers.filter((a) => /\bpaying\b/i.test(a.q)),
+    ];
+    for (const a of ordered) {
+      if (!MONEY_STRONG.test(a.ans)) return a.ans;
+      // Multi-part answer: keep the audience sentences, drop the paywall part.
+      const picked = pickSentences(
+        a.ans,
+        (s) => AUDIENCE_TEXT.test(s) && !MONEY_STRONG.test(s) && !BUDGET_ANY.test(s),
+        2
+      );
+      if (picked) return picked;
+      const kept = splitSentences(a.ans)
+        .filter((s) => !MONEY_STRONG.test(s) && !BUDGET_ANY.test(s))
+        .join(" ");
+      return kept || a.ans;
     }
-    if (matches.length === 0) return null;
-    // Prefer the target-user answer over a "who is the paying user?" one.
-    const preferred = matches.find((m) => !/\bpaying\b/i.test(m.q)) ?? matches[0];
-    return preferred.ans;
+    // 2. No audience question: audience sentences from any non-budget answer.
+    for (const a of list) {
+      if (BUDGET_ANY.test(a.q)) continue;
+      const picked = pickSentences(
+        a.ans,
+        (s) => AUDIENCE_TEXT.test(s) && !MONEY_STRONG.test(s) && !BUDGET_ANY.test(s),
+        2
+      );
+      if (picked) return picked;
+    }
+    return null;
   }
-  // Money, pass 1: the question itself is about pricing/payment.
+
+  // --- money ---
+  // 1. Answers to monetisation questions — never a launch-budget question.
   for (const a of list) {
-    const q = String(a?.question ?? "").replace(/\s+/g, " ").trim();
-    const ans = String(a?.answer ?? "").replace(/\s+/g, " ").trim();
-    if (!q || !ans) continue;
-    if (!MONEY_Q.test(q)) continue;
-    // "Who is the paying user?" is an audience question unless it asks how they pay.
-    if (AUDIENCE_ONLY_Q.test(q) && !ASKS_HOW_THEY_PAY.test(q)) continue;
-    return ans;
+    if (BUDGET_ANY.test(a.q)) continue;
+    if (AUDIENCE_ONLY_Q.test(a.q) && !ASKS_HOW_THEY_PAY.test(a.q)) continue;
+    if (!MONEY_Q.test(a.q)) continue;
+    return a.ans;
   }
-  // Money, pass 2: the answer clearly names a pricing model even though its
-  // question was worded loosely (e.g. "What would fans pay for?" / "What
-  // should the first test look like?").
+  // 2. Any answer sentence that names a pricing model, skipping budget talk
+  // (and discounting budget-question answers entirely).
   for (const a of list) {
-    const q = String(a?.question ?? "").replace(/\s+/g, " ").trim();
-    const ans = String(a?.answer ?? "").replace(/\s+/g, " ").trim();
-    if (!q || !ans) continue;
-    if (PRICING_TEXT.test(ans)) return ans;
+    if (BUDGET_ANY.test(a.q)) continue;
+    const picked = pickSentences(
+      a.ans,
+      (s) => MONEY_STRONG.test(s) && !BUDGET_ANY.test(s),
+      2
+    );
+    if (picked) return picked;
   }
   return null;
+}
+
+function lowerFirst(s: string): string {
+  const t = s.trim();
+  if (!t) return t;
+  // Keep acronyms like "AI", "SMB" intact.
+  if (/^[A-Z]{2,}/.test(t)) return t;
+  return t.charAt(0).toLowerCase() + t.slice(1);
+}
+
+function stripEnd(s: string): string {
+  return s.trim().replace(/[.!?]+$/u, "").trim();
+}
+
+/**
+ * Deterministic fallback pitch when the review has no lead-written pitch
+ * (older stored reviews): proper sentences instead of raw "Target user: …"
+ * labels.
+ */
+function composePitch(
+  headline: string,
+  features: string[],
+  targetAudience: string | null,
+  monetization: string | null
+): string {
+  const out: string[] = [];
+  const h = headline.trim();
+  if (h) out.push(/[.!?]$/.test(h) ? h : `${h}.`);
+  if (targetAudience) out.push(`It is built for ${lowerFirst(stripEnd(targetAudience))}.`);
+  if (features.length) {
+    out.push(`The first release covers ${features.map(stripEnd).join("; ")}.`);
+  }
+  if (monetization) {
+    const m = lowerFirst(stripEnd(monetization));
+    // "monetise with …" / "charge …" read better after "It plans to", while
+    // noun phrases ("subscription tiers …") read better after "It makes money with".
+    out.push(
+      /^(?:monetis|monetiz|charg|earn|sell|run|use|pay|test|offer)/i.test(m)
+        ? `It plans to ${m}.`
+        : `It makes money with ${m}.`
+    );
+  }
+  return out.join(" ");
 }
 
 export type ReviewSpec = {
@@ -176,13 +293,12 @@ export function reviewToSpec(review: IdeaReview | null | undefined): ReviewSpec 
   const targetAudience = answerForTopic(answers, "audience");
   const monetization = answerForTopic(answers, "money");
 
-  const pitchLines = [
-    headline || `Team-reviewed plan (revision ${revision}).`,
-    features.length ? `MVP: ${features.join("; ")}.` : "",
-    targetAudience ? `Target user: ${targetAudience}` : "",
-    monetization ? `Monetization: ${monetization}` : "",
-  ].filter(Boolean);
-  const pitch = pitchLines.join("\n\n").slice(0, 1600);
+  // The lead writes a real 2-3 sentence pitch; older stored reviews fall back
+  // to a sentence-composed one (never raw "Target user: …" labels).
+  const written = typeof review.pitch === "string" ? review.pitch.replace(/\s+/g, " ").trim() : "";
+  const pitch = (
+    written || composePitch(headline, features, targetAudience, monetization)
+  ).slice(0, 1600);
 
   const lines: string[] = [];
   lines.push(
@@ -191,6 +307,7 @@ export function reviewToSpec(review: IdeaReview | null | undefined): ReviewSpec 
     ).toUpperCase()})`
   );
   lines.push(`Headline: ${headline || "(none)"}`);
+  if (written) lines.push(`Pitch: ${oneLine(written, 600)}`);
   if (Array.isArray(review.changes) && review.changes.length > 0) {
     lines.push("What changed in this revision:");
     for (const c of review.changes.slice(0, 6)) lines.push(`- ${oneLine(c, 300)}`);
