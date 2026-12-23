@@ -194,6 +194,7 @@ export async function inlineHtmlAssets(html: string, apiKey?: string): Promise<s
       out = out.split(src).join(dataUri);
     }
 
+    out = out.replace(/<img\b(?![^>]*\balt\s*=)[^>]*>/gi, m => m.replace(/\/?>$/, a => ` alt=""${a}`));
     out = out.includes("</body>")
       ? out.replace(/<\/body>/i, `${WORKER_MARKER}</body>`)
       : `${out}${WORKER_MARKER}`;
