@@ -126,6 +126,14 @@ check("7a SQLite local cache does not cause a database-differs error", !dukaRepo
 check("7b dirty FOLDER_STRUCTURE errors carry host + speech violations", dukaReport.issues.filter((i) => i.type === "lock" && i.docs.includes("FOLDER_STRUCTURE")).length === 2);
 const cleanDuka = checkRepairCandidate({ kind: "FOLDER_STRUCTURE", content: cleanFolder, locked: LOCKED, docs: dukaDocs, idea, techDecisionsRaw: RAW });
 check("7c clean replacement shrinks errors and is accepted", cleanDuka.ok && dukaReport.issues.filter((i) => i.severity === "blocking").length > 0);
+// Convergence: after the dirty FOLDER_STRUCTURE is replaced, the audit has 0 errors.
+const afterFixDocs = dukaDocs.map((d) => (d.kind === "FOLDER_STRUCTURE" ? { ...d, content: cleanFolder } : d));
+const afterFixReport = checkConsistency({ docs: afterFixDocs, idea, techDecisionsRaw: RAW });
+check("7d after clean FOLDER_STRUCTURE repair the audit has 0 blocking errors", afterFixReport.issues.filter((i) => i.severity === "blocking").length === 0);
+// Convergence: a candidate that fixes one value but adds another is rejected (audit only shrinks).
+const partialFolder = "# Folder Structure\n\nHosting: EAS. Frontend: React Native + Expo. Database: PostgreSQL via Supabase. Speech: Cloud STT/TTS (Google Cloud).\n";
+const partialCheck = checkRepairCandidate({ kind: "FOLDER_STRUCTURE", content: partialFolder, locked: LOCKED, docs: dukaDocs, idea, techDecisionsRaw: RAW });
+check("7e partial fix that swaps On-device STT for cloud STT is rejected against speech None", !partialCheck.ok && partialCheck.violations.some((v) => v.key === "speech"));
 
 console.log(fails === 0 ? "\nALL PASS" : `\n${fails} FAILED`);
 if (fails > 0) process.exit(1);

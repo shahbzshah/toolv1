@@ -590,8 +590,12 @@ export async function generateDocForIdea(
             retryCheck.violations,
             retryCheck.newAuditErrors
           );
+          const telemetry = attemptSummary([
+            ...result.attempts,
+            ...retry.attempts,
+          ]);
           throw new Error(
-            `Repair rejected for ${kind} (not saved — previous version kept): ${whyAgain}`
+            `Repair rejected for ${kind} (not saved — previous version kept): ${whyAgain} [attempts: ${telemetry}]`
           );
         }
         console.info(`[docgen] repair retry ok kind=${kind}`);
@@ -613,7 +617,19 @@ export async function generateDocForIdea(
     return { id: doc.id, kind: doc.kind, content: doc.content, durationMs: result.durationMs };
   } catch (err) {
     const message = err instanceof Error ? err.message : "Generation failed.";
-    await markDocGeneration(ideaId, kind, "failed", message);
+    // A doc that already failed in a previous Fix run gets the repeat marker
+    // + the previous reason, so the UI/report names both failures.
+    const repeated =
+      opts.repair && prev?.status === "failed"
+        ? `Repeated failure across Fix runs (previous: ${String(
+            prev.error ?? "unknown"
+          ).slice(0, 240)}): `
+        : "";
+    const finalMessage = `${repeated}${message}`;
+    await markDocGeneration(ideaId, kind, "failed", finalMessage);
+    if (repeated && !(err instanceof AIConfigError)) {
+      throw new Error(finalMessage);
+    }
     throw err;
   }
 }
@@ -793,21 +809,25 @@ export async function generateDocContent(
     };
   }
   console.error(`[docgen] failed kind=${kind} attempts=${attempts.length} ${summary}`);
+  const telemetry = ` [attempts: ${summary}]`;
   // Every attempt errored at the transport/API level — surface the real error
-  // (401/404/429 mapping in aiErrorMessage depends on it).
+  // (401/404/429 mapping in aiErrorMessage depends on it) with telemetry so a
+  // repeated failure is diagnosable in the UI/report.
   if (
     ladder.firstError &&
     attempts.every((a) => a.outcome === "error" || a.outcome === "empty")
   ) {
-    throw ladder.firstError;
+    throw new Error(`${ladder.firstError.message}${telemetry}`);
   }
   if (attempts.some((a) => a.outcome === "stub")) {
-    throw new Error(`The AI returned a truncated document (${ladder.lastWords} words).`);
+    throw new Error(
+      `The AI returned a truncated document (${ladder.lastWords} words).${telemetry}`
+    );
   }
   throw new Error(
     `The AI returned no usable text after ${attempts.length} attempts (finish_reason=${
       ladder.lastFinish ?? "none"
-    }).`
+    }).${telemetry}`
   );
 }
 

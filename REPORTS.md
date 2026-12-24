@@ -1140,3 +1140,68 @@ battery re-run — all ALL PASS.
 
 **Commit**: see git log (R5-T2).
 
+---
+
+## Round 5 — TASK 3: Convergence + repeated-failure telemetry (2026-12-24)
+
+**Root cause**
+- A repair that failed on a doc reported only the raw error (or the abort text) with no attempt
+  telemetry; a doc failing again on the next Fix run looked identical to the first failure, so the
+  UI/report could not show that it failed twice or why.
+- Convergence also depended on the candidate being rejected when it did not shrink the audit; that
+  guard now exists (R5-T2), and the repair ladder now completes within budget (R5-T1).
+
+**Fix**
+- `src/lib/docgen.ts`
+  - `generateDocContent` appends the shared `attemptSummary()` telemetry to every failure path
+    (`… [attempts: #1 error finish=… usage=… content=… reasoning=… note="…"; …]`), including the
+    transport/timeout error, truncated-doc and no-usable-text errors.
+  - `generateDocForIdea` (repair only) reads the previous `DocGeneration` row (`status`, `error`,
+    `attempts`): when the previous run **also failed**, the new failure message is prefixed
+    `Repeated failure across Fix runs (previous: <previous reason>): …` and rethrown, and the
+    combined reason is persisted on `DocGeneration.error` — the Fix card (`Failed: KIND — reason`),
+    the Docs/Export failure reporting and the pack status all surface the exact reason plus attempt
+    telemetry for the repeated failure.
+  - Validation rejection (`Repair rejected for KIND (not saved — previous version kept): …`) also
+    carries the combined attempt telemetry, so a doc that cannot satisfy the lock is named with
+    its violations instead of being saved.
+- No schema change: the existing `DocGeneration.error` / `attempts` columns carry the telemetry.
+
+**Files**: `src/lib/docgen.ts`, `scripts/docgen-recovery-test.mjs`, `scripts/repair-guard-test.mjs`,
+`REPORTS.md`.
+
+**Tests**: `npx tsc --noEmit` exit 0. `repair-guard-test` ALL PASS (new: convergence — clean
+FOLDER_STRUCTURE repair leaves 0 blocking errors on the Duka-shaped doc set; a partial fix that
+swaps On-device STT for cloud STT is rejected under speech None). `docgen-recovery-test` ALL PASS
+(new: failure telemetry appended + repeated failure marker + combined telemetry in the validation
+rejection). Full battery re-run (incl. new `test:repair`) — all ALL PASS.
+
+**Live-test steps for Ziggy**
+1. Duka Docs → **Fix now** once: errors only shrink or clear (a locked-stack violation or new audit
+   error rejects the candidate, retries once with the violation named, and never overwrites the
+   doc); audit converges to 0 errors + ≤1 grouped endpoint info; docs stay 18/18.
+2. Click Fix now again if needed: any doc that failed both runs is reported as
+   `Failed: KIND — Repeated failure across Fix runs (previous: …): … [attempts: …]` with the exact
+   finish_reason/usage/reasoning telemetry per attempt.
+3. Export contradiction count matches the audit.
+
+**Commit**: see git log (R5-T3).
+
+---
+
+## Round 5 — final summary (2026-12-24)
+
+- Commits (main, pushed):
+  - R5-T1 — Repair timeout fits the ladder: 285s repair budget inside the 300s route, compact+16k
+    first attempt 180s + 105s second for normal kinds, split-from-attempt-1 for long kinds,
+    `ladderCallTimeout` shares the remaining budget across split parts
+  - R5-T2 — Repair prompt hard-enforces locked decisions: locked decisions verbatim + audit-derived
+    forbidden-as-choice list; pre-save candidate guard (detector violations + new audit errors),
+    one retry with the violation named, never saves a violating/new-error doc
+  - R5-T3 — Convergence + repeated-failure telemetry: per-attempt telemetry appended to failures,
+    `Repeated failure across Fix runs` with previous reason persisted/surfaced in UI/report
+- No schema changes, no migrations, no UI redesign, no new features, no secrets.
+- Not verifiable from this machine (no prod DB / AI key): Ziggy retests Duka **Fix now** once —
+  ARCHITECTURE + BUILD_GUIDE complete, no new errors appear, audit 0 errors + ≤1 grouped info,
+  docs stay 18/18.
+
