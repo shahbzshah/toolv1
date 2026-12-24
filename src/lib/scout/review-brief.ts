@@ -15,6 +15,17 @@ import type { IdeaReview, IdeaReviewAnswer } from "./types";
  * fallback feature path turned scan tags into the MVP checklist ("google play",
  * "ai app", "mobile", "ai").
  */
+export type DraftIdea = {
+  features: string[];
+  pitch?: string;
+  targetAudience?: string;
+  monetization?: string;
+};
+
+/** Filler / template phrases ("generic template text") are never a feature. */
+const TEMPLATE_FEATURE_RE =
+  /^(?:a |an |the )?(?:generic|template|placeholder|example|sample|dummy|lorem ipsum)\b/i;
+
 const TAG_WORDS = new Set([
   "ai", "app", "apps", "application", "mobile", "android", "ios", "web", "web app",
   "google play", "play store", "app store", "mobile app", "ai app", "ai tool",
@@ -24,7 +35,34 @@ const TAG_WORDS = new Set([
   "education", "health", "finance", "entertainment", "other", "misc", "unknown",
   "signal", "idea", "trend", "launch", "show hn", "github", "reddit",
   "hacker news", "chatbot", "gpt", "chatgpt", "llm", "openai",
+  // Crawler source labels / feed words — never a product feature (the Dardo
+  // HN project shipped "hackernews" as an MVP feature because the spaced form
+  // was listed but the single-word source key was not).
+  "hackernews", "hn", "showhn", "producthunt", "product hunt", "github trending",
+  "github repo", "repository", "indiehackers", "indie hackers", "techcrunch",
+  "the verge", "wired", "angellist", "lobsters", "news", "forum", "thread",
+  "digest", "crawler", "feed", "source", "trending", "open source", "opensource",
+  "awesome list", "release", "changelog", "template", "template text", "generic",
 ]);
+
+const TAG_COMPACT = new Set(
+  [...TAG_WORDS].map((w) => w.replace(/[^a-z0-9]/g, "")).filter(Boolean)
+);
+
+/** Engine source keys/labels that must never become a feature. */
+const SOURCE_LABEL_COMPACT = new Set([
+  "hackernews", "showhn", "hn", "producthunt", "github", "githubtrending",
+  "reddit", "news", "indiehackers", "techcrunch", "theverge", "wired",
+  "angellist", "appstore", "googleplay", "playstore", "lobsters", "appstore",
+]);
+
+/** True when the string is just a crawler source label (hackernews, github…). */
+export function isSourceLabel(raw: unknown): boolean {
+  const compact = String(raw ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+  return compact.length > 0 && SOURCE_LABEL_COMPACT.has(compact);
+}
 
 /** True when a string reads like a tag/category label, not a feature. */
 export function isTagLikeFeature(raw: unknown): boolean {
@@ -35,6 +73,19 @@ export function isTagLikeFeature(raw: unknown): boolean {
     .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
   if (t.length < 4) return true;
   if (TAG_WORDS.has(t)) return true;
+  if (TEMPLATE_FEATURE_RE.test(t)) return true;
+  // Space/punctuation-insensitive match: "Hacker News", "hacker_news" and
+  // "hackernews" are the same label.
+  const compact = t.replace(/[^a-z0-9]/g, "");
+  if (TAG_COMPACT.has(compact)) return true;
+  if (isSourceLabel(t)) return true;
+  if (
+    /^(generic template|template text|template|placeholder|example feature|feature one|feature two)$/i.test(
+      t
+    )
+  ) {
+    return true;
+  }
   const words = t.split(/[\s,/&+-]+/).filter(Boolean);
   if (words.length === 1) return TAG_WORDS.has(words[0]) || t.length < 6;
   if (words.length <= 2 && words.every((w) => TAG_WORDS.has(w))) return true;
@@ -57,6 +108,48 @@ export function cleanFeatureList(list: unknown, max = 8): string[] {
     if (out.length >= max) break;
   }
   return out;
+}
+
+const cleanDraftText = (v: unknown): string | undefined => {
+  if (typeof v !== "string") return undefined;
+  const t = v.replace(/\s+/g, " ").trim();
+  return t ? t.slice(0, 1000) : undefined;
+};
+
+/**
+ * Parse a draft reply (fenced ```update / ```json block, or bare JSON object)
+ * into a sanitized DraftIdea. Returns null when nothing usable came back —
+ * source labels and tag noise never survive cleanFeatureList. Pure (no AI
+ * client) so the sanitizer tests can call it directly.
+ */
+export function parseDraftReply(reply: string): DraftIdea | null {
+  const raw = String(reply ?? "");
+  let text = "";
+  const fence = raw.match(/```(?:update|json)?\s*([\s\S]*?)\s*```/i);
+  if (fence) {
+    text = fence[1];
+  } else {
+    const start = raw.indexOf("{");
+    const end = raw.lastIndexOf("}");
+    if (start === -1 || end <= start) return null;
+    text = raw.slice(start, end + 1);
+  }
+  let upd: unknown;
+  try {
+    upd = JSON.parse(text.replace(/,\s*([}\]])/g, "$1"));
+  } catch {
+    return null;
+  }
+  if (!upd || typeof upd !== "object" || Array.isArray(upd)) return null;
+  const obj = upd as Record<string, unknown>;
+  const features = cleanFeatureList(obj.features, 12);
+  if (features.length === 0) return null;
+  return {
+    features,
+    pitch: cleanDraftText(obj.pitch),
+    targetAudience: cleanDraftText(obj.targetAudience),
+    monetization: cleanDraftText(obj.monetization),
+  };
 }
 
 /** Parse an OpportunityReview/EngineReview content column into IdeaReview. */

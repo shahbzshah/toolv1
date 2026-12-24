@@ -6,6 +6,8 @@ import type { PrdScores } from "@/lib/scout/prd";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+// Creation may draft MVP features with the AI (shared refine-draft helper).
+export const maxDuration = 120;
 
 /**
  * POST /api/scout/prd — write a PRD and create the pipeline Project (+ Idea +

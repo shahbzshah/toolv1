@@ -10,6 +10,8 @@
  */
 import { prisma } from "@/lib/db";
 import { inferAppPlatform, type AppPlatform } from "@/lib/platforms";
+import { draftIdeaFromSource } from "@/lib/refine-draft";
+import { sentenceSafeCut } from "@/lib/doc-health";
 import { productName, writePrd, type PrdScores } from "./prd";
 import { cleanFeatureList } from "./review-brief";
 
@@ -41,11 +43,8 @@ export type CreatePrdResult = {
 };
 
 function pitchOf(idea: string): string {
-  const t = String(idea || "").replace(/\s+/g, " ").trim();
-  if (t.length <= 320) return t;
-  const cut = t.slice(0, 320);
-  const dot = cut.lastIndexOf(". ");
-  return dot > 80 ? cut.slice(0, dot + 1) : `${cut.trim()}…`;
+  // Cut on a sentence boundary — a stored pitch is never truncated mid-sentence.
+  return sentenceSafeCut(idea, 320);
 }
 
 /** Deterministic PRD markdown (crawler skeleton, no LLM) for an idea. */
@@ -122,7 +121,27 @@ export async function createPrdProject(args: CreatePrdArgs): Promise<CreatePrdRe
   // guess "Web application"): explicit arg wins, else detect from the idea.
   const platform: AppPlatform | null =
     args.platform !== undefined ? args.platform : inferAppPlatform(ideaText);
-  const features = cleanFeatureList(args.features ?? [], 12);
+  let features = cleanFeatureList(args.features ?? [], 12);
+  let targetAudience = args.targetAudience?.trim() || "";
+  let monetization = args.monetization?.trim() || null;
+  let pitch = pitchOf(ideaText);
+  // Scout/Make-PRD intake: fewer than 4 concrete features (or none) → draft
+  // 6–10 from the item content at creation, same quality as the Play Store
+  // draft. If the draft fails, features stay empty (Draft button in Refine),
+  // never a junk list.
+  if (features.length < 4) {
+    const draft = await draftIdeaFromSource({
+      title,
+      sourceText: [ideaText, args.context].filter(Boolean).join("\n\n"),
+      userId: args.userId,
+    });
+    if (draft) {
+      features = draft.features;
+      if (draft.targetAudience && !targetAudience) targetAudience = draft.targetAudience;
+      if (draft.monetization && !monetization) monetization = draft.monetization;
+      if (draft.pitch) pitch = sentenceSafeCut(draft.pitch, 4000);
+    }
+  }
   const prd = prdMarkdown({
     idea: ideaText,
     name: title,
@@ -131,8 +150,8 @@ export async function createPrdProject(args: CreatePrdArgs): Promise<CreatePrdRe
     scores: args.scores ?? null,
     ownerName: args.ownerName,
     features,
-    targetAudience: args.targetAudience,
-    monetization: args.monetization,
+    targetAudience,
+    monetization: monetization ?? undefined,
     platform,
   });
 
@@ -153,14 +172,16 @@ export async function createPrdProject(args: CreatePrdArgs): Promise<CreatePrdRe
       category: args.category || "from-idea-chat",
       platform,
       status: "refine",
-      preferences: prefs || null,
+      // Keep the source material on the project so the Refine "Draft idea"
+      // button stays available when no draft could be produced at creation.
+      preferences: prefs || `Source brief:\n${ideaText.slice(0, 4000)}`,
       ideas: {
         create: {
           title,
-          pitch: pitchOf(ideaText),
+          pitch,
           features: JSON.stringify(features),
-          targetAudience: args.targetAudience?.trim() || "To be sharpened in Refine",
-          monetization: args.monetization?.trim() || null,
+          targetAudience: targetAudience || "To be sharpened in Refine",
+          monetization: monetization || null,
           status: "approved",
           documents: { create: { kind: "PRD", content: prd } },
         },

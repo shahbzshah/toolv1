@@ -5,30 +5,11 @@ import { requireUser } from "@/lib/auth";
 import { aiErrorMessage, chat, parseJsonLoose } from "@/lib/ai";
 import { completeAiUsage, estimateTokens, logAiUsage } from "@/lib/usage";
 import { cleanFeatureList } from "@/lib/scout/review-brief";
+import { DRAFT_SYSTEM } from "@/lib/refine-draft";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
-
-const DRAFT_SYSTEM = `You are a product strategist. You are given a full AI market analysis of a real Play Store opportunity. Draft the FIRST complete version of the app idea from it.
-
-Output ONLY a fenced JSON block — no other text:
-
-\`\`\`update
-{
-  "features": ["8-12 concrete, specific features — what the app DOES, not vague goals"],
-  "pitch": "2-3 sentence pitch: what it is, who it's for, why it wins",
-  "targetAudience": "specific audience description",
-  "monetization": "concrete monetization model"
-}
-\`\`\`
-
-Rules:
-- Features must be concrete and buildable (e.g. "offline-first task sync via local SQLite" not "great UX").
-- NEVER output bare tags, platforms or categories as features ("ai", "app", "mobile", "android", "google play", "web app", "productivity").
-- If the analysis contains a "TEAM REVIEW" section, that is the panel's revised plan and the founder's answers are authoritative facts: build features, pitch, audience and monetization from it, and ignore any earlier pitch/audience/scope in the analysis that contradicts it.
-- Otherwise, base everything on the analysis: target the weaknesses and gaps it found, keep the strengths.
-- "features" must be the COMPLETE list.`;
 
 /**
  * POST /api/refine/draft — draft the first version of a Hunter idea from its
@@ -76,7 +57,7 @@ export async function POST(req: Request) {
   } catch {
     // ignore
   }
-  if (features.length > 0) {
+  if (cleanFeatureList(features, 12).length >= 4) {
     return NextResponse.json(
       { error: "This idea already has features — refine it in chat instead." },
       { status: 400 }

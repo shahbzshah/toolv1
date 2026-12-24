@@ -10,10 +10,15 @@ import {
 } from "@/lib/scout/review-brief";
 import { cleanIdeaTitle } from "@/lib/ideas/title";
 import { inferAppPlatform } from "@/lib/platforms";
+import { draftIdeaFromSource } from "@/lib/refine-draft";
+import { sentenceSafeCut } from "@/lib/doc-health";
 import type { EngineAnalysis } from "@/lib/engine/sources";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+// Crawler intake may draft features with the AI at creation (same budget as
+// the Play Store draft route).
+export const maxDuration = 120;
 
 function parseAnalysis(raw: string | null): Partial<EngineAnalysis> | null {
   if (!raw) return null;
@@ -86,10 +91,10 @@ export async function POST(
     source.wedge ? `Wedge: ${source.wedge}` : null,
     `Source: ${item.sourceKey} — ${item.url}`,
   ].filter(Boolean);
-  const legacyPitch = (pitchParts.join("\n\n") || item.title).slice(0, 4000);
+  const legacyPitch = sentenceSafeCut(pitchParts.join("\n\n") || item.title, 4000);
   // With a panel review the pitch comes ONLY from the review revision — the
   // old brief text is what the founder answered away from.
-  const pitch = reviewSpec ? reviewSpec.pitch : legacyPitch;
+  let pitch = reviewSpec ? reviewSpec.pitch : legacyPitch;
   // Prefer concrete capability clauses from the AI idea text ("...by adding X,
   // Y, and Z") over keyword tags, which read poorly as MVP features.
   const ideaText = typeof source.idea === "string" ? source.idea : "";
@@ -107,21 +112,52 @@ export async function POST(
     capabilityParts.length >= 2
       ? capabilityParts
       : [source.wedge, ...(Array.isArray(source.tags) ? source.tags : []), ...tags];
-  // Tag-like strings ("google play", "ai app", "mobile", "ai") are never MVP
-  // features — same guard as reviewToSpec.
+  // Tag-like strings ("google play", "ai app", "mobile", "hackernews") are
+  // never MVP features — same guard as reviewToSpec.
   const fallbackFeatures = cleanFeatureList(
     featureSource.filter((f): f is string => typeof f === "string"),
-    8
+    10
   );
   // Review first: add/keep plan entries are the MVP checklist (cuts dropped).
-  const features = reviewSpec ? reviewSpec.features : fallbackFeatures;
+  let features = reviewSpec ? reviewSpec.features : fallbackFeatures;
   // Audience + monetization come from the founder's review answers when the
-  // panel produced them; otherwise fall back to the pre-review brief data.
-  const targetAudience = (reviewSpec?.targetAudience || source.targetUser || "General users")
+  // panel produced them; otherwise from the draft/brief data — never from a
+  // generic "General users" default.
+  let targetAudience = (reviewSpec?.targetAudience || source.targetUser || "")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 500);
-  const monetization = reviewSpec?.monetization?.slice(0, 500) || null;
+  let monetization = reviewSpec?.monetization?.slice(0, 500) || null;
+  // Crawler intake without a review and fewer than 4 real features is junk
+  // (e.g. a wedge + "hackernews") — draft 6–10 concrete features from the item
+  // content at creation, same quality as the Play Store draft. If drafting
+  // fails, land Refine with an EMPTY feature list so the Draft button shows;
+  // junk features are never stored.
+  if (!reviewSpec && features.length < 4) {
+    const draft = await draftIdeaFromSource({
+      title,
+      sourceText: [
+        item.title,
+        item.summary,
+        source.problem ? `Problem: ${source.problem}` : "",
+        source.wedge ? `Wedge: ${source.wedge}` : "",
+        source.idea,
+        item.url,
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
+      userId: auth.user.id,
+    });
+    if (draft) {
+      features = draft.features;
+      if (draft.targetAudience) targetAudience = draft.targetAudience.slice(0, 500);
+      if (draft.monetization) monetization = draft.monetization.slice(0, 500);
+      if (draft.pitch) pitch = sentenceSafeCut(draft.pitch, 4000);
+    } else {
+      features = [];
+    }
+  }
+  if (!targetAudience) targetAudience = "To be sharpened in Refine";
   // With a review, the review brief leads project.preferences (Refine chat,
   // draft-from-analysis and docgen all read it) and the old brief's pitch
   // fields are left out so nothing contradicts the answered plan.

@@ -142,6 +142,60 @@ One section per task: root cause, files changed, commit, tests, live-test steps 
 
 **Tests**: `npx tsc --noEmit` (exit 0); `node scripts/platform-decisions-test.mjs` 29/29 pass.
 
+
+---
+
+## TASK 4 — Crawler intake must not ship junk features (2026-12-24)
+
+**Root cause**
+- The HN adapter tags items `tags: ["hackernews", "show hn"]`. Engine `to-refine` falls back to
+  `[wedge, ...tags]` → `cleanFeatureList`. `isTagLikeFeature` checked an exact `TAG_WORDS` set that
+  had `"hacker news"`/`"show hn"` but not `"hackernews"`; any single word ≥6 chars passed → Dardo's
+  Refine landed with "hackernews" + wedge as its 2 features.
+- `refine/draft` refused whenever `features.length > 0`, so the Draft button never showed; audience
+  fell back to `"General users"`; monetization to `null`; pitch was sliced at 320 chars mid-sentence
+  (`pitchOf`) and 4000 chars (`to-refine`).
+
+**Fix**
+- `src/lib/scout/review-brief.ts`: sanitizer hardened — compact (space/punctuation-insensitive)
+  matching against `TAG_WORDS`, a `SOURCE_LABEL_COMPACT` set + exported `isSourceLabel()` (hackernews,
+  show hn, producthunt, github trending, reddit, techcrunch, indiehackers…), a template/filler
+  rejection regex ("generic template text", "A generic …"), and pure `parseDraftReply()` (fenced or
+  bare JSON, sanitized features, null on junk).
+- `src/lib/refine-draft.ts` (new): shared `draftIdeaFromSource()` + `DRAFT_SYSTEM` (6–10 concrete
+  features, specific audience and monetization derived from the source, no source labels, complete
+  sentence pitch). Returns null on any failure / fewer than 4 real features.
+- `src/app/api/refine/draft/route.ts`: uses the shared prompt; refuses only when ≥4 real (cleaned)
+  features already exist, so a junk list can still be drafted.
+- `src/app/api/engine/items/[id]/to-refine/route.ts`: when there is no panel review and fewer than 4
+  real features, drafts 6–10 from the item content at creation; on draft failure stores an EMPTY
+  feature list (never junk) so the Draft button shows. Audience default `"General users"` removed;
+  pitch via `sentenceSafeCut`; `maxDuration = 120`.
+- `src/lib/scout/project.ts`: `createPrdProject` (scout chat / rooms / Make PRD) drafts features when
+  fewer than 4; audience/monetization filled from the draft; pitch via `sentenceSafeCut`; preferences
+  always kept non-empty so the Draft button stays available. `api/scout/prd` and
+  `api/scout/rooms/[id]/messages` raised to `maxDuration = 120`.
+- `src/app/refine/[projectId]/[ideaId]/page.tsx`: "Draft idea from analysis" shows when features < 4.
+
+**Files**: `src/lib/scout/review-brief.ts`, `src/lib/refine-draft.ts` (new),
+`src/app/api/refine/draft/route.ts`, `src/app/api/engine/items/[id]/to-refine/route.ts`,
+`src/lib/scout/project.ts`, `src/app/api/scout/prd/route.ts`,
+`src/app/api/scout/rooms/[id]/messages/route.ts`, `src/app/refine/[projectId]/[ideaId]/page.tsx`,
+`scripts/feature-sanitize-test.mjs` (new), `package.json`.
+
+**Tests**: `npx tsc --noEmit` (exit 0); `node scripts/feature-sanitize-test.mjs` 20/20 pass;
+`engine-test` 29/29, `stitch-merge-test` 46/46 still pass.
+
+**Commit**: see git log (T4 commit).
+
+**Live-test steps for Ziggy**
+1. Fresh Hacker News item → Send to Refine: features are 6–10 concrete capabilities, none is
+   "hackernews" / "show hn" / "generic template text"; audience + monetization are specific; pitch is
+   full sentences.
+2. Fresh GitHub item → same check.
+3. Force a draft failure (no AI key) → Refine opens with an empty feature list and the "Draft idea
+   from analysis" button visible.
+
 **Commit**: see git log (T3 commit).
 
 **Live-test steps for Ziggy**

@@ -8,6 +8,8 @@ import type { ChatMeta, PoolItem } from "@/lib/scout/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+// Make-PRD creation may draft MVP features with the AI.
+export const maxDuration = 120;
 
 type Send = (obj: unknown) => void;
 

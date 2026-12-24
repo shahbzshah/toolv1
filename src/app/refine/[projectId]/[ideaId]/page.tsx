@@ -1396,8 +1396,9 @@ export default function RefinePage({
             )}
           </Card>
 
-          {/* Draft from analysis */}
-          {idea && idea.features.length === 0 && analysisText && (
+          {/* Draft from analysis — also shown when the feature list is empty
+              or junk (<4), so a failed intake draft never blocks the user. */}
+          {idea && idea.features.length < 4 && analysisText && (
             <div>
               <button
                 onClick={draftFromAnalysis}
