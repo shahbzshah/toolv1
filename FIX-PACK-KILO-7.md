@@ -25,3 +25,8 @@ One click must attempt every missing doc; per-doc timeout uses ladder/split, fai
 Acceptance: fresh project one Finish click → 18/18 or every missing doc named with exact failure, banner == audit missing.
 
 One commit per task, push, REPORTS.md with root causes, tests. Stop/report; Ziggy retests NEW project.
+
+## TASK 5 — Duplicate collapse failed on LinguaTeach (Megah spotted)
+Stitch canvas https://stitch.google.com/projects/10098253900633362637 : 8 screen cards + 1 design system, 7 unique names. "Subscription Paywall" twice: original + updated ($6.99/mo Monthly plan added by lint-fix edit). Edit minted revision, original retained — collapse/retarget did not remove original in Stitch or import. Also all 7 screens exist in Stitch while The Tool imported only 1 — import/sync missed finished screens.
+Fix: import must fetch all canvas screens; duplicate collapse must keep newest revision per screen name in The Tool AND report duplicate in Stitch canvas; lint-fix edit must retarget same screen id, verify no new card minted, if minted then collapse on next sync.
+Acceptance: LinguaTeach Design shows 7 screens, 1 Paywall (updated), counter 7/7.
