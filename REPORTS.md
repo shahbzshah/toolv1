@@ -1079,3 +1079,64 @@ simulation where a split rung fails and the next rung stitches a complete doc). 
 
 **Commit**: see git log (R5-T1).
 
+---
+
+## Round 5 — TASK 2: Repair prompt must hard-enforce locked decisions (2026-12-24)
+
+**Root cause**
+- Round 4's regenerated FOLDER_STRUCTURE introduced NEW audit errors: `Render` vs locked `EAS`
+  and `On-device STT` vs speech `None`. The repair prompt only carried the generic stack/decision
+  blocks — it did not list the exact audit violations as a forbidden-as-choice list, and nothing
+  validated the candidate before `saveDocWithSnapshot()` overwrote the good doc.
+- The speech detector also matched bare `on-device` / `local` (so "on-device local cache" read as
+  on-device STT), which would flag a SQLite-local-cache repair prompt.
+
+**Fix**
+- `src/lib/consistency.ts` — lock issues now carry structured `violation { key, locked, values }`
+  (Render → hosting EAS; On-device STT/TTS → speech None; SQLite primary → database PostgreSQL) for
+  the repair prompt; imports switched to relative `.ts` so the audit/guard are unit-testable.
+- `src/lib/decisions.ts`
+  - `detectLockViolations(content, locked)` — exact detector rule for a candidate document.
+  - Speech patterns tightened: an on-device/local speech term is required for "On-device STT/TTS";
+    bare "on-device local cache" no longer counts as speech; broad pattern matches STT/TTS/
+    speech-to-text/text-to-speech/speech recognition only (plus dismissal rules).
+- `src/lib/audit-fix.ts` — `forbiddenChoicesForKind(issues, kind)` derives the deduped
+  forbidden-as-choice list from the blocking audit issues naming that doc.
+- `src/lib/repair-guard.ts` (new, pure) — `checkRepairCandidate()` runs the detector on the
+  candidate AND compares blocking audit issues before vs after: returns lock violations + any NEW
+  blocking audit error (message multiset) so the candidate only ever shrinks the audit;
+  `describeRepairRejection()` names each violation; `repairForbiddenChoices()` merges audit-issue
+  values with the current doc's own detector violations.
+- `src/lib/docgen.ts`
+  - `buildDocMessages` accepts `repair` / `forbidden` / `repairFeedback` and injects a **HARD LOCK
+    ENFORCEMENT — AUDIT REPAIR** block: locked decisions listed verbatim, an explicit FORBIDDEN AS A
+    CHOICE list (e.g. `Render — FORBIDDEN as the Hosting / deploy choice (locked: EAS)`,
+    `SQLite as the primary/cloud database — only the local/on-device cache is allowed`), and the
+    previous rejected attempt's violations when retrying.
+  - `generateDocForIdea` (repair only) loads the audit context, sends the forbidden list, validates
+    the candidate with `checkRepairCandidate` BEFORE saving, retries once with the violation named
+    as feedback, and if it still violates the lock or adds a new audit error **throws without
+    saving** (previous doc kept).
+
+**Files**: `src/lib/consistency.ts`, `src/lib/decisions.ts`, `src/lib/audit-fix.ts`,
+`src/lib/repair-guard.ts` (new), `src/lib/docgen.ts`, `scripts/repair-guard-test.mjs` (new),
+`scripts/docgen-recovery-test.mjs`, `package.json`, `REPORTS.md`.
+
+**Tests**: `npx tsc --noEmit` exit 0. `repair-guard-test.mjs` (new, `npm run test:repair`) ALL PASS
+(dirty FOLDER_STRUCTURE emits Render + On-device STT violations; forbidden list derived from issues
++ own doc; candidate with violations rejected, clean repair passes and shrinks the audit; candidate
+introducing a new endpoint error rejected; SQLite local cache allowed vs primary SQLite violation;
+endpoint info ≤1 grouped note; Duka SQLite shape has no database false error).
+`docgen-recovery-test` ALL PASS (new guards: hard-lock prompt block + forbidden list, validation
+before save with retry feedback, forbidden choices loaded from audit, attemptSummary fields). Full
+battery re-run — all ALL PASS.
+
+**Live-test steps for Ziggy**
+1. Fix now on Duka: the regenerated FOLDER_STRUCTURE/ARCHITECTURE prompts list locked decisions
+   verbatim plus Render / On-device STT/TTS as forbidden-as-choice.
+2. If a regenerated doc still names a forbidden value or adds a new audit error, it is retried once
+   with the violation named; if it still fails, the doc is not overwritten and the Fix card names it.
+3. No new audit errors appear after Fix; audit errors only shrink.
+
+**Commit**: see git log (R5-T2).
+

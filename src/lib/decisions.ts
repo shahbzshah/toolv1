@@ -183,13 +183,22 @@ const DETECTION_PATTERNS: Record<TechDecisionKey, DetectionPattern[]> = {
     { re: /magic\s*link/i, canonical: "Magic link" },
   ],
   speech: [
-    { re: /on-device|on device|offline speech|local speech|local model/i, canonical: "On-device STT/TTS" },
+    // Speech claims need speech context: "on-device local cache" is not a
+    // speech technology (2026-12-24 false positive). Only an on-device/local
+    // speech term counts as on-device STT/TTS.
+    {
+      re: /\b(?:on-device|on device|offline|local)\s+(?:speech(?:\s+recognition)?|stt|tts|voice(?:\s+(?:input|commands?|recognition))?|speech-to-text|text-to-speech|transcription|whisper)\b/i,
+      canonical: "On-device STT/TTS",
+    },
     { re: /whisper\b/i, canonical: "Whisper (on-device)" },
     // "cloud stt" on its own is NOT the Google value — a doc that just
     // says "cloud STT" names no provider. The Google label needs the word
     // "Google" on the same line, near an STT/TTS/speech word.
     { re: /google cloud[^.\n]{0,40}(stt|tts|speech)/i, canonical: "Cloud STT/TTS (Google Cloud)" },
-    { re: /speech-to-text|text-to-speech|\bstt\b|\btts\b/i, canonical: "Cloud STT/TTS (unspecified provider)" },
+    {
+      re: /speech-to-text|text-to-speech|\bstt\b|\btts\b|\bspeech\s+recognition\b/i,
+      canonical: "Cloud STT/TTS (unspecified provider)",
+    },
   ],
   sync: [
     { re: /offline-first/i, canonical: "Offline-first" },
@@ -606,6 +615,45 @@ export function detectDecisions(
       conflict,
     };
   });
+}
+
+export type LockViolation = {
+  key: TechDecisionKey;
+  label: string;
+  value: string;
+  locked: string;
+};
+
+/**
+ * Values in `content` that disagree with the locked decisions — the exact
+ * check the pre-save repair guard runs on a regenerated document (2026-12-24:
+ * a regenerated FOLDER_STRUCTURE still named Render vs locked EAS and
+ * On-device STT vs speech None).
+ */
+export function detectLockViolations(
+  content: string,
+  locked: TechDecisions
+): LockViolation[] {
+  const out: LockViolation[] = [];
+  const seen = new Set<string>();
+  const detected = detectDecisions(
+    [{ kind: "REPAIR_CANDIDATE", content }],
+    locked
+  );
+  for (const det of detected) {
+    const lockedValue = locked[det.key]?.trim();
+    if (!lockedValue) continue;
+    const label =
+      TECH_DECISION_DEFS.find((d) => d.key === det.key)?.label ?? det.key;
+    for (const value of det.values) {
+      if (valueAgreesWithLock(det.key, value, lockedValue)) continue;
+      const id = `${det.key}|${value}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push({ key: det.key, label, value, locked: lockedValue });
+    }
+  }
+  return out;
 }
 
 // --- DECISIONS.md: rendered deterministically, never by the AI -----------

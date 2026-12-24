@@ -15,7 +15,40 @@
 export type AuditIssueLike = {
   severity: string;
   docs: string[];
+  violation?: { key: string; locked: string; values: string[] };
 };
+
+export type ForbiddenChoice = {
+  value: string;
+  key: string;
+  locked: string;
+};
+
+/**
+ * Non-locked values the audit flagged for a document — the explicit
+ * "forbidden as a choice" list injected into a repair prompt
+ * (e.g. Render vs locked EAS, On-device STT/TTS vs speech None).
+ */
+export function forbiddenChoicesForKind(
+  issues: AuditIssueLike[],
+  kind: string
+): ForbiddenChoice[] {
+  const seen = new Set<string>();
+  const out: ForbiddenChoice[] = [];
+  for (const issue of issues) {
+    if (issue.severity !== "blocking") continue;
+    if (!issue.docs?.includes(kind)) continue;
+    const violation = issue.violation;
+    if (!violation) continue;
+    for (const value of violation.values ?? []) {
+      const id = `${violation.key}|${value}`;
+      if (!value || seen.has(id)) continue;
+      seen.add(id);
+      out.push({ value, key: violation.key, locked: violation.locked });
+    }
+  }
+  return out;
+}
 
 /** Unique doc kinds named by blocking (error) audit issues only. */
 export function fixKindsFor(issues: AuditIssueLike[]): string[] {

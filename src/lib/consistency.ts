@@ -12,7 +12,7 @@ import {
   DOC_KINDS,
   applicableKinds,
   type IdeaLike,
-} from "@/lib/constants";
+} from "./constants.ts";
 import {
   parseTechDecisions,
   detectDecisions,
@@ -21,13 +21,22 @@ import {
   techMentionsIn,
   type TechDecisionKey,
   type TechDecisions,
-} from "@/lib/decisions";
+} from "./decisions.ts";
+
+export type ConsistencyViolation = {
+  key: TechDecisionKey;
+  locked: string;
+  /** Values the document names that disagree with the locked decision. */
+  values: string[];
+};
 
 export type ConsistencyIssue = {
   type: "database" | "endpoints" | "tables" | "lock" | "missing";
   severity: "blocking" | "gap";
   message: string;
   docs: string[];
+  /** Lock issues carry the offending values so repair prompts can forbid them. */
+  violation?: ConsistencyViolation;
 };
 
 export type ConsistencyReport = {
@@ -208,6 +217,7 @@ export function checkConsistency(opts: {
           severity: "blocking",
           message: `${kind} names ${bad.join(", ")} but the locked ${LOCK_LABELS[key]} decision is ${lockedValue}. Regenerate it with the lock applied.`,
           docs: [kind],
+          violation: { key, locked: lockedValue, values: bad },
         });
       }
     }
@@ -218,15 +228,21 @@ export function checkConsistency(opts: {
   // local cache is filtered out by techMentionsIn (PostgreSQL + SQLite local
   // cache is a legit offline-first combo); SQLite claimed as the primary or
   // cloud database survives and flags.
-  const lockedEngine = locked.database ? canonicalEngine(locked.database) : null;
+  const lockedDatabase = locked.database?.trim() ?? "";
+  const lockedEngine = lockedDatabase ? canonicalEngine(lockedDatabase) : null;
   if (lockedEngine) {
     for (const [kind, set] of perDocEngines) {
       if (set.size > 0 && !set.has(lockedEngine)) {
         issues.push({
           type: "lock",
           severity: "blocking",
-          message: `${kind} names ${[...set].join(", ")} but the locked database decision is ${locked.database}. Regenerate it with the lock applied.`,
+          message: `${kind} names ${[...set].join(", ")} but the locked database decision is ${lockedDatabase}. Regenerate it with the lock applied.`,
           docs: [kind],
+          violation: {
+            key: "database",
+            locked: lockedDatabase,
+            values: [...set],
+          },
         });
       }
     }
@@ -244,8 +260,13 @@ export function checkConsistency(opts: {
         issues.push({
           type: "lock",
           severity: "blocking",
-          message: `${kind} names ${foreign.join(", ")} but the locked database decision is ${locked.database}. Regenerate it with the lock applied.`,
+          message: `${kind} names ${foreign.join(", ")} but the locked database decision is ${lockedDatabase}. Regenerate it with the lock applied.`,
           docs: [kind],
+          violation: {
+            key: "database",
+            locked: lockedDatabase,
+            values: foreign,
+          },
         });
       }
     }
@@ -310,6 +331,8 @@ export function checkConsistency(opts: {
     }
   }
 
+  // A candidate document must not introduce a new blocking audit error vs
+  // the current docs; the lock/agreement checks above report the rest.
   return {
     issues,
     missingKinds,
