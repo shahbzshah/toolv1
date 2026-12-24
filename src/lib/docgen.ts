@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
 import { AIConfigError, chatDetailed, getModel } from "@/lib/ai";
+import { platformFromPrompt } from "@/lib/platforms";
 import { estimateTokens, logAiUsage } from "@/lib/usage";
 import { DOC_KINDS, type DocKindDef } from "@/lib/constants";
 import type { Prisma } from "@prisma/client";
@@ -195,12 +196,22 @@ export async function buildDocMessages(
       ? "## Uploaded Stitch Exports\nNone uploaded yet — base the design system on the Stitch prompt above."
       : `## Uploaded Stitch Exports\n${uploadBody}`;
 
+  const techDecisions = parseTechDecisions(idea.project.techDecisions);
+  // Platform is written on the project at Refine/Design time. If it is still
+  // missing, infer it from the locked stack/decisions so the docs never
+  // silently default to "Web application".
+  const effectivePlatform =
+    idea.project.platform === "mobile" || idea.project.platform === "web"
+      ? idea.project.platform
+      : platformFromPrompt(
+          `${idea.project.stackLock ?? ""} ${techDecisions.frontend ?? ""}`
+        );
   const platformLine =
-    idea.project.platform === "mobile"
-      ? "- Target platforms: Android + iOS NATIVE MOBILE APP (this idea came from a Play Store scan). Web is optional, never the primary client."
-      : idea.project.platform === "web"
-        ? "- Target platforms: Web application."
-        : "";
+    effectivePlatform === "mobile"
+      ? "- Target platforms: Android + iOS NATIVE MOBILE APP (cross-platform mobile, e.g. React Native + Expo or Flutter). Web is optional, never the primary client. Official Play Store / App Store listing describes this as a mobile app — the platform says native mobile everywhere."
+      : effectivePlatform === "web"
+        ? "- Target platforms: Web application (responsive website for desktop and mobile browsers). Never describe the product as a native Android/iOS app."
+        : "- Target platforms: not set — follow the locked stack's client framework as the primary platform and keep it consistent everywhere in this document.";
 
   // The refined brief agreed in the Refine chat is canonical product
   // context — every generated doc must speak the same language as chat.
@@ -226,7 +237,7 @@ export async function buildDocMessages(
 ${platformLine}
 - User preferences: ${idea.project.preferences ?? "none"}
 ${stackLockBlock(idea.project.stackLock)}
-${techDecisionsBlock(parseTechDecisions(idea.project.techDecisions))}
+${techDecisionsBlock(techDecisions)}
 ${briefContext}
 ${docKind.skipDesignContext ? "" : `\n${stitchContext}\n\n${uploadContext}`}`;
 

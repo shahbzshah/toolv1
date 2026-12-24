@@ -39,3 +39,50 @@ export const PLATFORM_DECISIONS: Record<
   mobile: { frontend: "React Native + Expo", hosting: "EAS" },
   web: { frontend: "Next.js", hosting: "Vercel" },
 };
+
+const MOBILE_SIGNALS =
+  /\b(android|ios|iphone|ipad)\b|play store|app store|native mobile|mobile app|react native|expo\b|flutter|swift|kotlin|offline-first mobile|phone app/gi;
+const WEB_SIGNALS =
+  /\b(web app(?:lication)?|website|saas|browser|desktop web|next\.js|web platform|web dashboard|responsive website)\b/gi;
+
+/**
+ * Detect the target platform from idea/brief text (write-time heuristic, used
+ * when the project has no explicit platform yet). Returns null when the text
+ * is ambiguous — never guesses a platform it cannot support.
+ */
+export function inferAppPlatform(text: string | null | undefined): AppPlatform | null {
+  const t = String(text ?? "").toLowerCase();
+  if (!t.trim()) return null;
+  const mobile = (t.match(MOBILE_SIGNALS) ?? []).length;
+  const web = (t.match(WEB_SIGNALS) ?? []).length;
+  if (mobile > web) return "mobile";
+  if (web > mobile) return "web";
+  return null;
+}
+
+/**
+ * Parse the platform string the Stitch prompt model returned ("mobile (Android
+ * + iOS native app)", "web application (responsive website…)") into the
+ * stored AppPlatform. Null when it names neither.
+ */
+export function platformFromPrompt(value: string | null | undefined): AppPlatform | null {
+  const t = String(value ?? "").toLowerCase();
+  if (!t.trim()) return null;
+  // Explicit web wording wins even when the sentence mentions "mobile browsers".
+  if (
+    /\b(web application|web app|website|desktop[- ]first|desktop web|responsive website)\b/.test(
+      t
+    )
+  ) {
+    return "web";
+  }
+  if (/^\s*mobile\b|\bmobile app\b|native app|\bandroid\b|\bios\b/.test(t)) {
+    return "mobile";
+  }
+  return null;
+}
+
+/** Canonical stack lock derived from the platform (one source of truth). */
+export function deriveStackLock(platform: AppPlatform): string {
+  return PLATFORM_STACKS[platform];
+}

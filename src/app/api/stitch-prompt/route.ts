@@ -22,6 +22,7 @@ import {
   recordThemeEvent,
 } from "@/lib/design-selection";
 import { STITCH_LINK_RESET } from "@/lib/stitch-link";
+import { platformFromPrompt } from "@/lib/platforms";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -503,6 +504,18 @@ Respond with JSON:
         ...STITCH_LINK_RESET,
       },
     });
+
+    // The prompt's platform is a write-time signal: when the project has no
+    // platform yet, persist the platform the prompt was built for so the Docs
+    // header and docgen platformLine follow it (never left null/"AI decides").
+    if (!project.platform) {
+      const fromPrompt = platformFromPrompt(String(data.platform ?? ""));
+      if (fromPrompt) {
+        await prisma.project
+          .update({ where: { id: projectId }, data: { platform: fromPrompt } })
+          .catch(() => {});
+      }
+    }
 
     // Stitch job rows are keyed by the prompt id + device type, which don't
     // change when the prompt text is regenerated — clear their result/link so

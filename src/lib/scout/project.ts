@@ -9,6 +9,7 @@
  * under the reply (Continue to Refine · Open PRD doc) carry the links.
  */
 import { prisma } from "@/lib/db";
+import { inferAppPlatform, type AppPlatform } from "@/lib/platforms";
 import { productName, writePrd, type PrdScores } from "./prd";
 import { cleanFeatureList } from "./review-brief";
 
@@ -117,6 +118,10 @@ export async function createPrdProject(args: CreatePrdArgs): Promise<CreatePrdRe
   const ideaText = String(args.idea || "").trim();
   if (!ideaText) throw new Error("Empty idea — nothing to write a PRD for.");
   const title = (args.title || productName(ideaText)).trim();
+  // Platform is written at creation time (never left null for the docs to
+  // guess "Web application"): explicit arg wins, else detect from the idea.
+  const platform: AppPlatform | null =
+    args.platform !== undefined ? args.platform : inferAppPlatform(ideaText);
   const features = cleanFeatureList(args.features ?? [], 12);
   const prd = prdMarkdown({
     idea: ideaText,
@@ -128,7 +133,7 @@ export async function createPrdProject(args: CreatePrdArgs): Promise<CreatePrdRe
     features,
     targetAudience: args.targetAudience,
     monetization: args.monetization,
-    platform: args.platform ?? null,
+    platform,
   });
 
   const prefs = [
@@ -146,7 +151,7 @@ export async function createPrdProject(args: CreatePrdArgs): Promise<CreatePrdRe
       userId: args.userId,
       name: title,
       category: args.category || "from-idea-chat",
-      platform: args.platform ?? null,
+      platform,
       status: "refine",
       preferences: prefs || null,
       ideas: {

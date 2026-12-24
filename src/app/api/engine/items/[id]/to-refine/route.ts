@@ -9,6 +9,7 @@ import {
   reviewToSpec,
 } from "@/lib/scout/review-brief";
 import { cleanIdeaTitle } from "@/lib/ideas/title";
+import { inferAppPlatform } from "@/lib/platforms";
 import type { EngineAnalysis } from "@/lib/engine/sources";
 
 export const runtime = "nodejs";
@@ -148,7 +149,9 @@ export async function POST(
         ? "web"
         : source.platform === "both" || item.platformHint === "both"
           ? "mobile"
-          : null;
+          : inferAppPlatform(
+              [title, item.title, item.summary, pitch].filter(Boolean).join("\n")
+            );
 
   const project = await prisma.project.create({
     data: {

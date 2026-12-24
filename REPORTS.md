@@ -97,6 +97,61 @@ One section per task: root cause, files changed, commit, tests, live-test steps 
 
 **Tests**: `npx tsc --noEmit` (exit 0); `node scripts/prd-brief-test.mjs` 14/14 pass.
 
+---
+
+## TASK 3 — Platform + locked decisions must stick (2026-12-24)
+
+**Root cause**
+- `Project.platform` was only written by Hunter send-to-builder and the Design page switch.
+  `createPrdProject` (mind chat, rooms, scout PRD) created projects without `platform`;
+  `to-refine` left it `null` when the crawler item had no platform hint; the Stitch prompt's
+  platform was never written back to the project. `docgen.ts` built `platformLine` only for
+  `mobile`/`web`, returned `""` for null (model free to pick Next.js/Firebase), and its mobile line
+  wrongly claimed "(this idea came from a Play Store scan)".
+- Nothing auto-locked `Project.techDecisions` / `stackLock` on brief save, so the "LOCKED TECHNICAL
+  DECISIONS (MANDATORY)" block in every doc prompt rendered empty (decisions 0/7) and docs drifted
+  (PostgreSQL vs SQLite vs Firestore, Next.js vs RN vs Flutter, cloud vs on-device speech).
+
+**Fix**
+- `src/lib/platforms.ts`: `inferAppPlatform(text)` (mobile vs web signal scoring, null when
+  ambiguous), `platformFromPrompt(promptPlatform)` (explicit web wording wins over "mobile browsers";
+  mobile strings → mobile), `deriveStackLock(platform)` reusing `PLATFORM_STACKS`.
+- `src/lib/decisions.ts`: `deriveDecisions(platform, briefText)` — one canonical model (PostgreSQL /
+  Supabase backend / Supabase Auth / platform frontend / EAS or Vercel / sync from offline signal /
+  speech only when voice is present, on-device when the brief is offline) and
+  `mergeDecisions(existing, derived)` which never overwrites a user lock.
+- `src/app/api/refine/save-brief/route.ts`: on brief save, resolves the platform (explicit project
+  platform, else `inferAppPlatform(brief)`), writes `Project.platform` when it changed, auto-locks
+  decisions via `mergeDecisions`, and sets `stackLock` from the platform only when it was empty. The
+  Refined Brief text records the final platform.
+- `src/lib/scout/project.ts`: `createPrdProject` resolves platform (arg, else inferred from the idea)
+  and stores it on the project + PRD.
+- `src/app/api/engine/items/[id]/to-refine/route.ts`: platform falls back to
+  `inferAppPlatform(title + summary + pitch)` instead of `null`.
+- `src/app/api/stitch-prompt/route.ts`: when the project has no platform, the prompt's own platform is
+  persisted to `Project.platform` at save time.
+- `src/lib/docgen.ts`: `platformLine` is always present and consistent: mobile = Android + iOS native
+  (no Play-Store assumption), web = web application (never native), unknown = follow the locked stack;
+  falls back to inferring the platform from `stackLock` + `frontend` decision. Locked decisions are
+  parsed once and injected for every AI doc kind (PRD/BRD/MASTER_PROMPT included).
+
+**Files**: `src/lib/platforms.ts`, `src/lib/decisions.ts`, `src/app/api/refine/save-brief/route.ts`,
+`src/lib/scout/project.ts`, `src/app/api/engine/items/[id]/to-refine/route.ts`,
+`src/app/api/stitch-prompt/route.ts`, `src/lib/docgen.ts`, `scripts/platform-decisions-test.mjs` (new),
+`package.json`.
+
+**Tests**: `npx tsc --noEmit` (exit 0); `node scripts/platform-decisions-test.mjs` 29/29 pass.
+
+**Commit**: see git log (T3 commit).
+
+**Live-test steps for Ziggy**
+1. Fresh project from mind/crawler → open Design: platform selector shows the detected platform (not
+   "No platform set yet"); prompt badge agrees.
+2. Save the brief in Refine → open Docs: header shows Android + iOS native (or Web application to
+   match), Locked Decisions shows the derived values, no 0/7.
+3. Finish pack → run Consistency audit: 0 stack contradictions; every doc names the same database.
+
+
 **Commit**: see git log (T2 commit).
 
 **Live-test steps for Ziggy**

@@ -13,6 +13,8 @@
  * they disagree.
  */
 
+import type { AppPlatform } from "./platforms";
+
 export type TechDecisionKey =
   | "database"
   | "frontend"
@@ -481,4 +483,65 @@ ${open.length > 0 ? open.join("\n") : "None — every decision is locked."}
 2. Regenerate the affected documents (or run Align).
 3. This file re-renders automatically from the locked record — never edit it by hand.
 `;
+}
+
+/**
+ * Decisions derived from the platform + brief text. Used on brief save to
+ * lock the stack automatically (the user can still override any value in the
+ * Locked Decisions panel — mergeDecisions never overwrites a user lock).
+ */
+export function deriveDecisions(
+  platform: AppPlatform | null,
+  text?: string | null
+): TechDecisions {
+  if (!platform) return {};
+  const t = String(text ?? "").toLowerCase();
+  const offline = /\boffline\b|local-first|no internet|airplane|works without/.test(t);
+  const voice = /\bvoice\b|speech|dictat|microphone|whisper|talk to/.test(t);
+  const base: TechDecisions =
+    platform === "mobile"
+      ? {
+          database: "PostgreSQL",
+          frontend: "React Native + Expo",
+          backend: "Supabase",
+          auth: "Supabase Auth (email + password)",
+          hosting: "EAS",
+          sync: offline
+            ? "Offline-first with outbox + last-write-wins"
+            : "Online-only, no offline queue",
+        }
+      : {
+          database: "PostgreSQL",
+          frontend: "Next.js",
+          backend: "Next.js route handlers + Supabase",
+          auth: "Supabase Auth (email + password)",
+          hosting: "Vercel",
+          sync: offline
+            ? "Offline-first with outbox + last-write-wins"
+            : "Online-only, no offline queue",
+        };
+  if (voice) {
+    base.speech = offline
+      ? "On-device STT/TTS"
+      : "Cloud STT/TTS (Google Cloud)";
+  }
+  return base;
+}
+
+/**
+ * Fill only undecided keys: a value the user already locked always wins, so
+ * auto-locking never overwrites a manual choice.
+ */
+export function mergeDecisions(
+  existing: TechDecisions,
+  derived: TechDecisions
+): TechDecisions {
+  const out: TechDecisions = {};
+  for (const def of TECH_DECISION_DEFS) {
+    const ex = existing[def.key]?.trim();
+    const de = derived[def.key]?.trim();
+    const value = ex || de;
+    if (value) out[def.key] = value;
+  }
+  return out;
 }
