@@ -793,3 +793,87 @@ all ALL PASS.
 
 **Commit**: see git log (R3-T2).
 
+---
+
+## Round 3 — TASK 3: Audit false positives (15 issues) — rejected alternatives, stack discipline, API auth/RLS (2026-12-24)
+
+**Root cause**
+- The detector only excused a non-locked technology when the SAME line also named the locked value
+  (`overridden`) or carried "design label" wording. Docs that name Node.js + Express, Flutter or
+  MongoDB to **reject or compare** them — "Flutter was rejected…", "MongoDB is not used…",
+  "Node.js + Express is not needed…", a "Rejected alternatives" section, "Alternatives considered:
+  …" — were still counted as stack claims, so the consistency audit reported 15 issues against the
+  locked Supabase / React Native / PostgreSQL stack.
+- `consistency.ts` `enginesIn()` bypassed the detector entirely (raw `ENGINE_TO_CANONICAL` regex),
+  so even an excused MongoDB line still made the database-agreement check disagree across docs.
+- The docgen prompts did not forbid naming non-locked technologies outside a rejected-alternatives
+  section, and the API_SPEC prompt never required the auth header or an RLS section for a Supabase
+  backend.
+
+**Fix**
+- `src/lib/decisions.ts`
+  - Dismissal rule (shared): `rejectedLineFlags` marks lines inside a "Rejected alternatives" /
+    "Alternatives considered" / comparison / not-used section and lines that open with a rejection
+    label ("Rejected: …", "Alternatives considered: …"); `mentionIsDismissed` excuses a mention in
+    its own clause when it is negated/compared ("not used", "instead of", "rather than", "unlike",
+    "compared to", "vs", "no longer", "chosen over", "no …", "does not use …", "… is not needed /
+    unnecessary / overkill / rejected / ruled out", "… (rejected)", "… were rejected" lists).
+  - `detectDecisions` skips those mentions for every lock state (a rejected alternative is never a
+    stack claim); genuine proposals still count and still conflict.
+  - `techMentionsIn(content, patterns)` — the same dismissal-aware mention scan, exported.
+- `src/lib/consistency.ts` — `enginesIn()` now calls `techMentionsIn(content, ENGINE_TO_CANONICAL)`,
+  so the database-agreement and database-lock checks excuse exactly the same lines as the decision
+  detector. Audit, export preview and zip README all call `checkConsistency` with the same lock, so
+  the export contradiction count matches the audit by construction.
+- `src/lib/docgen.ts` — system prompt now has **STACK DISCIPLINE**: name only locked-stack
+  technologies; a non-locked technology may appear ONLY inside a section titled "Rejected
+  alternatives" (one line each: name — why it was rejected), never as a proposal, recommendation or
+  comparison in any other section. `stackLockBlock` and `techDecisionsBlock` carry the same exception.
+  `STACK_SENSITIVE_KINDS` now includes `API_SPEC`, so Fix / Align regenerates it.
+- `src/lib/constants.ts` — API_SPEC instructions require an **Authentication** section stating the
+  protected-endpoint auth header (`Authorization: Bearer <access_token>`) and a **Row-Level Security
+  (RLS)** section when the backend is Supabase (RLS on every table, per-table select/insert/update/delete
+  policies, JWT → `auth.uid()` ownership, service-role-only operations), using only the locked stack.
+- `src/app/docs/[ideaId]/page.tsx`, `src/app/export/[ideaId]/page.tsx`, `src/components/StackLockPanel.tsx`
+  — `ALIGN_KINDS` kept in sync with `STACK_SENSITIVE_KINDS` (added `API_SPEC`).
+
+**Files**: `src/lib/decisions.ts`, `src/lib/consistency.ts`, `src/lib/docgen.ts`,
+`src/lib/constants.ts`, `src/app/docs/[ideaId]/page.tsx`, `src/app/export/[ideaId]/page.tsx`,
+`src/components/StackLockPanel.tsx`, `scripts/detector-test.mjs`, `scripts/docgen-recovery-test.mjs`,
+`scripts/audit-count-test.mjs`.
+
+**Tests**: `npx tsc --noEmit` exit 0. `detector-test` ALL PASS (new: rejected-alternatives section,
+comparison/negation sentences, genuine proposals still flag, engine extraction ignores rejected
+MongoDB). `docgen-recovery-test` ALL PASS (new: STACK DISCIPLINE prompt wording, API_SPEC auth header
++ RLS + Supabase rules, API_SPEC stack-sensitive). `audit-count-test` ALL PASS (new: consistency uses
+the detector dismissal rule; audit/export all call `checkConsistency`). Full battery re-run — all
+ALL PASS.
+
+**Live-test steps for Ziggy**
+1. Open Duka Docs → Consistency audit: rejected/comparison mentions of Node.js + Express, Flutter and
+   MongoDB no longer count; the count is **0** (or only real, named contradictions).
+2. If a real contradiction remains, **Fix now** regenerates exactly the docs the audit names
+   (API_SPEC included), with the locked stack and no non-locked technology outside a "Rejected
+   alternatives" section.
+3. Export page contradiction count equals the audit's count (same `checkConsistency` call).
+4. Regenerated API_SPEC contains an Authentication section with `Authorization: Bearer <access_token>`
+   and a Row-Level Security (RLS) section.
+
+**Commit**: see git log (R3-T3).
+
+---
+
+## Round 3 — final summary (2026-12-24)
+
+- Commits (main, pushed):
+  - R3-T1 — SYNC_SPEC short summary prompt, 2-half split from attempt 1, temperature 0.3,
+    per-attempt finish_reason / usage / reasoning-length logging
+  - R3-T2 — Speech locks as "None — no voice feature" for non-voice apps; repair fills missing
+    decision keys (Duka 6/7 → 7/7); negated speech mentions excused
+  - R3-T3 — Detector + consistency audit excuse rejected alternatives/comparisons; stack-discipline
+    prompt; API_SPEC auth header + RLS requirements; API_SPEC stack-sensitive for Fix/Align
+- No schema changes, no migrations, no UI redesign, no new features, no secrets.
+- Not verifiable from this machine (no prod DB / AI key): the live Duka checks per task above.
+  Ziggy retests one Finish-pack click on Duka → 18/18, 7/7 decisions, audit 0 issues, export count
+  matching the audit.
+

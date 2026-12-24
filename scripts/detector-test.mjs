@@ -1,4 +1,9 @@
-import { detectDecisions, valueAgreesWithLock } from "../src/lib/decisions.ts";
+import {
+  detectDecisions,
+  valueAgreesWithLock,
+  techMentionsIn,
+  ENGINE_TO_CANONICAL,
+} from "../src/lib/decisions.ts";
 
 const LOCK = {
   database: "Supabase (PostgreSQL)",
@@ -78,6 +83,35 @@ const realSpeech = [{ kind: "ARCHITECTURE", content: "Audio is streamed to Googl
 const speechConflict = speechDet(realSpeech, NO_VOICE_LOCK);
 check("9b a doc that genuinely names speech still conflicts with the N/A lock", !!speechConflict && speechConflict.values.includes("Cloud STT/TTS (Google Cloud)") && speechConflict.conflict);
 check("9c no-voice lock never agrees with a cloud or on-device speech value", !valueAgreesWithLock("speech", "Cloud STT/TTS (Google Cloud)", "None — no voice feature") && !valueAgreesWithLock("speech", "On-device STT/TTS", "None — no voice feature"));
+
+// 10. Rejected alternatives / comparisons are not stack claims (R3-T3).
+const altDoc = [{
+  kind: "ARCHITECTURE",
+  content: `## Stack\nReact Native + Expo, Supabase (PostgreSQL).\n\n## Rejected alternatives\n- Flutter — single codebase was not worth the rewrite\n- MongoDB — no relational constraints\n- Node.js + Express — Supabase provides the API layer\n\n## Notes\nAll data is stored with Supabase.`,
+}];
+check("10a rejected-alternatives section: no Flutter frontend claim", !vals(altDoc, "frontend").includes("Flutter"));
+check("10b rejected-alternatives section: no MongoDB database claim", !vals(altDoc, "database").includes("MongoDB"));
+check("10c rejected-alternatives section: no Node.js + Express backend claim", !vals(altDoc, "backend").includes("Node.js + Express"));
+check("10d rejected-alternatives section: no conflicts", !hasConflict(altDoc, "frontend") && !hasConflict(altDoc, "database") && !hasConflict(altDoc, "backend"));
+const comparisons = [{ kind: "TECHNICAL_SPEC", content: [
+  "Flutter was rejected in favour of React Native + Expo.",
+  "MongoDB is not used; PostgreSQL (via Supabase) stores all data.",
+  "Node.js + Express is not needed — Supabase Edge Functions provide the API.",
+  "Instead of MongoDB, the app uses PostgreSQL.",
+  "Compared to Flutter, React Native + Expo reuses TypeScript skills.",
+  "Alternatives considered: Flutter, MongoDB, Node.js + Express.",
+].join("\n") }];
+check("10e comparison / negation sentences add no Flutter value", !vals(comparisons, "frontend").includes("Flutter"));
+check("10f comparison / negation sentences add no MongoDB value", !vals(comparisons, "database").includes("MongoDB"));
+check("10g comparison / negation sentences add no Node.js + Express value", !vals(comparisons, "backend").includes("Node.js + Express"));
+// Genuine proposals still flag.
+const genuine = [{ kind: "ARCHITECTURE", content: "## Chosen stack\n- Frontend: Flutter\n- Database: MongoDB\n- Backend: Node.js + Express\n" }];
+check("10h genuine Flutter proposal still flags", vals(genuine, "frontend").includes("Flutter") && hasConflict(genuine, "frontend"));
+check("10i genuine MongoDB proposal still flags", vals(genuine, "database").includes("MongoDB") && hasConflict(genuine, "database"));
+check("10j genuine Node.js + Express proposal still counted", vals(genuine, "backend").includes("Node.js + Express"));
+// Same dismissal rule for the consistency audit's engine extraction.
+const engines = techMentionsIn(`## Rejected alternatives\n- MongoDB — rejected\n\n## Database\nPostgreSQL via Supabase.\nMongoDB is not used.`, ENGINE_TO_CANONICAL);
+check("10k engine extraction ignores rejected MongoDB", engines.has("PostgreSQL") && !engines.has("MongoDB"));
 
 console.log(fails === 0 ? "ALL PASS" : fails + " FAILURES");
 process.exit(fails === 0 ? 0 : 1);

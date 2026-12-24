@@ -139,7 +139,7 @@ export function techDecisionsBlock(decisions: TechDecisions): string {
   );
   return `
 # LOCKED TECHNICAL DECISIONS (MANDATORY)
-These decisions are final and already recorded for this project. Every technology, service, and integration in this document MUST match them exactly — do not introduce, recommend, or compare alternatives, and do not contradict them. Where the document would normally list options, list only the locked choice.
+These decisions are final and already recorded for this project. Every technology, service, and integration in this document MUST match them exactly — do not introduce, recommend, or compare alternatives, and do not contradict them. Where the document would normally list options, list only the locked choice. A non-locked technology may appear only inside a section titled "Rejected alternatives" (one line each: name — why it was rejected).
 
 ${lines.join("\n")}
 `;
@@ -348,9 +348,9 @@ function rejectedLineFlags(content: string): boolean[] {
   return flags;
 }
 
-/** The clause around a mention (split on ; | . — dash) so a negation excuses only its own clause. */
+/** The clause around a mention (split on ; | and sentence ends) so a negation excuses only its own clause. */
 function clauseAround(line: string, at: number, len: number): { before: string; after: string } {
-  const seps = [";", "|", ". ", "—", " - "];
+  const seps = [";", "|", ". "];
   let start = 0;
   for (const sep of seps) {
     const i = line.lastIndexOf(sep, Math.max(0, at - 1));
@@ -365,15 +365,58 @@ function clauseAround(line: string, at: number, len: number): { before: string; 
 }
 
 const BEFORE_DISMISSAL =
-  /(?:^|[^A-Za-z0-9])(?:(?:not|no|never|without|avoid(?:ing)?|skip(?:ping)?|drop(?:ping)?|reject(?:ed|ing)?|no\s+need\s+for|do(?:es)?\s+not\s+(?:use|need|require|include|support)|don'?t\s+(?:use|need|require|include|support)|doesn'?t\s+(?:use|need|require|include|support)|will\s+not\s+(?:use|need|require)|won'?t\s+(?:use|need|require)|instead\s+of|rather\s+than|versus|vs\.?|compared\s+(?:to|with)|alternative\s+to|other\s+than|unlike|no\s+longer)\s+(?:(?:a|an|any|separate|additional|extra)\s+)?|(?:not\s+needed|rejected)\s*:?\s*)$/i;
+  /(?:^|[^A-Za-z0-9])(?:(?:not|no|never|without|avoid(?:ing)?|skip(?:ping)?|drop(?:ping)?|reject(?:ed|ing)?|no\s+need\s+for|do(?:es)?\s+not\s+(?:use|need|require|include|support)|don'?t\s+(?:use|need|require|include|support)|doesn'?t\s+(?:use|need|require|include|support)|will\s+not\s+(?:use|need|require)|won'?t\s+(?:use|need|require)|instead\s+of|rather\s+than|versus|vs\.?|compared\s+(?:to|with)|alternative\s+to|other\s+than|unlike|no\s+longer|(?:chosen|preferred?|selected|picked|used?)\s+over)\s+(?:(?:a|an|any|separate|additional|extra)\s+)?|(?:not\s+needed|rejected)\s*:?\s*)$/i;
 
 const AFTER_DISMISSAL =
-  /^\s*(?:(?:is|are|was|were|will\s+be|would\s+be)\s+)?(?:[\w.+/#-]+\s+){0,4}(?:(?:is|are|would\s+be|will\s+be)\s+)?(?:not\s+(?:used|needed|required|chosen|recommended|supported|included|available|present)|unnecessary|overkill|rejected|ruled\s+out|excluded|no\s+longer\s+used|an?\s+(?:rejected\s+)?(?:alternative|option)\b|vs\.?\b|versus\b)/i;
+  /^\s*(?:[^\w\s]+\s*)*(?:(?:is|are|was|were|will\s+be|would\s+be)\s+)?(?:[\w.+/#-]+\s+){0,4}(?:[^\w\s]+\s*)*(?:(?:is|are|was|were|would\s+be|will\s+be)\s+)?(?:not\s+(?:used|needed|required|chosen|recommended|supported|included|available|present)|unnecessary|overkill|rejected|ruled\s+out|excluded|no\s+longer\s+used|an?\s+(?:rejected\s+)?(?:alternative|option)\b|vs\.?\b|versus\b)/i;
 
 /** True when the mention at `at` is dismissed/negated in its own clause. */
 export function mentionIsDismissed(line: string, at: number, len: number): boolean {
   const { before, after } = clauseAround(line, at, len);
-  return BEFORE_DISMISSAL.test(before) || AFTER_DISMISSAL.test(after);
+  if (BEFORE_DISMISSAL.test(before)) return true;
+  if (AFTER_DISMISSAL.test(after)) return true;
+  // A list of rejected technologies ("Flutter, Node.js + Express, and MongoDB
+  // were rejected") — only when nothing before the mention proposes it.
+  if (
+    /\b(?:were|are)\s+(?:rejected|ruled\s+out|excluded|not\s+used|not\s+needed)\b/i.test(after) &&
+    !/\b(?:use|uses|using|choose|chose|chosen|adopt(?:ed)?|build|built)\b/i.test(before)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Technology mentions in a document that are real claims (not inside a
+ * "Rejected alternatives" section, a dismissal label, a negation or a
+ * comparison). Shared by the consistency audit so its engine checks and the
+ * decision detector excuse exactly the same lines.
+ */
+export function techMentionsIn(
+  content: string,
+  patterns: { re: RegExp; canonical: string }[]
+): Set<string> {
+  const found = new Set<string>();
+  if (!content) return found;
+  const rejectedLines = rejectedLineFlags(content);
+  for (const p of patterns) {
+    const re = new RegExp(
+      p.re.source,
+      p.re.flags.includes("g") ? p.re.flags : p.re.flags + "g"
+    );
+    for (const m of content.matchAll(re)) {
+      const at = m.index ?? 0;
+      const start = content.lastIndexOf("\n", at - 1) + 1;
+      const end = content.indexOf("\n", at);
+      const line = content.slice(start, end === -1 ? undefined : end);
+      const lineIndex = (content.slice(0, start).match(/\n/g) ?? []).length;
+      if (rejectedLines[lineIndex]) continue;
+      if (mentionIsDismissed(line, at - start, m[0].length)) continue;
+      found.add(p.canonical);
+      break;
+    }
+  }
+  return found;
 }
 
 /**

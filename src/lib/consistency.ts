@@ -18,6 +18,7 @@ import {
   detectDecisions,
   valueAgreesWithLock,
   ENGINE_TO_CANONICAL,
+  techMentionsIn,
   type TechDecisionKey,
   type TechDecisions,
 } from "@/lib/decisions";
@@ -37,11 +38,10 @@ export type ConsistencyReport = {
 };
 
 function enginesIn(content: string): Set<string> {
-  const found = new Set<string>();
-  for (const p of ENGINE_TO_CANONICAL) {
-    if (p.re.test(content)) found.add(p.canonical);
-  }
-  return found;
+  // Rejected alternatives / comparisons ("MongoDB was rejected", "unlike
+  // Flutter", a "Rejected alternatives" list) are not database claims — same
+  // dismissal rule as the decision detector.
+  return techMentionsIn(content, ENGINE_TO_CANONICAL);
 }
 
 function normalizeTableName(name: string): string {

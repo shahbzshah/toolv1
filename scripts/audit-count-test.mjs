@@ -73,5 +73,10 @@ check("6a docs index no longer uses DOC_KINDS.length as denominator", !docsPage.
 check("6b docs index filters from applicableDefs", docsPage.includes("applicableDefs.filter((d) =>"));
 check("6c consistency re-runs after regenerate + retry", (docsPage.match(/void loadConsistency\(\);/g) ?? []).length >= 4);
 
+// 7. Audit and export share the same consistency rule + detector dismissal.
+const consistencySrc = readFileSync(new URL("../src/lib/consistency.ts", import.meta.url), "utf8");
+check("7a consistency engine check uses the detector's dismissal rule", consistencySrc.includes("techMentionsIn(content, ENGINE_TO_CANONICAL)"));
+check("7b audit endpoint, export preview and zip README all call checkConsistency", ["../src/app/api/docs/consistency/route.ts", "../src/app/api/export/preview/route.ts", "../src/lib/export-pack.ts"].every((p) => readFileSync(new URL(p, import.meta.url), "utf8").includes("checkConsistency(")));
+
 console.log(fails === 0 ? "\nALL PASS" : `\n${fails} FAILED`);
 if (fails > 0) process.exit(1);

@@ -65,7 +65,7 @@ export const DOC_KINDS: DocKindDef[] = [
     label: "API_SPEC.md",
     title: "API Specification",
     instructions:
-      "List every endpoint with method, path, purpose, request body/response shape (JSON examples), auth requirements, and error responses. Define the standard error format and status code conventions.",
+      "List every endpoint with method, path, purpose, request body/response shape (JSON examples), auth requirements, and error responses. Include an 'Authentication' section that states the auth header required on protected endpoints — `Authorization: Bearer <access_token>` — and marks which endpoints are public. Define the standard error format and status code conventions. When the backend is Supabase, include a 'Row-Level Security (RLS)' section: RLS enabled on every table, per-table select/insert/update/delete policies, how the JWT maps to ownership (`auth.uid()`), and which operations are service-role only. Use ONLY the locked technical decisions and canonical stack — a non-locked technology may appear only in a 'Rejected alternatives' section.",
   },
   {
     kind: "DESIGN_SYSTEM",

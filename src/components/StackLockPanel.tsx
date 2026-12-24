@@ -39,6 +39,7 @@ const ALIGN_KINDS = [
   // when they disagree with the lock, so the align pass must cover them.
   "BRD",
   "DATABASE_SCHEMA",
+  "API_SPEC",
 ];
 
 export default function StackLockPanel({

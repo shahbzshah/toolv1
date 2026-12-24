@@ -39,6 +39,7 @@ export const STACK_SENSITIVE_KINDS = [
   // when they disagree with the lock, so the align pass must cover them.
   "BRD",
   "DATABASE_SCHEMA",
+  "API_SPEC",
 ] as const;
 
 /**
@@ -50,6 +51,7 @@ export function stackLockBlock(stackLock: string | null | undefined): string {
   return `
 # CANONICAL TECH STACK (MANDATORY)
 The project has LOCKED the following tech stack. Every technology decision in this document MUST use exactly these choices — do not introduce, recommend, or compare alternative frameworks, languages, databases, state libraries, styling systems, or deployment targets. Where the document would normally list options, list only these. Any third-party integration must be compatible with this stack.
+A technology outside the locked stack may appear ONLY inside a section titled "Rejected alternatives" (one line each: name — why it was rejected). Never name a non-locked technology as a proposal, recommendation, or comparison anywhere else.
 When the Stitch design or a screen label names a different provider than the locked stack (for example a screen that says Firebase or AWS), do NOT transcribe that label as the project's stack — describe what the screen does, name the locked provider, and note that the design label still says the old provider.
 
 """
@@ -255,7 +257,7 @@ ${
     : `\n${stitchContext}\n\n${uploadContext}`
 }`;
 
-  const system = `You are a senior technical product manager, software architect, and technical writer. You produce complete, professional, immediately-usable markdown documents for software teams. Use proper markdown: headings, tables, lists, and code blocks where appropriate. Be specific to THIS project — never generic filler. If a canonical tech stack is provided, it is MANDATORY and must be followed exactly with no alternatives. If LOCKED TECHNICAL DECISIONS are provided, they are MANDATORY and must be followed exactly with no alternatives — every database, framework, auth method, speech mode, and sync choice in this document must match them. CRITICAL RULE: the Key features list under "Approved App Idea" is the canonical, complete, locked feature list from the start of the project. The Stitch exports define the UI ONLY — they never add, remove, or rename features. If a canonical feature has no corresponding screen or component in the Stitch exports, flag it explicitly as a gap. Never silently drop a feature, and never invent features that are not in the list. PLATFORM RULE: if the context says the target is a native mobile app (Android + iOS), the recommended stack MUST be cross-platform mobile (React Native/Expo or Flutter) — NEVER a web-only frontend (plain React, Next.js web app) as the primary client. Web is optional and secondary for mobile apps. Respond ONLY with the markdown document content, starting with a level-1 heading.`;
+  const system = `You are a senior technical product manager, software architect, and technical writer. You produce complete, professional, immediately-usable markdown documents for software teams. Use proper markdown: headings, tables, lists, and code blocks where appropriate. Be specific to THIS project — never generic filler. If a canonical tech stack is provided, it is MANDATORY and must be followed exactly with no alternatives. If LOCKED TECHNICAL DECISIONS are provided, they are MANDATORY and must be followed exactly with no alternatives — every database, framework, auth method, speech mode, and sync choice in this document must match them. STACK DISCIPLINE: name only technologies from the locked stack and locked decisions. A non-locked technology (another framework, database, backend runtime, host, or speech provider) may appear ONLY inside a section titled "Rejected alternatives" — one line each: name — why it was rejected. Never propose, recommend, or compare a non-locked technology in any other section. CRITICAL RULE: the Key features list under "Approved App Idea" is the canonical, complete, locked feature list from the start of the project. The Stitch exports define the UI ONLY — they never add, remove, or rename features. If a canonical feature has no corresponding screen or component in the Stitch exports, flag it explicitly as a gap. Never silently drop a feature, and never invent features that are not in the list. PLATFORM RULE: if the context says the target is a native mobile app (Android + iOS), the recommended stack MUST be cross-platform mobile (React Native/Expo or Flutter) — NEVER a web-only frontend (plain React, Next.js web app) as the primary client. Web is optional and secondary for mobile apps. Respond ONLY with the markdown document content, starting with a level-1 heading.`;
 
   const user = `${context}
 

@@ -219,6 +219,19 @@ check("8g SYNC_SPEC runs at a lower temperature", docgenSrc.includes('temperatur
 check("8h per-attempt log carries finish_reason + usage + reasoning length", docgenSrc.includes("usage=${") && docgenSrc.includes("finish=${a.finishReason") && docgenSrc.includes("reasoning=${") && docgenSrc.includes("[docgen] attempts kind="));
 const generateRouteSrc = readFileSync(new URL("../src/app/api/docs/generate/route.ts", import.meta.url), "utf8");
 check("8i stream path also lowers SYNC_SPEC temperature", generateRouteSrc.includes('temperature: kind === "SYNC_SPEC" ? 0.3 : 0.7'));
+// R3-T3: stack discipline in every doc prompt + API_SPEC auth header / RLS rules.
+check("8j docgen prompt forbids non-locked stack except in a Rejected alternatives section", docgenSrc.includes("STACK DISCIPLINE") && docgenSrc.includes('section titled "Rejected alternatives"') && docgenSrc.includes("Never propose, recommend, or compare a non-locked technology"));
+check("8k API_SPEC prompt requires the auth header and an RLS section when the backend is Supabase", (() => {
+  const src = readFileSync(new URL("../src/lib/constants.ts", import.meta.url), "utf8");
+  const at = src.indexOf('kind: "API_SPEC"');
+  const block = src.slice(at, src.indexOf('kind: "DESIGN_SYSTEM"', at));
+  return block.includes("Authorization: Bearer <access_token>") && block.includes("Row-Level Security (RLS)") && block.includes("backend is Supabase");
+})());
+check("8l API_SPEC is stack-sensitive so Fix / Align regenerates it", (() => {
+  const at = docgenSrc.indexOf("STACK_SENSITIVE_KINDS");
+  const block = docgenSrc.slice(at, docgenSrc.indexOf("as const", at));
+  return block.includes('"API_SPEC"');
+})());
 const packSrc = readFileSync(new URL("../src/lib/doc-pack.ts", import.meta.url), "utf8");
 check("8d finish pack never re-runs a saved 100+ word doc", packSrc.includes("docIsReady") && packSrc.includes("isUnfinishedStub") && !packSrc.includes("isStubDoc(content)"));
 check("8e finish pack readiness ignores stale failure rows when content exists", packSrc.includes("return !docIsReady(content") && !packSrc.includes('gen?.status === "failed";'));

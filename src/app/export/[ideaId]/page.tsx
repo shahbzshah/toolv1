@@ -50,6 +50,7 @@ const ALIGN_KINDS = new Set([
   "SYNC_SPEC",
   "BRD",
   "DATABASE_SCHEMA",
+  "API_SPEC",
 ]);
 
 function ChecklistRow({
