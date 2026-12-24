@@ -13,7 +13,11 @@
  * they disagree.
  */
 
-import type { AppPlatform } from "./platforms";
+import {
+  deriveStackLock,
+  repairPlatform,
+  type AppPlatform,
+} from "./platforms.ts";
 
 export type TechDecisionKey =
   | "database"
@@ -544,4 +548,72 @@ export function mergeDecisions(
     if (value) out[def.key] = value;
   }
   return out;
+}
+
+export type ProjectRepairInput = {
+  /** Project.platform as stored. */
+  platform: string | null | undefined;
+  /** StitchPrompt.platform / promptText — what the design was built for. */
+  promptPlatform?: string | null;
+  promptText?: string | null;
+  /** Idea + Refined Brief text (title, pitch, features, audience, brief doc). */
+  briefText?: string | null;
+  stackLock?: string | null;
+  techDecisions?: string | null;
+};
+
+export type ProjectRepairPlan = {
+  platform: AppPlatform | null;
+  /** Final decisions (existing user locks always win). */
+  decisions: TechDecisions;
+  decisionsJson: string | null;
+  stackLock: string | null;
+  changed: { platform: boolean; decisions: boolean; stackLock: boolean };
+  platformSource: "prompt" | "brief" | "stack" | "repaired" | "keep" | "none";
+};
+
+/**
+ * Repair plan for EXISTING projects opened on the Docs page (2026-12-24: Duka
+ * Docs said "Web application" and 0/7 decisions locked). Pure — the DB wrapper
+ * is lib/project-repair.ts.
+ *  - Platform: repaired via repairPlatform (null → derived; wrong "web" while
+ *    the design/brief/locked stack is native → mobile).
+ *  - Decisions: only when NOTHING is locked yet (0/7), derived with the same
+ *    deriveDecisions(platform, briefText) the brief save uses. A project with
+ *    any user-locked value is left exactly as it is.
+ *  - Stack lock: filled from the platform only when it was empty.
+ */
+export function computeProjectRepair(input: ProjectRepairInput): ProjectRepairPlan {
+  const existing = parseTechDecisions(input.techDecisions);
+  const repaired = repairPlatform({
+    current: input.platform,
+    promptPlatform: input.promptPlatform,
+    promptText: input.promptText,
+    briefText: input.briefText,
+    stackLock: input.stackLock,
+    frontend: existing.frontend,
+  });
+  const platform = repaired.platform;
+  const hadLocks = Object.keys(existing).length > 0;
+  const decisions = hadLocks
+    ? existing
+    : mergeDecisions(existing, deriveDecisions(platform, input.briefText));
+  const decisionsChanged =
+    !hadLocks && Object.keys(decisions).length > 0;
+  const decisionsJson =
+    Object.keys(decisions).length > 0 ? JSON.stringify(decisions) : null;
+  const currentStack = input.stackLock?.trim() ?? "";
+  const stackLock = currentStack || (platform ? deriveStackLock(platform) : null);
+  return {
+    platform,
+    decisions,
+    decisionsJson,
+    stackLock,
+    changed: {
+      platform: repaired.changed,
+      decisions: decisionsChanged,
+      stackLock: !currentStack && !!stackLock,
+    },
+    platformSource: repaired.source,
+  };
 }

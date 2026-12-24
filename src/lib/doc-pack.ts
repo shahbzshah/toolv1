@@ -11,6 +11,7 @@ import { AIConfigError } from "@/lib/ai";
 import { applicableKinds, toIdeaLike } from "@/lib/constants";
 import { generateDocForIdea } from "@/lib/docgen";
 import { isUnfinishedStub } from "@/lib/doc-health";
+import { repairProjectDefaults } from "@/lib/project-repair";
 
 export type DocPackKindStatus = {
   kind: string;
@@ -83,6 +84,9 @@ function docIsReady(
 
 /** Current per-doc status for the Docs page (denominator = applicable kinds). */
 export async function getDocPackStatus(ideaId: string): Promise<DocPackStatus> {
+  // Repair existing projects before reading: platform + decisions feed the
+  // docs, so the status must reflect the repaired project (no-op when fine).
+  await repairProjectDefaults(ideaId);
   const idea = await loadPack(ideaId);
   if (!idea) throw new Error("Idea not found.");
   const applicable = applicableKinds(toIdeaLike(idea, idea.project));
@@ -153,6 +157,10 @@ export async function runDocPack(
   // Leave room for the final status query.
   const workDeadlineAt = deadlineAt - 8_000;
 
+  // Repair existing projects first: the platform + locked decisions derived
+  // here are injected into every doc generated in this pack, so all docs name
+  // one database/stack (Duka had platform null + 0/7 decisions).
+  await repairProjectDefaults(ideaId);
   const idea = await loadPack(ideaId);
   if (!idea) throw new Error("Idea not found.");
   if (idea.status !== "approved") {

@@ -566,3 +566,56 @@ security, password, engine, stitch, stitch-merge, design, demand, seo, sitemap) 
 3. Server log: `[docgen] ok kind=API_SPEC …`, and if a reasoning reply is rejected the exact reason
    is printed (`[docgen] reasoning rejected kind=… reasoning rejected: <reason>`).
 
+
+---
+
+## Round 2 — TASK 2: Platform + locked decisions on EXISTING projects (2026-12-24)
+
+**Root cause**
+- `Project.platform` / `techDecisions` / `stackLock` were only written at write time (round 1:
+  `save-brief`, `createPrdProject`, `to-refine`, stitch-prompt save). Projects created BEFORE that
+  still had `platform = null` (or `"web"`), no decisions (0/7) and no stack lock — so Duka's Design
+  page showed Android (from the Stitch prompt) while Docs fell back to "Web application", the
+  "LOCKED TECHNICAL DECISIONS (MANDATORY)" block rendered empty and every new doc was free to pick
+  its own database.
+- `inferAppPlatform` / `platformFromPrompt` only knew Android/iOS as native; a Mac app (Dardo) read
+  as "no signal", so its platform stayed null → "Web application".
+
+**Fix**
+- `src/lib/platforms.ts`
+  - native signals now include Mac/macOS, "mac app", menu-bar app, desktop app, Windows app and
+    `platformFromPrompt` maps macOS/desktop-app strings to native. Web wording still wins first.
+  - `repairPlatform(evidence) → { platform, changed, source }`: null → derive (design prompt first
+    `StitchPrompt.platform` / `promptText`, then idea+Refined Brief, then the locked stack);
+    `"web"` while the design prompt says native (and the stack is not a Next.js/Vercel web lock) →
+    repaired to `"mobile"`; `"mobile"` and agreeing values are kept. Nothing is flipped to web.
+- `src/lib/decisions.ts` — `computeProjectRepair(input)` combines `repairPlatform`,
+  `deriveDecisions(platform, briefText)` (the exact path brief save uses) + `mergeDecisions`:
+  decisions are auto-locked only when **nothing** is locked yet (0/7); any existing user lock is
+  kept verbatim; `stackLock` is filled from the platform only when it was empty.
+- `src/lib/project-repair.ts` (new) — DB wrapper `repairProjectDefaults(ideaId)`: loads the idea,
+  its project (platform, stackLock, techDecisions, StitchPrompt), the Refined Brief and features,
+  builds one `briefText`, applies `computeProjectRepair` and writes only the fields that changed
+  (idempotent no-op when the project already agrees). Never throws into the caller.
+- Call sites: `GET /api/docs` (Docs page load — runs inside `Promise.all` before the page fetches
+  `/api/projects/:id`, so the header, Locked Decisions panel and consistency check all read the
+  repaired values on the first render) and both doc-pack entry points (`getDocPackStatus` and
+  `runDocPack`) so Finish pack also starts — and generates the missing docs — with the repaired
+  platform + locked decisions injected.
+
+**Files**: `src/lib/platforms.ts`, `src/lib/decisions.ts`, `src/lib/project-repair.ts` (new),
+`src/app/api/docs/route.ts`, `src/lib/doc-pack.ts`, `scripts/platform-decisions-test.mjs`.
+
+**Tests**: `npx tsc --noEmit` exit 0. `node scripts/platform-decisions-test.mjs` 51/51 pass (new:
+Mac/native signals, `repairPlatform` null/web/mobile/keep cases, Duka + Dardo repair plans,
+0/7 → locked decisions via the same `deriveDecisions`, user locks + stack lock never overwritten,
+already-correct project is a no-op, source guards for the Docs-load / pack-start calls). Full
+battery re-run — all ALL PASS.
+
+**Live-test steps for Ziggy**
+1. Open Duka Docs (no click): header reads **Android + iOS native**, Locked Decisions shows locked
+   values (was 0/7), one database (PostgreSQL) named. Reload — nothing is re-written (no-op).
+2. Same on zero / Chama (Android) and Dardo (Mac): header is native, decisions > 0.
+3. Click Finish pack once → the docs generated now name the same database/stack (no contradictions
+   in the Consistency audit).
+

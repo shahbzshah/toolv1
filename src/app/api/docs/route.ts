@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
 import { DOC_KINDS } from "@/lib/constants";
 import { saveDocWithSnapshot } from "@/lib/docgen";
+import { repairProjectDefaults } from "@/lib/project-repair";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -31,6 +32,10 @@ export async function GET(req: Request) {
   if (!idea) {
     return NextResponse.json({ error: "Idea not found." }, { status: 404 });
   }
+  // Docs load repairs pre-round-1 projects (platform from the design/brief,
+  // decisions auto-locked when 0/7). Runs before the page reads the project, so
+  // the header, the Locked Decisions panel and the consistency check all agree.
+  await repairProjectDefaults(ideaId);
   const docs = await prisma.document.findMany({
     where: { ideaId },
     select: { id: true, ideaId: true, kind: true, content: true, updatedAt: true },

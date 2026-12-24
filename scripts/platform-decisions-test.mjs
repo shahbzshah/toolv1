@@ -1,10 +1,13 @@
+import { readFileSync } from "node:fs";
 import {
   PLATFORM_STACKS,
   deriveStackLock,
   inferAppPlatform,
   platformFromPrompt,
+  repairPlatform,
 } from "../src/lib/platforms.ts";
 import {
+  computeProjectRepair,
   deriveDecisions,
   mergeDecisions,
   techDecisionsBlock,
@@ -65,6 +68,92 @@ const block = techDecisionsBlock(merged);
 check("6a block lists every locked value", Object.values(merged).every((v) => block.includes(String(v))));
 check("6b block is mandatory-worded", /LOCKED TECHNICAL DECISIONS \(MANDATORY\)/.test(block));
 check("6c empty decisions → empty block", techDecisionsBlock({}) === "");
+
+// 7. EXISTING projects: platform repair (Duka / zero / Chama / Dardo).
+check("7a Mac app brief is native (Dardo)", inferAppPlatform("Dardo — a Mac menu bar app that watches Hacker News") === "mobile");
+check("7b macOS prompt platform is native", platformFromPrompt("desktop app (macOS menu bar)") === "mobile");
+check("7c a web project stays web", platformFromPrompt("web application (responsive website for desktop and mobile browsers)") === "web" && inferAppPlatform("A SaaS web dashboard for teams") === "web");
+check("7d null platform + mobile design prompt → mobile", (() => {
+  const r = repairPlatform({ current: null, promptPlatform: "mobile (Android + iOS native app)" });
+  return r.platform === "mobile" && r.changed;
+})());
+check("7e Docs says web but the design prompt is native → repaired to mobile (Duka)", (() => {
+  const r = repairPlatform({ current: "web", promptPlatform: "mobile (Android + iOS native app)" });
+  return r.platform === "mobile" && r.changed && r.source === "repaired";
+})());
+check("7f Docs says web, prompt silent, brief is a Mac app → repaired to mobile (Dardo)", (() => {
+  const r = repairPlatform({ current: "web", promptPlatform: null, briefText: "Dardo is a Mac app for Hacker News" });
+  return r.platform === "mobile" && r.changed;
+})());
+check("7g web platform with a Next.js lock is kept (real web switch stays web)", (() => {
+  const r = repairPlatform({
+    current: "web",
+    promptPlatform: "mobile (Android + iOS native app)",
+    stackLock: PLATFORM_STACKS.web,
+    frontend: "Next.js",
+  });
+  return r.platform === "web" && !r.changed;
+})());
+check("7h mobile platform is never flipped to web", (() => {
+  const r = repairPlatform({ current: "mobile", promptPlatform: "web application", briefText: "web app" });
+  return r.platform === "mobile" && !r.changed;
+})());
+check("7i ambiguous everything → platform stays null", repairPlatform({ current: null, briefText: "A filing cabinet for receipts" }).platform === null);
+
+// 8. computeProjectRepair: 0/7 decisions get locked, user locks never overwritten.
+const dukaRepair = computeProjectRepair({
+  platform: null,
+  promptPlatform: "mobile (Android + iOS native app)",
+  promptText: "A stock alert mobile app for duka owners, React Native, offline friendly",
+  briefText: "Duka Stock Alert — low stock alerts for small shops, Android app",
+  stackLock: null,
+  techDecisions: "{}",
+});
+check("8a Duka platform repaired to mobile", dukaRepair.platform === "mobile" && dukaRepair.changed.platform);
+check("8b Duka decisions locked (was 0/7)", Object.keys(dukaRepair.decisions).length >= 5 && dukaRepair.changed.decisions);
+check("8c derived decisions are the same path as brief save", (() => {
+  const sorted = (o) => JSON.stringify(Object.keys(o).sort().map((k) => [k, o[k]]));
+  return sorted(dukaRepair.decisions) === sorted(deriveDecisions("mobile", "Duka Stock Alert — low stock alerts for small shops, Android app"));
+})());
+check("8d stack lock filled from the platform when empty", dukaRepair.changed.stackLock && dukaRepair.stackLock === deriveStackLock("mobile"));
+check("8e one canonical database across the locked decisions", /PostgreSQL/.test(dukaRepair.decisions.database ?? ""));
+check("8f prompt/decisions give docgen the same database + frontend", /React Native/.test(dukaRepair.decisions.frontend ?? "") && /Supabase/.test(dukaRepair.decisions.backend ?? ""));
+const userLocked = computeProjectRepair({
+  platform: "mobile",
+  briefText: "offline expense tracker for Android",
+  stackLock: "My custom stack",
+  techDecisions: JSON.stringify({ database: "SQLite", frontend: "Flutter" }),
+});
+check("8g user-locked decisions are never overwritten", userLocked.decisions.database === "SQLite" && userLocked.decisions.frontend === "Flutter" && !userLocked.changed.decisions);
+check("8h user stack lock is never overwritten", userLocked.stackLock === "My custom stack" && !userLocked.changed.stackLock);
+const dardoRepair = computeProjectRepair({
+  platform: "web",
+  promptPlatform: null,
+  briefText: "Dardo — a Mac menu bar app that watches Hacker News for launches",
+  stackLock: null,
+  techDecisions: null,
+});
+check("8i Dardo repaired to mobile + decisions locked from the brief", dardoRepair.platform === "mobile" && Object.keys(dardoRepair.decisions).length >= 5);
+check("8j already-correct project is a no-op", (() => {
+  const again = computeProjectRepair({
+    platform: "mobile",
+    promptPlatform: "mobile (Android + iOS native app)",
+    briefText: "Duka Stock Alert — low stock alerts for small shops, Android app",
+    stackLock: deriveStackLock("mobile"),
+    techDecisions: JSON.stringify(deriveDecisions("mobile", "Duka Stock Alert — low stock alerts for small shops, Android app")),
+  });
+  return !again.changed.platform && !again.changed.decisions && !again.changed.stackLock;
+})());
+
+// 9. Source guards: repair runs on Docs load and at Finish pack start.
+const docsRoute = readFileSync(new URL("../src/app/api/docs/route.ts", import.meta.url), "utf8");
+check("9a GET /api/docs repairs the project on Docs load", docsRoute.includes("repairProjectDefaults(ideaId)"));
+const docPack = readFileSync(new URL("../src/lib/doc-pack.ts", import.meta.url), "utf8");
+check("9b Finish pack repairs before status and before generating", (docPack.match(/repairProjectDefaults\(ideaId\)/g) ?? []).length >= 2);
+check("9c repair writes only platform/stackLock/techDecisions", (() => {
+  const repair = readFileSync(new URL("../src/lib/project-repair.ts", import.meta.url), "utf8");
+  return repair.includes("prisma.project.update") && repair.includes("patch.platform") && repair.includes("patch.stackLock") && repair.includes("patch.techDecisions");
+})());
 
 console.log(fails === 0 ? "\nALL PASS" : `\n${fails} FAILED`);
 if (fails > 0) process.exit(1);
