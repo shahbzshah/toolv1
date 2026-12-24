@@ -5,6 +5,7 @@ import { createPrdProject } from "@/lib/scout/project";
 import { resolveScoutModel, streamProviderChat } from "@/lib/scout/providers";
 import { aiSystemPrompt, brief, type HistoryMessage } from "@/lib/scout/refine";
 import type { ChatMeta, PoolItem } from "@/lib/scout/types";
+import { sanitizeRefineLinks } from "@/lib/scout/links";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -210,7 +211,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
         send({ error: err instanceof Error ? err.message : "Something went wrong in the room." });
       }
       try {
-        const content = full.trim();
+        const content = sanitizeRefineLinks(full.trim(), meta.refineUrl ?? null);
         if (content) {
           await prisma.scoutMessage.create({
             data: {

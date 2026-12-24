@@ -37,9 +37,9 @@ export async function POST(req: Request) {
     where: { id: projectId, userId: auth.user.id },
     include: {
       ideas: {
-        orderBy: { createdAt: "desc" },
-        take: 1,
-        select: { features: true, title: true },
+        orderBy: { updatedAt: "desc" },
+        take: 5,
+        select: { features: true, title: true, status: true },
       },
       uploads: {
         orderBy: { createdAt: "desc" },
@@ -53,7 +53,11 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Project not found." }, { status: 404 });
   }
 
-  const idea = project.ideas[0];
+  // Canonical feature list: the approved (locked) idea wins, newest updated —
+  // the same source Docs/PRD/export use. Fall back to the newest row only when
+  // nothing is approved yet.
+  const idea =
+    project.ideas.find((i) => i.status === "approved") ?? project.ideas[0];
   if (!idea) {
     return NextResponse.json({ error: "No idea found for this project." }, { status: 400 });
   }

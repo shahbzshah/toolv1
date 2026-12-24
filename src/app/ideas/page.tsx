@@ -127,6 +127,9 @@ export default function IdeasPage() {
   const [scanning, setScanning] = useState(false);
   const [scanElapsed, setScanElapsed] = useState(0);
   const [scanKeyword, setScanKeyword] = useState("");
+  // Last keyword whose Play Store scan finished in this session — suppresses
+  // the stale "press Scan Play Store" hint once the scan has run.
+  const [scannedKeyword, setScannedKeyword] = useState("");
   const [scanError, setScanError] = useState("");
   const [watchOpen, setWatchOpen] = useState(false);
   const [sourcesOpen, setSourcesOpen] = useState(false);
@@ -249,6 +252,7 @@ export default function IdeasPage() {
       }
       const found = data?.scan?.resultsCount ?? data?.opportunities?.length ?? 0;
       toast(`Scan finished — ${found} ${found === 1 ? "opportunity" : "opportunities"}.`, "success");
+      setScannedKeyword(k);
       setChip("playstore");
       await Promise.all([loadFeed(), loadScans()]);
     } catch (err) {
@@ -354,6 +358,18 @@ export default function IdeasPage() {
   }
 
   const counts = feed?.counts ?? null;
+  // Has a Play Store scan already finished for the typed keyword? When yes,
+  // the "press Scan Play Store" hint is stale and must not be shown.
+  const qTrim = q.trim();
+  const qLower = qTrim.toLowerCase();
+  const scanDoneForQ =
+    qTrim.length > 0 &&
+    (scannedKeyword.toLowerCase() === qLower ||
+      scans.some(
+        (s) =>
+          s.keyword.trim().toLowerCase() === qLower &&
+          s.status.toLowerCase() === "completed"
+      ));
   const chipItems = useMemo(() => {
     const items = feed?.items ?? [];
     const ql = q.trim().toLowerCase();
@@ -465,9 +481,9 @@ export default function IdeasPage() {
             {scanError}
           </p>
         ) : null}
-        {q.trim() && !scanning ? (
+        {qTrim && !scanning && !scanDoneForQ ? (
           <p className="sc-pool-note" style={{ margin: "-4px 0 12px" }}>
-            Showing matches for &ldquo;{q.trim()}&rdquo; across every source — press Scan Play
+            Showing matches for &ldquo;{qTrim}&rdquo; across every source — press Scan Play
             Store to search the store for it too.
           </p>
         ) : null}
@@ -540,8 +556,10 @@ export default function IdeasPage() {
           <p className="sc-empty-note">
             {chip === "saved"
               ? "Nothing saved yet — tap ☆ Save on a Play Store card and it lands here."
-              : q.trim()
-                ? `No ideas match “${q.trim()}” in this view. Try All, or press Scan Play Store to search the store for it.`
+              : qTrim
+                ? scanDoneForQ
+                  ? `No ideas match “${qTrim}” in this view. Try the All chip.`
+                  : `No ideas match “${qTrim}” in this view. Try All, or press Scan Play Store to search the store for it.`
                 : "Nothing here yet. Type a keyword above to scan the Play Store, or open Sources to see what the app is watching."}
           </p>
         ) : (

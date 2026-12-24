@@ -166,6 +166,31 @@ Keep the output stable between runs: list gaps in the SAME order as the FEATURES
       throw new Error("AI returned an invalid review.");
     }
 
+    // Persist the review per design version (Synthesis Scorecard survives a
+    // reload and the last score stays visible until a new review runs).
+    try {
+      let map: Record<string, unknown> = {};
+      if (project.designReviewAi) {
+        const parsed: unknown = JSON.parse(project.designReviewAi);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          map = parsed as Record<string, unknown>;
+        }
+      }
+      map[currentBatch] = {
+        review,
+        alignmentScore: review.alignmentScore,
+        versionKey: currentBatch,
+        at: new Date().toISOString(),
+      };
+      await prisma.project.update({
+        where: { id: projectId },
+        data: { designReviewAi: JSON.stringify(map) },
+      });
+    } catch (persistErr) {
+      // Persisting is best-effort — the review still returns to the page.
+      console.warn("[stitch-review] could not persist review:", persistErr);
+    }
+
     // Track AI token consumption (estimated — the API returns no usage).
     await logAiUsage({
       userId: auth.user.id,

@@ -625,7 +625,7 @@ html { scrollbar-color: rgba(255, 255, 255, 0.16) transparent; }
 .sc-icard-title { font-size: 15px; font-weight: 600; line-height: 1.35; color: #f5f6f8; text-decoration: none; display: block; }
 a.sc-icard-title:hover { color: #5dd62c; }
 .sc-icard-meta { font-family: ui-monospace, Consolas, monospace; font-size: 10.5px; color: #656d7c; margin-top: 5px; display: flex; flex-wrap: wrap; gap: 3px 10px; }
-.sc-icard-why { margin: 9px 0 0; font-size: 12.5px; line-height: 1.55; color: #98a0ae; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.sc-icard-why { margin: 9px 0 0; font-size: 12.5px; line-height: 1.55; color: #98a0ae; display: block; white-space: normal; overflow: visible; }
 .sc-icard-actions { margin-top: 11px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .sc-empty-note { color: #98a0ae; font-size: 13.5px; padding: 20px 4px; line-height: 1.6; }
 @media (max-width: 560px) {

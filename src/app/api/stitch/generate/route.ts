@@ -333,6 +333,7 @@ export async function POST(req: Request) {
           orderBy: { createdAt: "asc" },
           select: { id: true, filename: true },
         });
+        const resumeKey = await resolveStitchKey(auth.user.id).catch(() => null);
         await prisma.stitchPrompt.update({
           where: { id: prompt.id },
           data: {
@@ -341,6 +342,7 @@ export async function POST(req: Request) {
             generatedBatchId: batchId,
             generatedAt: new Date(),
             generatingAt: null,
+            keySource: resumeKey?.source ?? null,
           },
         }).catch(() => {});
         await prisma.stitchGenerationJob.update({
@@ -377,6 +379,8 @@ export async function POST(req: Request) {
       tokensIn: estimateTokens(effectivePrompt.length),
     });
 
+    const resolvedKey = await resolveStitchKey(auth.user.id).catch(() => null);
+    const keySource = resolvedKey?.source ?? null;
     const { stitchProjectId, screens, canvasRetained } = await generateWithStitch(auth.user.id, {
       title: idea.title,
       promptText: effectivePrompt,
@@ -447,6 +451,9 @@ export async function POST(req: Request) {
         generatedBatchId: batchId,
         generatedAt: new Date(),
         generatingAt: progress.developing ? new Date() : null,
+        // Which key created/updated this Stitch project (own vs app-level) —
+        // Stitch projects are account-scoped, so this explains 404s.
+        keySource,
       },
     }).catch(() => {});
 

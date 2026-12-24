@@ -35,6 +35,7 @@ export async function GET(req: Request) {
       screens: true,
       generatedBatchId: true,
       generatingAt: true,
+      keySource: true,
     },
   });
   if (!prompt?.stitchProjectId) {
@@ -69,6 +70,7 @@ export async function GET(req: Request) {
 
   return NextResponse.json({
     ok: true,
+    keySource: prompt.keySource ?? null,
     progress: buildStitchProgress({
       linked: true,
       expected,

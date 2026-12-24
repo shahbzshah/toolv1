@@ -18,6 +18,7 @@ import {
   PLATFORM_DECISIONS,
   PLATFORM_LABELS,
   PLATFORM_STACKS,
+  platformFromPrompt,
   type AppPlatform,
 } from "@/lib/platforms";
 
@@ -195,6 +196,11 @@ export default function StitchPromptPage() {
   // finish, then import" polling loop (new run, manual sync, unlink, unmount).
   const generateWatchRef = useRef(0);
   const [review, setReview] = useState<StitchReview | null>(null);
+  // Persisted reviews per design version (Project.designReviewAi) so the
+  // Synthesis Scorecard shows the last score after a reload.
+  const [reviewByVersion, setReviewByVersion] = useState<
+    Record<string, { review: StitchReview; alignmentScore: number; at?: string }>
+  >({});
   const [reviewing, setReviewing] = useState(false);
   const [uploads, setUploads] = useState<DesignUpload[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -385,8 +391,19 @@ export default function StitchPromptPage() {
       setPlatform(
         data.platform === "mobile" || data.platform === "web"
           ? data.platform
-          : null
+          : platformFromPrompt(data.promptPlatform ?? null)
       );
+      // Persisted last design review per version (Synthesis Scorecard).
+      try {
+        const stored: unknown = data.designReviewAi ? JSON.parse(data.designReviewAi) : {};
+        if (stored && typeof stored === "object" && !Array.isArray(stored)) {
+          setReviewByVersion(
+            stored as Record<string, { review: StitchReview; alignmentScore: number; at?: string }>
+          );
+        }
+      } catch {
+        // malformed stored reviews — ignore, the scorecard simply starts empty
+      }
       setTechDecisions(parseTechDecisions(data.techDecisions ?? null));
       // No prompt yet → generate it automatically; it's a required step.
       if (!existing) {
@@ -1433,6 +1450,17 @@ export default function StitchPromptPage() {
       }
       if (!res.ok) throw new Error(data.error || "Review failed.");
       setReview(data.review ?? null);
+      if (data.review) {
+        const fresh = data.review;
+        setReviewByVersion((prev) => ({
+          ...prev,
+          [versionKey]: {
+            review: fresh,
+            alignmentScore: fresh.alignmentScore,
+            at: new Date().toISOString(),
+          },
+        }));
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong.");
     } finally {
@@ -1479,6 +1507,13 @@ export default function StitchPromptPage() {
   // fast local cache and offline fallback.
   const versionKey = currentVersion?.key ?? "unversioned";
   const storageKey = `stitch-coverage-overrides:${projectId}:${versionKey}`;
+
+  // Show the persisted review for the selected version (Synthesis Scorecard
+  // keeps the last score across reloads and version switches).
+  useEffect(() => {
+    setReview(reviewByVersion[versionKey]?.review ?? null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [versionKey, reviewByVersion]);
 
   // Load persisted overrides whenever the project or version changes.
   useEffect(() => {

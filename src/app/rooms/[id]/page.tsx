@@ -10,6 +10,7 @@ import ScoutMarkdown from "@/components/scout/ScoutMarkdown";
 import ScIcon from "@/components/scout/ScIcon";
 import { readScoutModel, shortModel, SCOUT_MODEL_EVENT } from "@/components/scout/ScoutModelPicker";
 import type { ChatMeta, ScoutMessageDto, ScoutRoomDto } from "@/lib/scout/types";
+import { sanitizeRefineLinks } from "@/lib/scout/links";
 
 type SseEvent = { token?: string; notice?: string; error?: string; done?: boolean };
 
@@ -276,7 +277,7 @@ export default function RoomPage() {
                       <span>filters: {meta.applied.join(" · ")}</span>
                     ) : null}
                   </div>
-                  <ScoutMarkdown text={m.content} />
+                  <ScoutMarkdown text={sanitizeRefineLinks(m.content, meta?.refineUrl)} />
                   {shortlist.length > 0 ? (
                     <div className="sc-shortlist">
                       {shortlist.map((s, idx) => (

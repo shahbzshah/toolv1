@@ -144,8 +144,12 @@ export async function GET(req: Request) {
     paletteScore: picked?.score ?? null,
     paletteTokens: picked?.tokens ?? null,
     platform: project?.platform ?? null,
+    // The prompt's own platform is the display fallback for the selector when
+    // the project has none yet (write-time persistence happens on save).
+    promptPlatform: prompt?.platform ?? null,
     stackLock: project?.stackLock ?? null,
     techDecisions: project?.techDecisions ?? null,
+    designReviewAi: project?.designReviewAi ?? null,
   });
 }
 

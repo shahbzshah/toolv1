@@ -11,6 +11,7 @@ import ScoutMarkdown from "@/components/scout/ScoutMarkdown";
 import ScIcon from "@/components/scout/ScIcon";
 import ResearchAgents from "@/components/scout/ResearchAgents";
 import type { ResearchAgent, SourceRef } from "@/lib/scout/types";
+import { sanitizeRefineLinks } from "@/lib/scout/links";
 
 type HomeResult = { projectId: string; ideaId: string; title: string; refineUrl: string; docsUrl: string; exportUrl: string };
 
@@ -234,7 +235,7 @@ export default function HomePage() {
   const shownNote = status
     ? meta
       ? `${meta.candidates} candidates · ${meta.shown}/10 shown · run ${meta.run || meta.day}`
-      : "no digest on disk yet — run node src\\run.mjs"
+      : "Today's digest isn't ready yet — run a crawl to see fresh ideas"
     : "AI chat · ideas from the morning crawl land in Ideas";
 
   const empty = msgs.length === 0 && !streaming;
@@ -335,7 +336,10 @@ export default function HomePage() {
                         {m.engine ? <span className="sc-eng-tag">{m.engine}</span> : null}
                         {result ? <span>project created</span> : null}
                       </div>
-                      <ScoutMarkdown text={m.text} sources={m.sources} />
+                      <ScoutMarkdown
+                        text={sanitizeRefineLinks(m.text, result?.refineUrl)}
+                        sources={m.sources}
+                      />
                       <ResearchAgents agents={m.agents} />
                       <SourcesBlock sources={m.sources} />
                       {result ? (

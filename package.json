@@ -19,6 +19,7 @@
     "test:stitch-progress": "node scripts/stitch-progress-test.mjs",
     "test:coverage": "node scripts/coverage-match-test.mjs",
     "test:audit": "node scripts/audit-count-test.mjs",
+    "test:minor": "node scripts/minor-fixes-test.mjs",
     "test:worker": "node scripts/worker-test.mjs",
     "test:color": "node scripts/color-test.mjs",
     "test:security": "node scripts/security-test.mjs",

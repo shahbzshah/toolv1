@@ -20,6 +20,7 @@
  */
 import { chat, parseJsonLoose, type ChatMessage } from "@/lib/ai";
 import { searchWeb, type WebResult } from "./websearch";
+import { isEconomyStatTitle, isOffTopicSource } from "./source-filter";
 import {
   SKIP_HOST,
   SKIP_PATH,
@@ -832,6 +833,14 @@ async function runResearcher(
           // Skip dead-end hosts (tube/social/paywalled storefronts) for web
           // search hits â€” Play Store arrives through its own tool.
           if (SKIP_HOST.test(domainOf(r.url))) continue;
+          // Drop marketplace/encyclopedia/country-economy noise for competitor
+          // research (Wikipedia stays only for facets using the wiki tool).
+          if (
+            isOffTopicSource(r.url, { allowEncyclopedia: facet.tools.includes("wiki") }) ||
+            isEconomyStatTitle(r.title)
+          ) {
+            continue;
+          }
           hits.push({ title: r.title, url: r.url, snippet: r.snippet, engine: "web" });
         }
       }

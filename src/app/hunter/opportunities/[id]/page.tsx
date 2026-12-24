@@ -856,7 +856,7 @@ function EvidenceSections({ evidence, opp }: { evidence: any; opp: Opportunity }
         </div>
         <div className="mt-4 grid grid-cols-2 gap-4 md:grid-cols-4">
           <div>
-            <p className="label-caps text-muted-foreground">Wedge score</p>
+            <p className="label-caps text-muted-foreground">Wedge score (keyword)</p>
             <p className="mt-1 font-mono text-lg text-foreground">{wedge.wedgeScore ?? "—"}/100</p>
           </div>
           <div>
@@ -1652,7 +1652,7 @@ export default function OpportunityDetailPage({
                   Editorial Thesis
                 </span>
                 <h2 className="font-serif text-[1.75rem] font-medium leading-tight text-foreground">
-                  Why it scores {tier.score}/100
+                  Why the opportunity scores {tier.score}/100
                 </h2>
               </div>
             </div>
@@ -1670,7 +1670,7 @@ export default function OpportunityDetailPage({
               <div className="mt-6 overflow-hidden rounded-xl border border-border bg-background">
                 <div className="flex flex-wrap items-end justify-between gap-2 px-5 pt-4">
                   <div>
-                    <p className="label-caps text-muted-foreground">Composite score</p>
+                    <p className="label-caps text-muted-foreground">Opportunity score</p>
                     <p className="font-mono text-3xl font-bold leading-tight text-foreground">
                       {Math.round(opp.score)}
                       <span className="text-base font-medium text-muted-foreground">/100</span>

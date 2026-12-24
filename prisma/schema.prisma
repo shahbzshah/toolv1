@@ -199,6 +199,7 @@ model Project {
   decisions    String?        // JSON array of applied refine decisions — persists the decisions log
   coverageOverrides String?   // JSON object { "<versionKey>": { "<feature>": boolean } } — Stitch coverage audit ticks
   coverageAi       String?    // JSON object { "<versionKey>": { "<featureIndex>": {covered,matchedFile,reason} } } — persisted AI coverage results
+  designReviewAi   String?    // JSON object { "<versionKey>": { review, alignmentScore, at } } — persisted last design review per version
   createdAt    DateTime       @default(now())
   updatedAt    DateTime       @updatedAt
   ideas        Idea[]
@@ -274,6 +275,11 @@ model StitchPrompt {
   generatedBatchId String?
   generatedAt      DateTime?
   generatingAt     DateTime?
+  /// Which Stitch key created the linked project (own = the user's key,
+  /// app = the workspace/app-level key). Stitch projects are scoped to the
+  /// account that owns the key — a project created with the app key is not
+  /// visible in a user's signed-in Stitch account until they relink/recreate.
+  keySource        String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 }

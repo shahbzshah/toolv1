@@ -26,7 +26,7 @@ type RunRow = {
 
 /**
  * "Sources" — the one place that shows what the app is watching for ideas:
- * the daily crawl on this PC, the Play Store watchlist, and the Idea Engine
+ * the daily crawl, the Play Store watchlist, and the Idea Engine
  * feeds (news, app stores, HN, GitHub) with their topics and recent runs.
  */
 export default function SourcesPanel({
@@ -72,7 +72,7 @@ export default function SourcesPanel({
         setCrawlLine(
           m
             ? `${m.day || "latest"} · run ${m.run || "latest"} · ${m.shown ?? 0} shown of ${m.candidates ?? 0} candidates`
-            : "No digest on disk yet — run the crawler on this PC."
+            : "No digest yet — run a crawl to see today's ideas."
         );
       }
     } catch {
@@ -202,8 +202,8 @@ export default function SourcesPanel({
         <section className="flex flex-col gap-2 border-b border-border pb-5">
           <h3 className="label-caps text-foreground">Daily crawl · Reddit, Hacker News, Product Hunt, GitHub</h3>
           <p className="text-xs leading-relaxed text-muted-foreground">
-            Runs on this PC every morning at 07:00 (6 subreddits, Hacker News, Product Hunt, GitHub
-            trending).
+            Runs automatically every morning at 07:00 (6 subreddits, Hacker News, Product Hunt,
+            GitHub trending).
           </p>
           <p className="font-mono text-xs text-muted-foreground">{crawlLine || "Checking the last digest…"}</p>
         </section>

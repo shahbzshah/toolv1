@@ -315,6 +315,116 @@ One section per task: root cause, files changed, commit, tests, live-test steps 
 
 **Tests**: `npx tsc --noEmit` (exit 0); `node scripts/audit-count-test.mjs` 18/18 pass.
 
+---
+
+## TASK 8 — Minor list (one commit, 2026-12-24)
+
+Every line of the pack's minor list, its root cause and fix:
+
+1. **Platform selector "No platform set yet" while prompt/badge says Android/mobile**
+   Root cause: the Design selector read only `Project.platform` (null on mind/crawler projects) while
+   the badge read `StitchPrompt.platform`. Fix: `/api/stitch-prompt` now returns `promptPlatform`; the
+   Design page falls back to `platformFromPrompt(promptPlatform)` for the selector (write-time
+   persistence was added in T3, so a prompt save also stores the project platform).
+2. **Feature list mutations between Refine/coverage/PRD — one canonical locked list**
+   Root cause: coverage read `project.ideas orderBy createdAt desc take 1` (could be a draft/old row)
+   while Docs/PRD/export used the approved idea. Fix: coverage now picks the approved (locked) idea
+   first (newest updated, fallback newest); T4 made `createPrdProject`/`to-refine` store the cleaned
+   list; refine chat already snapshots `IdeaVersion` before AI feature edits and a changed feature list
+   re-marks PRD/brief stale via `idea.updatedAt`.
+3. **Synthesis panel inconsistent — persist last score**
+   Root cause: the review lived only in React state and vanished on reload. Fix: new
+   `Project.designReviewAi` column (migration `20261224130000_design_review`); `/api/stitch-review`
+   persists `{ review, alignmentScore, versionKey, at }` per design version; `stitch-prompt` GET
+   returns it; the Design page seeds the scorecard from the persisted review per `versionKey`, so the
+   last score survives reloads and version switches.
+4. **Stale "press Scan Play Store" hint; card why-text truncation; opportunity 70 vs wedge 55 label**
+   - Hint: `ideas/page.tsx` showed "press Scan Play Store" whenever a query was typed, even after a
+     scan finished. Fix: track the just-scanned keyword + completed recent scans (`scanDoneForQ`) and
+     suppress the hint/empty-state pointer for a keyword whose scan already completed.
+   - Why-text: `.sc-icard-why` had a 2-line `-webkit-line-clamp`; now shows the full sentence block.
+   - Labels: opportunity detail renamed "Composite score" → "Opportunity score", "Why it scores" →
+     "Why the opportunity scores", and the wedge panel "Wedge score" → "Wedge score (keyword)".
+5. **Search sources partly off-topic (Kilimall, Economy of Somalia)**
+   Root cause: research web hits had no domain/title gate, so marketplace listings and
+   encyclopedia/country-economy stat pages entered competitor research. Fix: new pure
+   `src/lib/scout/source-filter.ts` — `isOffTopicSource` (marketplace/economy hosts always;
+   encyclopedia hosts unless the facet uses the wiki tool), `isEconomyStatTitle` ("Economy of …",
+   "GDP growth" pages), `filterResearchHits` (topic-overlap filter + relevance ranking). Wired into
+   `research-agents.ts` web-hit collection.
+6. **Refine link IDs in chat differ from actual URL IDs**
+   Root cause: the model wrote `/refine/<invented-id>` links in prose. Fix: pure
+   `src/lib/scout/links.ts` `sanitizeRefineLinks` replaces any refine link with the real `refineUrl`
+   (or strips it when unknown); applied in the Home chat, the Room chat (render) and the Room message
+   save path.
+7. **Home pipeline strip leaks dev text "no digest on disk yet — run node src\run.mjs"**
+   Fix: Home now says "Today's digest isn't ready yet — run a crawl to see fresh ideas";
+   SourcesPanel copy no longer mentions "on this PC" (crawl line + crawl section).
+8. **Chama Stitch project 404 not shared with signed-in Stitch account**
+   Root cause (code-level, to confirm on prod data): Stitch projects belong to the Stitch account
+   that owns the API key used at creation. `resolveStitchKey` prefers the user's own key and falls
+   back to the app-level key; the key source was never recorded, so a project created with the
+   app-level key is invisible in the user's signed-in Stitch account → 404. Fix: record
+   `StitchPrompt.keySource` (`own` / `app`) on every generation/resume and return it from
+   `/api/stitch/progress` (the existing unreachable-link message already names the key source and the
+
+**Files**: `src/lib/scout/source-filter.ts` (new), `src/lib/scout/links.ts` (new),
+`src/lib/scout/research-agents.ts`, `src/app/api/stitch-prompt/route.ts`,
+`src/app/api/stitch-review/route.ts`, `src/app/api/stitch/progress/route.ts`,
+`src/app/api/stitch/generate/route.ts`, `src/app/api/design/analyze-coverage/route.ts`,
+`src/app/api/scout/rooms/[id]/messages/route.ts`, `src/app/stitch/[projectId]/[ideaId]/page.tsx`,
+`src/app/rooms/[id]/page.tsx`, `src/app/page.tsx`, `src/app/ideas/page.tsx`,
+`src/app/hunter/opportunities/[id]/page.tsx`, `src/app/globals.css`,
+`src/components/scout/SourcesPanel.tsx`, `prisma/schema.prisma`,
+`prisma/migrations/20261224130000_design_review/migration.sql`, `scripts/minor-fixes-test.mjs` (new),
+`package.json`.
+
+**Tests**: `npx tsc --noEmit` (exit 0); `node scripts/minor-fixes-test.mjs` 26/26 pass; full battery
+re-run: docgen, prd, platform, features, stitch-progress, coverage, audit, detector, design, stitch,
+stitch-merge, engine — all ALL PASS.
+
+**Commit**: see git log (T8 commit).
+
+**Live-test steps for Ziggy**
+1. Fresh mind/crawler project → Design selector reflects the prompt platform (or project platform),
+   no "No platform set yet" while the badge says Android/mobile.
+2. Run Review my design → reload the page → the Synthesis Scorecard still shows the last score.
+3. Search "duka" → scan once → the "press Scan Play Store" hint disappears. Idea cards show the full
+   why sentence. Opportunity page labels Opportunity score vs Wedge score (keyword).
+4. Scout chat: prose never shows a wrong `/refine/...` id (replaced with the real link).
+5. Home shows no shell command text.
+6. Chama project → `/api/stitch/progress` `keySource` shows which key created it.
+
+---
+
+## Final summary (deploy + live verification)
+
+- Commits (main, pushed):
+  - T1 `9ee0dcb` — Docs pack recovery ladder, telemetry, stub guard, resumable Finish pack
+  - T2 `d2aae76` — PRD scoped template, non-goal honesty, regen from locked brief (pack first)
+  - T3 `b1a642b` — platform persisted at write time, decisions auto-locked, docgen platform line
+  - T4 `49cb08d` — crawler intake sanitizer + shared AI draft + sentence-safe pitch
+  - T5 `6b6ba6a` — Stitch developing state, auto-poll to full import, fix sends paused
+  - T6 `cdb810a` — coverage evidence index + synonym matcher, lint button fix names exact buttons
+  - T7 `1e7ebcd` — one applicable-kinds denominator, auto audit refresh, honest export
+  - T8 (this commit) — minor list
+- Migrations: `20261224120000_docgen_runs` (DocGeneration), `20261224130000_design_review`
+  (`Project.designReviewAi`, `StitchPrompt.keySource`) — applied by `prisma migrate deploy` on build.
+- Deploy: **not verified from this machine** (no Vercel CLI/session here). Push to `main` is done;
+  confirm the Vercel deployment is READY after the last commit, then run the live tests in
+  `FIX-PACK-KILO.md` Final acceptance (fresh Play Store project + fresh crawler project) and the
+  per-task steps above. If deploy fails, the likely place to look is type/lint in
+  `src/app/stitch/[projectId]/[ideaId]/page.tsx` (largest client edit) — `npx tsc --noEmit` is clean
+  locally.
+- Not done here (needs prod access): regenerate PRD on zero / Chama / Duka / Dardo; read Chama's
+  `keySource`; Vercel READY check.
+
+   relink path). Prod check for Ziggy: Chama `cmy16b6kr0002set1k15r9ubz` → progress `keySource` +
+   server log `[stitch/sync] linked project unreachable (key source: …)`. No key-order bug found (own
+   key is already preferred); a project created with the app/workspace key must be relinked or
+   regenerated with the user's own key.
+
+
 **Commit**: see git log (T7 commit).
 
 **Live-test steps for Ziggy**
