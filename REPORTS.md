@@ -690,3 +690,58 @@ triggers). Full battery re-run — all ALL PASS.
   checks listed per task above. Ziggy live-retests Duka Docs with one Finish-pack click; Duka and
   Dardo Design open should show 8/8 coverage and the native header/decisions on Docs.
 
+---
+
+## Round 3 — TASK 1: SYNC_SPEC still dies `finish_reason=length` (2026-12-24)
+
+**Root cause**
+- SYNC_SPEC was the only doc still failing (`no usable text after 4 attempts
+  (finish_reason=length)` on Duka). Its prompt was the largest: the full Approved Idea + full
+  canonical features + full stack lock + full locked decisions + full Refined Brief (12k) + Stitch
+  design prompt + condensed uploads, and the instructions asked for ~10 wide sections. A reasoning
+  model spent the whole reply budget thinking about that prompt; the ladder only split this kind on
+  attempt 3 and still sent whole-document requests on plans 1–2.
+- The `[docgen] failed` summary logged finish_reason / content / reasoning length per attempt but
+  not usage tokens, so the broken attempt could not be tied to the provider's budget use in one line.
+
+**Fix**
+- `src/lib/doc-health.ts`
+  - `ALWAYS_SPLIT_KINDS = { "SYNC_SPEC" }`: SYNC_SPEC splits into **2 halves from attempt 1** — every
+    plan is compact + split + final-only nudge (8,192 → 16,384 → 12,288 tokens; fallback model also
+    split). No whole-document SYNC_SPEC request is ever made.
+  - `SPLIT_PARTS.SYNC_SPEC` reduced to **two halves** (part 1: local DB/schema + outbox queue +
+    conflict rules; part 2: deletes/tombstones, encryption/cache/background limits, offline UX +
+    airplane-mode test plan), so `splitInstruction` now emits "PART 1 of 2" / "PART 2 of 2".
+  - `LadderResponse` / `LadderAttempt` carry `promptTokens` + `completionTokens`, and the
+    "accepted" record keeps the provider response so usage is not dropped.
+- `src/lib/constants.ts` — SYNC_SPEC instructions capped to exactly 6 terse sections ("context
+  summary, not every document repeated", one short paragraph/table each, no preamble/repetition).
+- `src/lib/docgen.ts`
+  - `buildDocMessages`: for SYNC_SPEC the context is a **summary** — title, pitch, capped features
+    (25), audience, monetization, platform line, stack lock + locked decisions only. No Refined
+    Brief, no Stitch design prompt, no uploaded screens.
+  - temperature **0.3** for SYNC_SPEC (0.7 elsewhere), on both the recovery ladder and the stream
+    path (`src/app/api/docs/generate/route.ts`).
+  - per-attempt evidence log: `[docgen] attempts kind=… #1 accepted finish=stop usage=320/640
+    content=… reasoning=…` (and `[ai] … finish_reason=… prompt_tokens=… completion_tokens=…
+    content_len=… reasoning_len=…` remains per provider call); the failure summary line includes the
+    same fields.
+
+**Files**: `src/lib/doc-health.ts`, `src/lib/docgen.ts`, `src/lib/constants.ts`,
+`src/app/api/docs/generate/route.ts`, `scripts/docgen-recovery-test.mjs`.
+
+**Tests**: `npx tsc --noEmit` exit 0. `node scripts/docgen-recovery-test.mjs` ALL PASS (new:
+SYNC_SPEC 2 halves + PART 1/2 of 2, compact+split+nudge from plan 1, every SYNC_SPEC plan splits,
+instructions capped, usage tokens + finish_reason recorded on the attempt, source guards for the
+summary prompt / 0.3 temperature / per-attempt usage log). Full battery re-run — all ALL PASS.
+
+**Live-test steps for Ziggy**
+1. Duka Docs → click **Finish pack once**. Expect **18/18** in that click (SYNC_SPEC generated from
+   two short halves and stitched).
+2. Server log shows `[docgen] attempts kind=SYNC_SPEC … #1 … finish=… usage=p/c … reasoning=…`
+   per attempt; if a reply is still capped you can read finish_reason, usage tokens and reasoning
+   length for each attempt from that line (plus the `[ai]` line per provider call).
+3. Nothing else regenerated — already-ready docs stay untouched.
+
+**Commit**: see git log (R3-T1).
+

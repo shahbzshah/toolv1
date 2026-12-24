@@ -58,7 +58,7 @@ check("3b attempt 2 doubles budget to 8192 + nudge", normal[1].maxTokens === 819
 check("3c attempt 3 is compact", normal[2].compact);
 check("3d fallback model adds attempt 4 last", withFallback.length === 4 && withFallback[3].useFallbackModel);
 check("3e long kind splits on attempt 3", splitPlan[2].split && !normal[2].split);
-check("3f split instructions exist for all long kinds (3 sections each)", ["DATABASE_SCHEMA", "API_SPEC", "TASKS", "SYNC_SPEC"].every((k) => {
+check("3f split instructions exist for 3-section long kinds", ["DATABASE_SCHEMA", "API_SPEC", "TASKS"].every((k) => {
   const parts = splitPartsFor(k);
   return Array.isArray(parts) && parts.length === 3 && splitInstruction(k, 0).includes("PART 1 of 3") && splitInstruction(k, 1).includes("PART 2 of 3") && splitInstruction(k, 2).includes("PART 3 of 3");
 }));
@@ -76,6 +76,19 @@ check("3k long kind fallback model also splits", (() => {
 check("3l minIndex drops the small plan when resuming a length-capped doc", (() => {
   const resumed = attemptPlan("API_SPEC", { hasFallbackModel: false, minIndex: 1 });
   return resumed.length === 2 && resumed[0].index === 2 && resumed[0].compact;
+})());
+// SYNC_SPEC (R3-T1): 2 halves from the FIRST plan, compact summary + nudge,
+// every plan split so a reasoning model never gets a whole-doc request.
+const syncPlan = attemptPlan("SYNC_SPEC", { hasFallbackModel: false });
+const syncParts = splitPartsFor("SYNC_SPEC");
+check("3n SYNC_SPEC splits into 2 halves by default", syncParts.length === 2 && splitInstruction("SYNC_SPEC", 0).includes("PART 1 of 2") && splitInstruction("SYNC_SPEC", 1).includes("PART 2 of 2"));
+check("3o SYNC_SPEC attempt 1 is compact + split + nudge", syncPlan[0].compact && syncPlan[0].split && syncPlan[0].nudge);
+check("3p every SYNC_SPEC plan splits (no whole-doc request)", syncPlan.every((p) => p.split && p.compact) && attemptPlan("SYNC_SPEC", { hasFallbackModel: true })[3].split);
+check("3q SYNC_SPEC instructions cap the requested sections", (() => {
+  const src = readFileSync(new URL("../src/lib/constants.ts", import.meta.url), "utf8");
+  const at = src.indexOf('kind: "SYNC_SPEC"');
+  const block = src.slice(at, src.indexOf("MASTER_PROMPT", at));
+  return /context summary/i.test(block) && /exactly these sections/i.test(block) && /No preamble/i.test(block);
 })());
 check("3m max_tokens rejection is detected so the call can clamp to 8192", isMaxTokensRejection("megahai API error 400 (model x): max_tokens is too large") && !isMaxTokensRejection("Rate limit 429"));
 
@@ -180,11 +193,32 @@ const stitched = stitchMarkdown(["# API Spec\n\n## Auth\nA.", "## Items\nB.", "#
 check("7h stitch keeps one H1 and drops the repeated title in later parts", (stitched.match(/^# API Spec$/gm) ?? []).length === 1 && stitched.includes("## Auth") && stitched.includes("## Items") && stitched.includes("## Errors"));
 check("7i stitch adds the title when no section has an H1", stitchMarkdown(["## Auth\nA.", "## Items\nB."], "API Spec").startsWith("# API Spec\n\n## Auth"));
 
+// Per-attempt usage tokens are carried on the ladder attempt records (R3-T1).
+const usageLadder = await runRecoveryLadder(
+  "PRD",
+  attemptPlan("PRD", { hasFallbackModel: false }),
+  async () => ({
+    content: "# PRD\n\n" + "requirement ".repeat(120) + ".",
+    reasoning: null,
+    finishReason: "stop",
+    model: "m",
+    promptTokens: 320,
+    completionTokens: 640,
+  })
+);
+const usageAttempt = usageLadder.attempts.find((a) => a.outcome === "accepted");
+check("7j ladder attempt records usage tokens + finish reason", usageAttempt?.promptTokens === 320 && usageAttempt?.completionTokens === 640 && usageAttempt?.finishReason === "stop");
+
 // 8. Source guards for the T1 fix.
 const docgenSrc = readFileSync(new URL("../src/lib/docgen.ts", import.meta.url), "utf8");
 check("8a docgen logs why reasoning was rejected", docgenSrc.includes("[docgen] reasoning rejected kind="));
 check("8b docgen resumes the ladder higher after a length-capped failure", docgenSrc.includes("finish_reason=length") && docgenSrc.includes("escalate"));
 check("8c docgen clamps a rejected max_tokens and retries at 8192", docgenSrc.includes("isMaxTokensRejection") && docgenSrc.includes("retrying at 8192"));
+check("8f SYNC_SPEC uses a context summary (no design context / Refined Brief)", docgenSrc.includes('const syncSpec = kind === "SYNC_SPEC"') && docgenSrc.includes("docKind.skipDesignContext || syncSpec") && docgenSrc.includes("!syncSpec"));
+check("8g SYNC_SPEC runs at a lower temperature", docgenSrc.includes('temperature: kind === "SYNC_SPEC" ? 0.3 : 0.7'));
+check("8h per-attempt log carries finish_reason + usage + reasoning length", docgenSrc.includes("usage=${") && docgenSrc.includes("finish=${a.finishReason") && docgenSrc.includes("reasoning=${") && docgenSrc.includes("[docgen] attempts kind="));
+const generateRouteSrc = readFileSync(new URL("../src/app/api/docs/generate/route.ts", import.meta.url), "utf8");
+check("8i stream path also lowers SYNC_SPEC temperature", generateRouteSrc.includes('temperature: kind === "SYNC_SPEC" ? 0.3 : 0.7'));
 const packSrc = readFileSync(new URL("../src/lib/doc-pack.ts", import.meta.url), "utf8");
 check("8d finish pack never re-runs a saved 100+ word doc", packSrc.includes("docIsReady") && packSrc.includes("isUnfinishedStub") && !packSrc.includes("isStubDoc(content)"));
 check("8e finish pack readiness ignores stale failure rows when content exists", packSrc.includes("return !docIsReady(content") && !packSrc.includes('gen?.status === "failed";'));

@@ -9,13 +9,21 @@
  * recovery ladder escalates before a doc is marked failed.
  */
 
-/** Kinds that regularly overrun one reply — attempt 3 splits them in two parts. */
+/** Kinds that regularly overrun one reply — attempt 3 splits them in sections. */
 export const LONG_SPLIT_KINDS = new Set([
   "DATABASE_SCHEMA",
   "API_SPEC",
   "TASKS",
   "SYNC_SPEC",
 ]);
+
+/**
+ * Kinds split into two halves from the FIRST attempt (2026-12-24: SYNC_SPEC
+ * was the last doc still dying at finish_reason=length on every whole-doc
+ * plan — a reasoning model burns the full budget thinking about the whole
+ * spec). The shortened prompt + 2-half split at every plan is the default.
+ */
+export const ALWAYS_SPLIT_KINDS = new Set(["SYNC_SPEC"]);
 
 /** Minimum words for a saved document to count as real. */
 export const MIN_DOC_WORDS = 100;
@@ -208,8 +216,11 @@ export const MAX_REPLY_TOKENS = 16384;
 
 /**
  * Recovery ladder for one document (at least 3 attempts):
- *   Long kinds (DATABASE_SCHEMA / API_SPEC / TASKS / SYNC_SPEC) — the kinds a
- *   reasoning model burns its whole budget on:
+ *   SYNC_SPEC (always split — see ALWAYS_SPLIT_KINDS):
+ *     1. compact summary prompt + 2-half split + 8,192 tokens
+ *     2. compact + 2-half split + 16,384 tokens
+ *     3. compact + 2-half split + 12,288 tokens + fallback model
+ *   Long kinds (DATABASE_SCHEMA / API_SPEC / TASKS):
  *     1. normal request (8,192 tokens)
  *     2. COMPACT prompt early + 16,384-token ceiling + final-only nudge
  *     3. compact prompt split into 3 sections, stitched markdown
@@ -228,7 +239,39 @@ export function attemptPlan(
   opts: { hasFallbackModel: boolean; minIndex?: number }
 ): DocAttemptPlan[] {
   const long = LONG_SPLIT_KINDS.has(kind);
-  const plans: DocAttemptPlan[] = long
+  const alwaysSplit = ALWAYS_SPLIT_KINDS.has(kind);
+  const plans: DocAttemptPlan[] = alwaysSplit
+    ? [
+        // SYNC_SPEC: compact context summary + 2-half split on EVERY plan.
+        {
+          index: 1,
+          maxTokens: 8192,
+          timeoutMs: 70_000,
+          compact: true,
+          split: true,
+          nudge: true,
+          useFallbackModel: false,
+        },
+        {
+          index: 2,
+          maxTokens: MAX_REPLY_TOKENS,
+          timeoutMs: 90_000,
+          compact: true,
+          split: true,
+          nudge: true,
+          useFallbackModel: false,
+        },
+        {
+          index: 3,
+          maxTokens: 12288,
+          timeoutMs: 110_000,
+          compact: true,
+          split: true,
+          nudge: true,
+          useFallbackModel: false,
+        },
+      ]
+    : long
     ? [
         {
           index: 1,
@@ -339,9 +382,8 @@ const SPLIT_PARTS: Record<string, string[]> = {
     "the remaining feature phases plus polish, testing, QA checklist, release, and definition of done",
   ],
   SYNC_SPEC: [
-    "local database choice + local schema, and the outbox/pending-sync queue protocol (enqueue, retry with backoff, ordering, deduplication)",
-    "conflict resolution rules, tombstones/deletes, at-rest encryption, and cache scope + eviction",
-    "background sync limits, offline UX states, and the airplane-mode test plan",
+    "local database choice + local schema, the outbox/pending-sync queue protocol (enqueue, retry with backoff, ordering, deduplication), and conflict resolution rules with worked examples",
+    "tombstone handling for deletes, at-rest encryption, cache scope + eviction, background sync limits, offline UX states, and the airplane-mode test plan",
   ],
 };
 
@@ -405,6 +447,8 @@ export type LadderResponse = {
   reasoning: string | null;
   finishReason: string | null;
   model: string;
+  promptTokens?: number | null;
+  completionTokens?: number | null;
 };
 
 export type LadderCallRequest = {
@@ -420,6 +464,8 @@ export type LadderAttempt = {
   model: string;
   maxTokens: number;
   finishReason: string | null;
+  promptTokens?: number | null;
+  completionTokens?: number | null;
   contentLen: number;
   reasoningLen: number;
   outcome: "accepted" | "part" | "reasoning" | "empty" | "stub" | "error";
@@ -470,6 +516,8 @@ export async function runRecoveryLadder(
       model: r?.model ?? lastModel,
       maxTokens: plan.maxTokens,
       finishReason: r ? r.finishReason : lastFinish,
+      ...(r?.promptTokens != null ? { promptTokens: r.promptTokens } : {}),
+      ...(r?.completionTokens != null ? { completionTokens: r.completionTokens } : {}),
       contentLen: r?.content.length ?? 0,
       reasoningLen: r?.reasoning?.length ?? 0,
       outcome,
@@ -484,6 +532,9 @@ export async function runRecoveryLadder(
     }
     const parts = plan.split ? splitPartsFor(kind) : null;
     let content = "";
+    // The last provider response for this plan — carried onto the final
+    // "accepted" attempt record so finish_reason + usage tokens are kept.
+    let planResponse: LadderResponse | null = null;
     try {
       if (parts) {
         const chunks: string[] = [];
@@ -500,6 +551,7 @@ export async function runRecoveryLadder(
             totalParts: parts.length,
             maxTokens: plan.maxTokens,
           });
+          planResponse = r;
           lastFinish = r.finishReason;
           lastModel = r.model || lastModel;
           const reason = analyzeReasoning(r.reasoning);
@@ -537,6 +589,7 @@ export async function runRecoveryLadder(
           totalParts: 1,
           maxTokens: plan.maxTokens,
         });
+        planResponse = r;
         lastFinish = r.finishReason;
         lastModel = r.model || lastModel;
         const reason = analyzeReasoning(r.reasoning);
@@ -564,10 +617,10 @@ export async function runRecoveryLadder(
     if (content.trim()) {
       if (isStubDoc(content)) {
         lastWords = wordCount(content);
-        record(plan, null, "stub", `${lastWords} words`);
+        record(plan, planResponse, "stub", `${lastWords} words`);
         continue;
       }
-      record(plan, null, "accepted");
+      record(plan, planResponse, "accepted");
       return { content, attempts, lastFinish, lastWords, firstError };
     }
   }

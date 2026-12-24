@@ -152,7 +152,7 @@ export const DOC_KINDS: DocKindDef[] = [
     title: "Offline & Sync Specification",
     conditional: "offline",
     instructions:
-      "Specify offline-first behavior completely, using ONLY the locked database and sync decisions: local database choice and local schema (including migrations), the outbox/pending-sync queue protocol (enqueue, retry with backoff, ordering, deduplication), conflict resolution rules (state them exactly — last-write-wins vs field-level merge — with worked examples), tombstone handling for deletes, at-rest encryption for the local store, cache scope and eviction rules, background sync limits per platform (including iOS background-execution limits), what the user sees while offline (queue counts, sync status, conflict UI), and an airplane-mode test plan covering every core flow. Every rule must be implementable from this document alone.",
+      "Keep this spec concise — a context summary, not every document repeated. Use ONLY the locked database and sync decisions. Cover exactly these sections, one short paragraph or small table each: (1) Local database and local schema (fields only, with migrations); (2) Outbox / pending-sync queue (enqueue, retry with backoff, ordering, deduplication); (3) Conflict resolution rules with two worked examples; (4) Deletes and tombstones; (5) Security, cache and background limits (at-rest encryption, cache scope/eviction, per-platform background sync limits including iOS); (6) Offline UX states and an airplane-mode test plan covering the core flows. No preamble, no repetition, no optional extra sections.",
   },
   {
     kind: "MASTER_PROMPT",

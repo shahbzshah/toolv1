@@ -71,6 +71,9 @@ export async function buildDocMessages(
   messages: { role: "system" | "user"; content: string }[];
 }> {
   const compact = !!opts.compact;
+  // SYNC_SPEC is always generated from a short context summary, never the
+  // whole pack: its prompt kept dying at finish_reason=length (2026-12-24).
+  const syncSpec = kind === "SYNC_SPEC";
   const docKind = DOC_KINDS.find((d) => d.kind === kind);
   if (!docKind) {
     throw new Error(`Unknown document kind: ${kind}`);
@@ -221,19 +224,23 @@ export async function buildDocMessages(
   const briefDoc = await prisma.document
     .findUnique({ where: { ideaId_kind: { ideaId, kind: "REFINED_BRIEF" } } })
     .catch(() => null);
-  const briefContext = briefDoc?.content?.trim()
-    ? `\n## Refined Brief (agreed in Refine chat — CANONICAL, wins over other context on conflict)\n${briefDoc.content.slice(
-        0,
-        compact ? 6000 : 12000
-      )}`
-    : "";
+  // SYNC_SPEC gets a context summary (title, pitch, capped features, locked
+  // decisions) — no Refined Brief, no Stitch design, no uploaded screens.
+  const briefContext =
+    briefDoc?.content?.trim() && !syncSpec
+      ? `\n## Refined Brief (agreed in Refine chat — CANONICAL, wins over other context on conflict)\n${briefDoc.content.slice(
+          0,
+          compact ? 6000 : 12000
+        )}`
+      : "";
+  const featureList = (syncSpec ? features.slice(0, 25) : features).join("; ");
 
   const context = `# Project Context
 
 ## Approved App Idea
 - Title: ${idea.title}
 - Pitch: ${idea.pitch}
-- Key features (CANONICAL — the complete, locked feature list): ${features.join("; ") || "n/a"}
+- Key features (CANONICAL — the complete, locked feature list): ${featureList || "n/a"}
 - Target audience: ${idea.targetAudience}
 - Monetization: ${idea.monetization ?? "not defined"}
 - Category: ${idea.project.category}
@@ -242,7 +249,11 @@ ${platformLine}
 ${stackLockBlock(idea.project.stackLock)}
 ${techDecisionsBlock(techDecisions)}
 ${briefContext}
-${docKind.skipDesignContext ? "" : `\n${stitchContext}\n\n${uploadContext}`}`;
+${
+  docKind.skipDesignContext || syncSpec
+    ? ""
+    : `\n${stitchContext}\n\n${uploadContext}`
+}`;
 
   const system = `You are a senior technical product manager, software architect, and technical writer. You produce complete, professional, immediately-usable markdown documents for software teams. Use proper markdown: headings, tables, lists, and code blocks where appropriate. Be specific to THIS project — never generic filler. If a canonical tech stack is provided, it is MANDATORY and must be followed exactly with no alternatives. If LOCKED TECHNICAL DECISIONS are provided, they are MANDATORY and must be followed exactly with no alternatives — every database, framework, auth method, speech mode, and sync choice in this document must match them. CRITICAL RULE: the Key features list under "Approved App Idea" is the canonical, complete, locked feature list from the start of the project. The Stitch exports define the UI ONLY — they never add, remove, or rename features. If a canonical feature has no corresponding screen or component in the Stitch exports, flag it explicitly as a gap. Never silently drop a feature, and never invent features that are not in the list. PLATFORM RULE: if the context says the target is a native mobile app (Android + iOS), the recommended stack MUST be cross-platform mobile (React Native/Expo or Flutter) — NEVER a web-only frontend (plain React, Next.js web app) as the primary client. Web is optional and secondary for mobile apps. Respond ONLY with the markdown document content, starting with a level-1 heading.`;
 
@@ -503,7 +514,9 @@ export async function generateDocContent(
     const model = plan.useFallbackModel && fallbackModel ? fallbackModel : undefined;
     const run = (max: number) =>
       chatDetailed(payload, {
-        temperature: 0.7,
+        // SYNC_SPEC runs cooler and more literal — its prompt is already a
+        // tight outline and the model is a reasoning model.
+        temperature: kind === "SYNC_SPEC" ? 0.3 : 0.7,
         maxTokens: max,
         timeoutMs,
         model,
@@ -516,6 +529,8 @@ export async function generateDocContent(
         reasoning: r.reasoning,
         finishReason: r.finishReason,
         model: r.model,
+        promptTokens: r.promptTokens,
+        completionTokens: r.completionTokens,
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : "";
@@ -531,6 +546,8 @@ export async function generateDocContent(
           reasoning: r.reasoning,
           finishReason: r.finishReason,
           model: r.model,
+          promptTokens: r.promptTokens,
+          completionTokens: r.completionTokens,
         };
       }
       throw err;
@@ -543,12 +560,16 @@ export async function generateDocContent(
     isFatal: (err) => err instanceof AIConfigError,
   });
   const attempts = ladder.attempts;
+  // Per-attempt evidence: plan, outcome, finish_reason, usage tokens, content
+  // length, reasoning length, and note (same fields as the [ai] log line).
   const summary = attempts
     .map(
       (a) =>
-        `#${a.plan} ${a.outcome} finish=${a.finishReason ?? "none"} content=${a.contentLen} reasoning=${a.reasoningLen}${
-          a.note ? ` note="${a.note}"` : ""
-        }`
+        `#${a.plan} ${a.outcome} finish=${a.finishReason ?? "none"} usage=${
+          a.promptTokens ?? "n/a"
+        }/${a.completionTokens ?? "n/a"} content=${a.contentLen} reasoning=${
+          a.reasoningLen
+        }${a.note ? ` note="${a.note}"` : ""}`
     )
     .join("; ");
   // Reasoning that held a real document is accepted above; when it did not,
@@ -567,6 +588,9 @@ export async function generateDocContent(
         ladder.lastFinish ?? ""
       }`
     );
+    // One line per attempt so a length-capped doc is diagnosable from logs
+    // even on success (finish_reason + usage + reasoning length per attempt).
+    console.info(`[docgen] attempts kind=${kind} ${summary}`);
     return {
       content: ladder.content,
       durationMs: Date.now() - startedAt,

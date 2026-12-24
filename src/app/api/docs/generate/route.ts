@@ -102,7 +102,8 @@ export async function POST(req: Request) {
         try {
           await markDocGeneration(ideaId, kind, "generating", null, true);
           for await (const token of chatStream(messages, {
-            temperature: 0.7,
+            // SYNC_SPEC: lower temperature (same rule as the recovery ladder).
+            temperature: kind === "SYNC_SPEC" ? 0.3 : 0.7,
             maxTokens: 3500,
             userId: auth.user.id,
           })) {
