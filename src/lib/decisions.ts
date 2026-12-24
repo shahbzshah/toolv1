@@ -30,6 +30,13 @@ export type TechDecisionKey =
 
 export type TechDecisions = Partial<Record<TechDecisionKey, string>>;
 
+/**
+ * The locked speech decision for an app with NO voice/speech feature
+ * (2026-12-24: Duka, a stock-alert app, sat at 6/7 locked with speech
+ * undecided and docs/suggestions naming Google Cloud STT/TTS).
+ */
+export const NO_VOICE_DECISION = "None — no voice feature";
+
 export const TECH_DECISION_DEFS: {
   key: TechDecisionKey;
   label: string;
@@ -68,6 +75,7 @@ export const TECH_DECISION_DEFS: {
       "Cloud STT/TTS (Google Cloud)",
       "On-device STT/TTS",
       "Cloud STT/TTS with typed fallback offline",
+      NO_VOICE_DECISION,
     ],
   },
   {
@@ -309,6 +317,65 @@ const ALIAS_DROPS: Partial<Record<TechDecisionKey, [string, string][]>> = {
   ],
 };
 
+// --- Dismissed mentions ---------------------------------------------------
+// A doc that names a non-locked technology only to reject it or compare it is
+// not claiming it as the stack (2026-12-24: 15 audit issues on Duka were
+// Node.js+Express / Flutter / MongoDB mentions inside "rejected alternative"
+// sentences and sections). These helpers tell a claim from a dismissal.
+
+/** Headings that open a rejected/comparison section. */
+const REJECTED_SECTION_HEADING =
+  /^#{1,6}\s+.*\b(rejected|alternatives?|not\s+used|considered|comparison|ruled\s+out|excluded)\b/i;
+
+/** Lines that open with a dismissal label ("Rejected: …", "Alternatives: …"). */
+const DISMISSIVE_LINE =
+  /^\s*(?:[-*+]\s*)?(?:\*\*|__)?(?:rejected(?:\s+alternatives?)?|not\s+used|not\s+needed|not\s+chosen|ruled\s+out|excluded|alternatives?(?:\s+considered)?|considered\s+alternatives?|compared\s+(?:to|with)|comparison)\b/i;
+
+/** Per-document flags: which lines sit inside a rejected/comparison section. */
+function rejectedLineFlags(content: string): boolean[] {
+  const lines = content.split("\n");
+  const flags: boolean[] = new Array(lines.length).fill(false);
+  let level = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const heading = lines[i].match(/^(#{1,6})\s+/);
+    if (heading) {
+      const l = heading[1].length;
+      if (level && l <= level) level = 0;
+      if (!level && REJECTED_SECTION_HEADING.test(lines[i])) level = l;
+    }
+    if (level > 0 || DISMISSIVE_LINE.test(lines[i])) flags[i] = true;
+  }
+  return flags;
+}
+
+/** The clause around a mention (split on ; | . — dash) so a negation excuses only its own clause. */
+function clauseAround(line: string, at: number, len: number): { before: string; after: string } {
+  const seps = [";", "|", ". ", "—", " - "];
+  let start = 0;
+  for (const sep of seps) {
+    const i = line.lastIndexOf(sep, Math.max(0, at - 1));
+    if (i !== -1) start = Math.max(start, i + sep.length);
+  }
+  let end = line.length;
+  for (const sep of seps) {
+    const i = line.indexOf(sep, at + len);
+    if (i !== -1) end = Math.min(end, i);
+  }
+  return { before: line.slice(start, at), after: line.slice(at + len, end) };
+}
+
+const BEFORE_DISMISSAL =
+  /(?:^|[^A-Za-z0-9])(?:(?:not|no|never|without|avoid(?:ing)?|skip(?:ping)?|drop(?:ping)?|reject(?:ed|ing)?|no\s+need\s+for|do(?:es)?\s+not\s+(?:use|need|require|include|support)|don'?t\s+(?:use|need|require|include|support)|doesn'?t\s+(?:use|need|require|include|support)|will\s+not\s+(?:use|need|require)|won'?t\s+(?:use|need|require)|instead\s+of|rather\s+than|versus|vs\.?|compared\s+(?:to|with)|alternative\s+to|other\s+than|unlike|no\s+longer)\s+(?:(?:a|an|any|separate|additional|extra)\s+)?|(?:not\s+needed|rejected)\s*:?\s*)$/i;
+
+const AFTER_DISMISSAL =
+  /^\s*(?:(?:is|are|was|were|will\s+be|would\s+be)\s+)?(?:[\w.+/#-]+\s+){0,4}(?:(?:is|are|would\s+be|will\s+be)\s+)?(?:not\s+(?:used|needed|required|chosen|recommended|supported|included|available|present)|unnecessary|overkill|rejected|ruled\s+out|excluded|no\s+longer\s+used|an?\s+(?:rejected\s+)?(?:alternative|option)\b|vs\.?\b|versus\b)/i;
+
+/** True when the mention at `at` is dismissed/negated in its own clause. */
+export function mentionIsDismissed(line: string, at: number, len: number): boolean {
+  const { before, after } = clauseAround(line, at, len);
+  return BEFORE_DISMISSAL.test(before) || AFTER_DISMISSAL.test(after);
+}
+
 /**
  * Scan doc contents for what each one claims. Returns one entry per key
  * that appears anywhere.
@@ -318,6 +385,11 @@ const ALIAS_DROPS: Partial<Record<TechDecisionKey, [string, string][]>> = {
  * old rule (more than one value mentioned) cried wolf on every layered
  * architecture: SQLite + PostgreSQL is one local-first design, not a
  * disagreement, and neither is "React Native" mentioned alongside "React".
+ *
+ * Mentions that are explicitly dismissed are never stack claims: lines in a
+ * "Rejected alternatives" / "Alternatives considered" section, dismissal
+ * labels ("Rejected: …"), negations ("no MongoDB", "Node.js + Express is not
+ * needed") and comparisons ("Flutter vs React Native", "instead of Flutter").
  */
 export function detectDecisions(
   docs: { kind: string; content: string }[],
@@ -333,6 +405,7 @@ export function detectDecisions(
   >();
   for (const doc of docs) {
     if (!doc.content) continue;
+    const rejectedLines = rejectedLineFlags(doc.content);
     for (const def of TECH_DECISION_DEFS) {
       const lockedValue = locked?.[def.key]?.trim();
       // "Google Cloud" as a speech provider is not a hosting claim:
@@ -351,11 +424,9 @@ export function detectDecisions(
               .join("\n")
           : doc.content;
       for (const pattern of DETECTION_PATTERNS[def.key]) {
-        // A disagreeing value is not counted when its own line also names
-        // the locked value — that line is an override note ("the design
-        // says Firebase but the LOCKED stack mandates Supabase"), not a
-        // claim that the alternative IS the stack. Agreeing values are
-        // always counted; without a lock there is no excusal at all.
+        // A disagreeing value is also not counted when its own line names the
+        // locked value (override note). Rejected/negated mentions are excused
+        // for every lock state by rejectedLineFlags + mentionIsDismissed.
         const agrees = lockedValue
           ? valueAgreesWithLock(def.key, pattern.canonical, lockedValue)
           : null;
@@ -367,11 +438,21 @@ export function detectDecisions(
         );
         let matched = false;
         for (const m of content.matchAll(re)) {
+          const at = m.index ?? 0;
+          const start = content.lastIndexOf("\n", at - 1) + 1;
+          const end = content.indexOf("\n", at);
+          const line = content.slice(start, end === -1 ? undefined : end);
+          // A mention inside a "Rejected alternatives" section / a dismissal
+          // label / a negated or comparison sentence is not a stack claim
+          // (whatever the lock says).
+          const lineIndex = (content.slice(0, start).match(/\n/g) ?? []).length;
+          if (rejectedLines[lineIndex]) continue;
+          if (mentionIsDismissed(line, at - start, m[0].length)) continue;
           if (agrees === false) {
-            const at = m.index ?? 0;
-            const start = content.lastIndexOf("\n", at - 1) + 1;
-            const end = content.indexOf("\n", at);
-            const line = content.slice(start, end === -1 ? undefined : end);
+            // A disagreeing value is not counted when its own line also names
+            // the locked value — that line is an override note ("the design
+            // says Firebase but the LOCKED stack mandates Supabase"), not a
+            // claim that the alternative IS the stack.
             const overridden = DETECTION_PATTERNS[def.key].some(
               (p) =>
                 p.canonical !== pattern.canonical &&
@@ -380,9 +461,9 @@ export function detectDecisions(
                 p.re.test(line)
             );
             // Quoted design-label text is not a stack claim either: the
-            // docgen prompt tells the AI to note "the design label still
-            // says the old provider" — a line doing that names the old
-            // provider only to record what the screen shows.
+            // docgen prompt tells the AI to note "the design label still says
+            // the old provider" — a line doing that names the old provider
+            // only to record what the screen shows.
             const quotedLabel = /design label/i.test(line);
             if (overridden || quotedLabel) continue;
           }
@@ -501,7 +582,8 @@ export function deriveDecisions(
   if (!platform) return {};
   const t = String(text ?? "").toLowerCase();
   const offline = /\boffline\b|local-first|no internet|airplane|works without/.test(t);
-  const voice = /\bvoice\b|speech|dictat|microphone|whisper|talk to/.test(t);
+  const voice =
+    /\bvoice\b|speech|dictat|microphone|whisper|talk to|\bspeak\b|\bstt\b|\btts\b/.test(t);
   const base: TechDecisions =
     platform === "mobile"
       ? {
@@ -524,11 +606,13 @@ export function deriveDecisions(
             ? "Offline-first with outbox + last-write-wins"
             : "Online-only, no offline queue",
         };
-  if (voice) {
-    base.speech = offline
+  // Only voice apps get a cloud/on-device choice; every other app locks the
+  // decision as N/A so the pack reaches 7/7 and no doc invents a speech stack.
+  base.speech = voice
+    ? offline
       ? "On-device STT/TTS"
-      : "Cloud STT/TTS (Google Cloud)";
-  }
+      : "Cloud STT/TTS (Google Cloud)"
+    : NO_VOICE_DECISION;
   return base;
 }
 
@@ -578,9 +662,10 @@ export type ProjectRepairPlan = {
  * is lib/project-repair.ts.
  *  - Platform: repaired via repairPlatform (null → derived; wrong "web" while
  *    the design/brief/locked stack is native → mobile).
- *  - Decisions: only when NOTHING is locked yet (0/7), derived with the same
- *    deriveDecisions(platform, briefText) the brief save uses. A project with
- *    any user-locked value is left exactly as it is.
+ *  - Decisions: missing keys are filled from deriveDecisions(platform,
+ *    briefText) — the exact path brief save uses — and an existing user lock is
+ *    always kept verbatim. Projects auto-locked at 6/7 before speech became a
+ *    derived key (Duka) get the missing speech lock ("None — no voice feature").
  *  - Stack lock: filled from the platform only when it was empty.
  */
 export function computeProjectRepair(input: ProjectRepairInput): ProjectRepairPlan {
@@ -594,12 +679,12 @@ export function computeProjectRepair(input: ProjectRepairInput): ProjectRepairPl
     frontend: existing.frontend,
   });
   const platform = repaired.platform;
-  const hadLocks = Object.keys(existing).length > 0;
-  const decisions = hadLocks
-    ? existing
-    : mergeDecisions(existing, deriveDecisions(platform, input.briefText));
+  const existingCount = Object.keys(existing).length;
+  const decisions = mergeDecisions(existing, deriveDecisions(platform, input.briefText));
   const decisionsChanged =
-    !hadLocks && Object.keys(decisions).length > 0;
+    TECH_DECISION_DEFS.some(
+      (d) => (decisions[d.key]?.trim() ?? "") !== (existing[d.key]?.trim() ?? "")
+    ) && Object.keys(decisions).length > existingCount;
   const decisionsJson =
     Object.keys(decisions).length > 0 ? JSON.stringify(decisions) : null;
   const currentStack = input.stackLock?.trim() ?? "";

@@ -45,7 +45,7 @@ check("4a mobile frontend is React Native + Expo", mobileOffline.frontend === "R
 check("4b mobile hosting is EAS", mobileOffline.hosting === "EAS");
 check("4c one database named (PostgreSQL)", mobileOffline.database === "PostgreSQL");
 check("4d offline brief → offline-first sync", /Offline-first/.test(mobileOffline.sync ?? ""));
-check("4e no voice in brief → no speech decision forced", mobileOffline.speech === undefined);
+check("4e no voice in brief → speech locked N/A (Duka 7/7)", mobileOffline.speech === "None — no voice feature");
 const mobileVoiceOffline = deriveDecisions("mobile", "offline voice journal with speech recognition");
 check("4f voice + offline → on-device speech (no cloud/on-device contradiction)", mobileVoiceOffline.speech === "On-device STT/TTS");
 const mobileVoiceOnline = deriveDecisions("mobile", "voice notes app");
@@ -53,6 +53,8 @@ check("4g voice only → cloud speech", mobileVoiceOnline.speech === "Cloud STT/
 const web = deriveDecisions("web", "dashboard for teams");
 check("4h web frontend Next.js + Vercel hosting", web.frontend === "Next.js" && web.hosting === "Vercel");
 check("4i no platform → nothing auto-locked", Object.keys(deriveDecisions(null, "offline expense tracker")).length === 0);
+check("4j non-voice web app also locks speech N/A", web.speech === "None — no voice feature");
+check("4k voice brief still gets the cloud/on-device choice (only voice apps do)", deriveDecisions("mobile", "voice notes app").speech !== "None — no voice feature" && deriveDecisions("mobile", "offline voice journal").speech === "On-device STT/TTS");
 
 // 5. Merge never overwrites a user lock.
 const userLock = { database: "SQLite", frontend: "Flutter" };
@@ -110,7 +112,7 @@ const dukaRepair = computeProjectRepair({
   techDecisions: "{}",
 });
 check("8a Duka platform repaired to mobile", dukaRepair.platform === "mobile" && dukaRepair.changed.platform);
-check("8b Duka decisions locked (was 0/7)", Object.keys(dukaRepair.decisions).length >= 5 && dukaRepair.changed.decisions);
+check("8b Duka decisions locked 7/7 (speech = None — no voice feature)", Object.keys(dukaRepair.decisions).length === 7 && dukaRepair.decisions.speech === "None — no voice feature" && dukaRepair.changed.decisions);
 check("8c derived decisions are the same path as brief save", (() => {
   const sorted = (o) => JSON.stringify(Object.keys(o).sort().map((k) => [k, o[k]]));
   return sorted(dukaRepair.decisions) === sorted(deriveDecisions("mobile", "Duka Stock Alert — low stock alerts for small shops, Android app"));
@@ -124,8 +126,25 @@ const userLocked = computeProjectRepair({
   stackLock: "My custom stack",
   techDecisions: JSON.stringify({ database: "SQLite", frontend: "Flutter" }),
 });
-check("8g user-locked decisions are never overwritten", userLocked.decisions.database === "SQLite" && userLocked.decisions.frontend === "Flutter" && !userLocked.changed.decisions);
+check("8g user-locked decisions are never overwritten; missing keys filled (was 6/7)", userLocked.decisions.database === "SQLite" && userLocked.decisions.frontend === "Flutter" && userLocked.decisions.speech === "None — no voice feature" && userLocked.changed.decisions);
 check("8h user stack lock is never overwritten", userLocked.stackLock === "My custom stack" && !userLocked.changed.stackLock);
+// A project auto-locked 6/7 (Duka after round 2) gets the missing speech key
+// and keeps every existing lock verbatim.
+const sixOfSeven = computeProjectRepair({
+  platform: "mobile",
+  promptPlatform: "mobile (Android + iOS native app)",
+  briefText: "Duka Stock Alert — low stock alerts for small shops, Android app",
+  stackLock: deriveStackLock("mobile"),
+  techDecisions: JSON.stringify({
+    database: "PostgreSQL",
+    frontend: "React Native + Expo",
+    backend: "Supabase",
+    auth: "Supabase Auth (email + password)",
+    hosting: "EAS",
+    sync: "Online-only, no offline queue",
+  }),
+});
+check("8h2 6/7 project gains speech N/A → 7/7, existing locks kept", Object.keys(sixOfSeven.decisions).length === 7 && sixOfSeven.decisions.speech === "None — no voice feature" && sixOfSeven.decisions.database === "PostgreSQL" && sixOfSeven.changed.decisions && !sixOfSeven.changed.platform && !sixOfSeven.changed.stackLock);
 const dardoRepair = computeProjectRepair({
   platform: "web",
   promptPlatform: null,

@@ -68,5 +68,16 @@ const plain = [{ kind: "UI", content: `- **Cloud Vault**: Backup status (AWS S3 
 check("8f bare transcription: backend still has Firebase", vals(plain, "backend").includes("Firebase"));
 check("8g bare transcription: hosting still has AWS", vals(plain, "hosting").includes("AWS"));
 
+// 9. Speech N/A lock — a non-voice app locks speech as None and negated
+//    speech mentions (docs saying the app has no speech feature) are excused.
+const NO_VOICE_LOCK = { ...LOCK, speech: "None — no voice feature" };
+const noVoiceDoc = [{ kind: "PRD", content: `Speech: none — no voice feature in this app.\n- Speech-to-text is not included in v1.\n- No speech-to-text or voice commands are planned.\n- Google Cloud STT/TTS is not used in this app.` }];
+const speechDet = (docs, lock) => detectDecisions(docs, lock).find(d => d.key === "speech");
+check("9a N/A speech lock + negated speech lines → no speech claim", speechDet(noVoiceDoc, NO_VOICE_LOCK) === undefined);
+const realSpeech = [{ kind: "ARCHITECTURE", content: "Audio is streamed to Google Cloud STT/TTS for transcription." }];
+const speechConflict = speechDet(realSpeech, NO_VOICE_LOCK);
+check("9b a doc that genuinely names speech still conflicts with the N/A lock", !!speechConflict && speechConflict.values.includes("Cloud STT/TTS (Google Cloud)") && speechConflict.conflict);
+check("9c no-voice lock never agrees with a cloud or on-device speech value", !valueAgreesWithLock("speech", "Cloud STT/TTS (Google Cloud)", "None — no voice feature") && !valueAgreesWithLock("speech", "On-device STT/TTS", "None — no voice feature"));
+
 console.log(fails === 0 ? "ALL PASS" : fails + " FAILURES");
 process.exit(fails === 0 ? 0 : 1);

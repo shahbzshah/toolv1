@@ -745,3 +745,51 @@ summary prompt / 0.3 temperature / per-attempt usage log). Full battery re-run �
 
 **Commit**: see git log (R3-T1).
 
+---
+
+## Round 3 — TASK 2: Speech must lock as N/A for non-voice apps (2026-12-24)
+
+**Root cause**
+- `deriveDecisions` only set `speech` when the brief matched a voice keyword, so a non-voice app
+  (Duka, a stock-alert app) stayed at **6/7 locked** with speech undecided. The Decisions panel
+  then offered the speech suggestions ("Cloud STT/TTS (Google Cloud)", "On-device STT/TTS") on a
+  project with no voice feature.
+- `computeProjectRepair` auto-locked decisions only when **0/7** were locked, so projects already
+  auto-locked at 6/7 (Duka after round 2) were never topped up with the missing speech key.
+- Detection counted any doc line containing "speech-to-text"/"STT"/"TTS" as a speech claim, even
+  when the line said the app has **no** speech feature — so a non-voice doc could still show
+  "Cloud STT/TTS (Google Cloud)" in the detected values.
+
+**Fix**
+- `src/lib/decisions.ts`
+  - `NO_VOICE_DECISION = "None — no voice feature"` (added to the speech suggestions list).
+  - `deriveDecisions`: **always** sets `speech` — voice apps still get the cloud/on-device choice
+    (`On-device STT/TTS` when offline, else `Cloud STT/TTS (Google Cloud)`); every other app locks
+    `"None — no voice feature"`. Voice keywords now also include `speak`/`stt`/`tts`.
+  - `computeProjectRepair` uses `mergeDecisions(existing, deriveDecisions(platform, briefText))`
+    exactly like brief save: existing user locks are kept verbatim, **missing** keys are filled —
+    Duka's 6/7 becomes 7/7 with speech N/A.
+  - `detectDecisions` / `mentionIsDismissed`: negated speech lines ("Speech-to-text is not
+    included", "No speech-to-text or voice commands", "Google Cloud STT/TTS is not used",
+    "no voice feature") are not counted as speech claims; a doc that genuinely names speech still
+    flags against the N/A lock.
+- No UI redesign: the Decisions panel reuses the existing 7-row grid and suggestion list.
+
+**Files**: `src/lib/decisions.ts`, `scripts/platform-decisions-test.mjs`, `scripts/detector-test.mjs`.
+
+**Tests**: `npx tsc --noEmit` exit 0. `platform-decisions-test` ALL PASS (non-voice → speech N/A on
+mobile + web, voice still gets cloud/on-device, Duka repair 7/7, 6/7 project gains the missing
+speech key with locks kept, user locks never overwritten, already-correct no-op).
+`detector-test` ALL PASS (new: negated speech lines under the N/A lock → no claim; real speech
+mention still conflicts; N/A lock agrees with neither cloud nor on-device). Full battery re-run —
+all ALL PASS.
+
+**Live-test steps for Ziggy**
+1. Open Duka Docs (no click): Locked Decisions shows **7/7**, Speech mode locked to
+   **None — no voice feature**; no Google Cloud speech suggestion/value anywhere.
+2. Docs that mention speech only to say "not included / not used" no longer show a speech conflict.
+3. If any old doc genuinely still names Cloud STT/TTS, the audit names that doc — **Fix now**
+   regenerates it with the N/A decision.
+
+**Commit**: see git log (R3-T2).
+
