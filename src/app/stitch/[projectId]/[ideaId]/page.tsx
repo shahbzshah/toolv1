@@ -11,6 +11,7 @@ import { useFocusTrap } from "@/lib/useFocusTrap";
 import type { Palette } from "@/lib/palettes";
 import type { DesignTheme, DesignThemeCandidate } from "@/lib/design-themes";
 import type { DesignLintReport } from "@/lib/design-lint";
+import type { StitchProgress } from "@/lib/stitch-progress";
 import { parseTechDecisions } from "@/lib/decisions";
 import { inlineCss } from "@/lib/preview-html";
 import {
@@ -220,6 +221,16 @@ export default function StitchPromptPage() {
     prompt?.generatingAt &&
       Date.now() - new Date(prompt.generatingAt).getTime() < 2 * 60 * 1000
   );
+  // Server-side import progress for the linked Stitch project (prompted vs
+  // imported screens + whether Stitch is still developing). Drives the honest
+  // waiting state and keeps lint/coverage fix sends paused until import ends.
+  const [stitchProgress, setStitchProgress] = useState<StitchProgress | null>(null);
+  const stitchDeveloping = Boolean(stitchProgress?.developing) || generationInFlight;
+  const stitchDevelopingNote = stitchProgress?.developing
+    ? stitchProgress.message
+    : generationInFlight
+      ? "Stitch is developing screens…"
+      : "";
   // Legacy palette picked by the app from the colour library (see
   // src/lib/palettes.ts) — deterministic per project, shown in the
   // "From Refine" card and baked into the prompt only when no pilot
@@ -664,8 +675,34 @@ export default function StitchPromptPage() {
    * sync endpoint every 25s for up to 5 minutes and import the finished
    * screens automatically; a manual Send to Stitch / Sync / Unlink cancels it.
    */
-  const STITCH_WATCH_INTERVAL_MS = 25_000;
-  const STITCH_WATCH_ATTEMPTS = 12;
+  /** Read the server-side Stitch import progress (prompted vs imported). */
+  async function refreshStitchProgress(): Promise<StitchProgress | null> {
+    if (!projectId) return null;
+    try {
+      const res = await apiFetch(`/api/stitch/progress?projectId=${projectId}`, undefined, {
+        redirectOn401: false,
+      });
+      if (!res.ok) return null;
+      const json = (await res.json().catch(() => ({}))) as { progress?: StitchProgress };
+      if (json.progress) {
+        setStitchProgress(json.progress);
+        return json.progress;
+      }
+    } catch {
+      /* progress is advisory — retry on the next poll */
+    }
+    return null;
+  }
+
+  /**
+   * Stitch keeps designing server-side when our request loses its connection
+   * or returns its first screen early (generation takes 2–5 min). Poll every
+   * 30s for up to 10 minutes and keep importing until every prompted screen
+   * has arrived (or Stitch reports it is no longer developing). A manual Send
+   * to Stitch / Sync / Unlink cancels it.
+   */
+  const STITCH_WATCH_INTERVAL_MS = 30_000;
+  const STITCH_WATCH_ATTEMPTS = 20;
   async function watchForGeneratedScreens(token: number) {
     for (let attempt = 0; attempt < STITCH_WATCH_ATTEMPTS; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, STITCH_WATCH_INTERVAL_MS));
@@ -681,19 +718,41 @@ export default function StitchPromptPage() {
         const json = (await res.json().catch(() => ({}))) as {
           imported?: number;
           updated?: number;
+          developing?: boolean;
+          expected?: number;
+          importedTotal?: number;
+          progress?: StitchProgress;
         };
         const arrived = (json.imported ?? 0) + (json.updated ?? 0);
+        const progress = json.progress ?? (await refreshStitchProgress());
         if (arrived > 0) {
+          await refreshUploads();
+          await refreshPrompt();
+        }
+        if (progress?.developing || json.developing) {
+          // Screens are still arriving — never stop at the first one; show the
+          // honest "X of Y imported" state and keep polling.
+          const message =
+            progress?.message ??
+            `Stitch is developing screens… ${json.importedTotal ?? 0} of ${json.expected ?? 0} imported`;
+          setGenNotice({ kind: "info", text: message });
+          continue;
+        }
+        if (progress && progress.linked) {
           await refreshUploads();
           const fresh = await refreshPrompt();
           setGenNotice(null);
           setError(null);
-          toast(
-            `Stitch finished — ${json.imported ?? 0} screen${json.imported === 1 ? "" : "s"} imported${
-              fresh?.stitchProjectId ? ` from project ${fresh.stitchProjectId}` : ""
-            }.`,
-            "success"
-          );
+          if (arrived > 0 || progress.imported > 0) {
+            toast(
+              arrived > 0
+                ? `Stitch finished — ${arrived} screen${arrived === 1 ? "" : "s"} imported${
+                    fresh?.stitchProjectId ? ` from project ${fresh.stitchProjectId}` : ""
+                  }. ${progress.message}`
+                : progress.message,
+              "success"
+            );
+          }
           return;
         }
       } catch {
@@ -701,9 +760,10 @@ export default function StitchPromptPage() {
       }
     }
     if (generateWatchRef.current === token) {
+      await refreshStitchProgress();
       setGenNotice({
         kind: "info",
-        text: "Stitch hasn't reported finished screens yet. Click Send to Stitch (auto) again to resume the import — it won't start a new design.",
+        text: "Stitch hasn't reported all the screens yet. Click Sync from Stitch to pull whatever has arrived — it won't start a new design.",
       });
     }
   }
@@ -738,6 +798,7 @@ export default function StitchPromptPage() {
         needsLink?: boolean;
         staleLink?: boolean;
         generating?: boolean;
+        developing?: boolean;
         jobId?: string;
         imported?: number;
         alreadyGenerated?: boolean;
@@ -747,15 +808,32 @@ export default function StitchPromptPage() {
         setConnectOpen(true);
         return;
       }
+      if (res.status === 409 && json.developing) {
+        // Fix send arrived while Stitch is still developing: not an error —
+        // keep the user in the waiting state and resume the watcher.
+        const progress = await refreshStitchProgress();
+        setGenNotice({
+          kind: "info",
+          text:
+            progress?.message ??
+            json.error ??
+            "Stitch is still developing screens — checking automatically.",
+        });
+        void watchForGeneratedScreens(watchToken);
+        return;
+      }
       if (res.status === 409 && json.generating) {
         // Already running server-side (e.g. the previous click's request was
         // cut by the platform while Stitch kept designing): not an error.
         const fresh = await refreshPrompt();
+        const progress = await refreshStitchProgress();
         setGenNotice({
           kind: "info",
-          text: `Stitch is still designing${
-            fresh?.stitchProjectId ? ` in project ${fresh.stitchProjectId}` : ""
-          }. Checking automatically — the screens import here as soon as Stitch finishes (you can also click Send to Stitch (auto) again).`,
+          text:
+            progress?.message ??
+            `Stitch is still designing${
+              fresh?.stitchProjectId ? ` in project ${fresh.stitchProjectId}` : ""
+            }. Checking automatically — the screens import here as soon as Stitch finishes (you can also click Send to Stitch (auto) again).`,
         });
         void watchForGeneratedScreens(watchToken);
         return;
@@ -792,6 +870,13 @@ export default function StitchPromptPage() {
             } - preview and coverage updated.`,
         "success"
       );
+      // Stitch routinely returns its first screen before the rest: read the
+      // progress and keep watching until every prompted screen has arrived.
+      const after = await refreshStitchProgress();
+      if (after?.developing) {
+        setGenNotice({ kind: "info", text: after.message });
+        void watchForGeneratedScreens(watchToken);
+      }
     } catch (err) {
       const aborted =
         err instanceof DOMException && (err.name === "TimeoutError" || err.name === "AbortError");
@@ -855,7 +940,10 @@ export default function StitchPromptPage() {
         updated?: number;
         kept?: number;
         noScreens?: boolean;
+        developing?: boolean;
+        progress?: StitchProgress;
       };
+      if (json.progress) setStitchProgress(json.progress);
       if (res.status === 409) {
         if (json.needsKey) {
           if (manual) setConnectOpen(true);
@@ -904,14 +992,30 @@ export default function StitchPromptPage() {
           );
         }
       } else if (manual && !quiet) {
+        const developing = Boolean(json.developing || json.progress?.developing);
         toast(
-          json.noScreens
-            ? "No screens listed in Stitch yet — if a generation is in progress it can take a few minutes to appear. Try Sync again shortly."
-            : kept > 0
-              ? `Stitch's screens are older than ${kept} improved local screen${kept === 1 ? "" : "s"} — kept the local copies, nothing was overwritten.`
-              : "Everything is already up to date.",
+          developing
+            ? json.progress?.message ??
+                "Stitch is still developing screens — checking again shortly."
+            : json.noScreens
+              ? "Stitch has no screens listed yet and no generation is running — click “Send to Stitch (auto)” to generate the first design."
+              : kept > 0
+                ? `Stitch's screens are older than ${kept} improved local screen${kept === 1 ? "" : "s"} — kept the local copies, nothing was overwritten.`
+                : "Everything is already up to date.",
           "success"
         );
+      }
+      // A linked project that is still developing keeps polling until the
+      // remaining screens arrive — a Sync click never ends the wait early.
+      if (json.developing || json.progress?.developing) {
+        const token = ++generateWatchRef.current;
+        setGenNotice({
+          kind: "info",
+          text:
+            json.progress?.message ??
+            "Stitch is developing screens — checking again shortly.",
+        });
+        void watchForGeneratedScreens(token);
       }
       return { imported, updated, kept };
     } catch {
@@ -940,6 +1044,17 @@ export default function StitchPromptPage() {
     return () => document.removeEventListener("visibilitychange", onVis);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stitchConnected, prompt?.stitchProjectId]);
+
+  // Persisted Stitch import progress (prompted vs imported screens): keeps the
+  // waiting state honest across reloads and after screens arrive.
+  useEffect(() => {
+    if (!prompt?.stitchProjectId) {
+      setStitchProgress(null);
+      return;
+    }
+    void refreshStitchProgress();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prompt?.stitchProjectId, prompt?.generatingAt, uploads.length]);
 
   async function saveStitchKeyAndContinue() {
     const key = connectKey.trim();
@@ -2394,11 +2509,19 @@ export default function StitchPromptPage() {
                       <button
                         type="button"
                         onClick={() => void sendLintFixesToStitch()}
-                        disabled={autoGenerating || !docsIdeaId || generationInFlight}
+                        disabled={
+                          autoGenerating ||
+                          !docsIdeaId ||
+                          generationInFlight ||
+                          stitchDeveloping
+                        }
                         title={
-                          !docsIdeaId
-                            ? "Open this page from Refine so the idea is known"
-                            : "Apply these lint fixes to the existing Stitch screens in place (edits them — no new screens)"
+                          stitchDeveloping
+                            ? stitchDevelopingNote ||
+                              "Stitch is developing screens — fixes apply once the screens arrive"
+                            : !docsIdeaId
+                              ? "Open this page from Refine so the idea is known"
+                              : "Apply these lint fixes to the existing Stitch screens in place (edits them — no new screens)"
                         }
                         className="btn-primary !px-3 !py-1.5 !text-xs disabled:cursor-not-allowed disabled:opacity-50"
                       >
@@ -2467,11 +2590,19 @@ export default function StitchPromptPage() {
                       <button
                         type="button"
                         onClick={() => void sendCoverageFixesToStitch()}
-                        disabled={autoGenerating || !docsIdeaId || generationInFlight}
+                        disabled={
+                          autoGenerating ||
+                          !docsIdeaId ||
+                          generationInFlight ||
+                          stitchDeveloping
+                        }
                         title={
-                          !docsIdeaId
-                            ? "Open this page from Refine so the idea is known"
-                            : "Apply these missing-feature fixes to the existing Stitch screens in place (edits them — no new screens)"
+                          stitchDeveloping
+                            ? stitchDevelopingNote ||
+                              "Stitch is developing screens — fixes apply once the screens arrive"
+                            : !docsIdeaId
+                              ? "Open this page from Refine so the idea is known"
+                              : "Apply these missing-feature fixes to the existing Stitch screens in place (edits them — no new screens)"
                         }
                         className="btn-primary !px-3 !py-1.5 !text-xs disabled:cursor-not-allowed disabled:opacity-50"
                       >
@@ -2696,11 +2827,19 @@ export default function StitchPromptPage() {
                         </button>
                         <button
                           onClick={() => void sendFixesToStitch()}
-                          disabled={autoGenerating || !docsIdeaId || generationInFlight}
+                          disabled={
+                            autoGenerating ||
+                            !docsIdeaId ||
+                            generationInFlight ||
+                            stitchDeveloping
+                          }
                           title={
-                            !docsIdeaId
-                              ? "Open this page from Refine so the idea is known"
-                              : "Apply these fixes to the existing Stitch screens in place (edits them — no new screens)"
+                            stitchDeveloping
+                              ? stitchDevelopingNote ||
+                                "Stitch is developing screens — fixes apply once the screens arrive"
+                              : !docsIdeaId
+                                ? "Open this page from Refine so the idea is known"
+                                : "Apply these fixes to the existing Stitch screens in place (edits them — no new screens)"
                           }
                           className="btn-primary !px-3 !py-1.5 !text-xs disabled:cursor-not-allowed disabled:opacity-50"
                         >

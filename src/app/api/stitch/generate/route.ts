@@ -17,6 +17,11 @@ import {
 } from "@/lib/stitch-link";
 import { estimateTokens, logAiUsage, completeAiUsage } from "@/lib/usage";
 import { trimHtmlForStorage } from "@/lib/design-worker";
+import {
+  buildStitchProgress,
+  isGenerationFresh,
+  parseExpectedScreens,
+} from "@/lib/stitch-progress";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -425,6 +430,15 @@ export async function POST(req: Request) {
       created.push(row);
     }
 
+    const expectedScreens = parseExpectedScreens(prompt.screens);
+    const progress = buildStitchProgress({
+      linked: true,
+      expected: expectedScreens,
+      imported: created.length,
+      // Stitch often returns the first screen before the rest: keep the claim
+      // alive while screens are still outstanding so the page keeps waiting.
+      generating: true,
+    });
     await prisma.stitchPrompt.update({
       where: { id: prompt.id },
       data: {
@@ -432,7 +446,7 @@ export async function POST(req: Request) {
         stitchProjectId,
         generatedBatchId: batchId,
         generatedAt: new Date(),
-        generatingAt: null,
+        generatingAt: progress.developing ? new Date() : null,
       },
     }).catch(() => {});
 
@@ -463,32 +477,54 @@ export async function POST(req: Request) {
       uploads: created,
       jobId,
       status: "completed",
+      expected: expectedScreens,
+      developing: progress.developing,
+      progress,
       // Edit runs only: false = the edits were imported here but Stitch's
       // project canvas still points at the previous screens.
       ...(canvasRetained === undefined ? {} : { canvasRetained }),
     });
   } catch (err) {
     stopHeartbeat();
-    // Release the claim so the user can retry immediately.
+    // Release the claim so the user can retry immediately — EXCEPT when a fix
+    // send hit "no screens to edit yet" while Stitch is still developing: the
+    // claim must stay alive so the page keeps waiting instead of dead-ending.
+    const catchMessage = err instanceof Error ? err.message : "";
+    const developingDeadEnd =
+      catchMessage.includes("STITCH_NO_SCREENS_TO_EDIT") &&
+      isGenerationFresh(prompt.generatingAt);
     const errCode = (err as { code?: string })?.code ?? null;
     await prisma.stitchGenerationJob
       .update({
         where: { id: jobId },
         data: {
-          status: "failed",
+          status: developingDeadEnd ? "generating" : "failed",
           heartbeatAt: new Date(),
-          finishedAt: new Date(),
+          finishedAt: developingDeadEnd ? null : new Date(),
           lastErrorCode: errCode,
           lastErrorMessage: (err instanceof Error ? err.message : "Stitch generation failed.").slice(0, 400),
         },
       })
       .catch(() => {});
-    await prisma.stitchPrompt
-      .update({ where: { id: prompt.id }, data: { generatingAt: null } })
-      .catch(() => {});
+    if (!developingDeadEnd) {
+      await prisma.stitchPrompt
+        .update({ where: { id: prompt.id }, data: { generatingAt: null } })
+        .catch(() => {});
+    }
     if (err instanceof StitchNotConnectedError) {
       return NextResponse.json(
         { error: "Stitch is not connected yet. Add your Stitch API key to auto-generate.", needsKey: true },
+        { status: 409 }
+      );
+    }
+    if (developingDeadEnd) {
+      return NextResponse.json(
+        {
+          error:
+            "Stitch is still developing screens — the fixes will be applied once the first screens arrive. The page keeps checking automatically.",
+          developing: true,
+          generating: true,
+        },
         { status: 409 }
       );
     }

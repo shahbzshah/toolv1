@@ -7,6 +7,11 @@ import {
   stitchKeySourceLabel,
   stitchLinkUnavailableMessage,
 } from "@/lib/stitch-link";
+import {
+  buildStitchProgress,
+  isGenerationFresh,
+  parseExpectedScreens,
+} from "@/lib/stitch-progress";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -60,6 +65,11 @@ export async function POST(req: Request) {
     );
   }
   const stitchProjectId = prompt.stitchProjectId;
+  const expected = parseExpectedScreens(prompt.screens);
+  // A recent generation claim means Stitch may still be producing screens:
+  // partial imports keep the claim alive so the page keeps waiting instead of
+  // claiming "no screens".
+  const generatingFresh = isGenerationFresh(prompt.generatingAt);
 
   try {
     const { batchId, created, updated, kept, skipped } = await importScreensFromStitch(
@@ -68,6 +78,15 @@ export async function POST(req: Request) {
       stitchProjectId,
       { force: !!force }
     );
+    const importedNow = batchId
+      ? await prisma.upload.count({ where: { projectId, batchId } })
+      : created.length;
+    const progress = buildStitchProgress({
+      linked: true,
+      expected,
+      imported: importedNow,
+      generating: generatingFresh,
+    });
     if (created.length > 0 || updated > 0) {
       await prisma.stitchPrompt
         .update({
@@ -75,10 +94,10 @@ export async function POST(req: Request) {
           data: {
             generatedBatchId: batchId,
             generatedAt: new Date(),
-            // Screens landed (possibly after the original request was cut):
-            // release any leftover in-flight claim so the UI stops showing
-            // "Generating since…".
-            generatingAt: null,
+            // Still developing: keep/refresh the in-flight claim so the page
+            // waits for the remaining screens. Complete: release it so the
+            // UI stops showing "Generating since…".
+            generatingAt: progress.developing ? new Date() : null,
           },
         })
         .catch(() => {});
@@ -92,6 +111,10 @@ export async function POST(req: Request) {
       kept,
       skipped,
       uploads: created,
+      expected,
+      importedTotal: importedNow,
+      developing: progress.developing,
+      progress,
     });
   } catch (err) {
     if (err instanceof StitchNotConnectedError) {
@@ -102,8 +125,38 @@ export async function POST(req: Request) {
     }
     const raw = err instanceof Error ? err.message : "";
     if (raw.includes("has no screens yet")) {
-      // Upstream listing quirk for some projects — nothing new, not an error.
-      return NextResponse.json({ ok: true, stitchProjectId, imported: 0, updated: 0, skipped: 0, noScreens: true });
+      // While Stitch is still developing, "no screens yet" is not the truth —
+      // report the developing state instead of the misleading "noScreens".
+      const progress = buildStitchProgress({
+        linked: true,
+        expected,
+        imported: 0,
+        generating: generatingFresh,
+      });
+      if (progress.developing) {
+        return NextResponse.json({
+          ok: true,
+          stitchProjectId,
+          imported: 0,
+          updated: 0,
+          skipped: 0,
+          developing: true,
+          expected,
+          importedTotal: 0,
+          progress,
+        });
+      }
+      // Linked project with no generation in flight — genuinely nothing listed.
+      return NextResponse.json({
+        ok: true,
+        stitchProjectId,
+        imported: 0,
+        updated: 0,
+        skipped: 0,
+        noScreens: true,
+        expected,
+        progress,
+      });
     }
     if (isStitchLinkUnavailable(err)) {
       // The stored link can't be read with the current key (another Stitch

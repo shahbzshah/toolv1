@@ -16,6 +16,7 @@
     "test:prd": "node scripts/prd-brief-test.mjs",
     "test:platform": "node scripts/platform-decisions-test.mjs",
     "test:features": "node scripts/feature-sanitize-test.mjs",
+    "test:stitch-progress": "node scripts/stitch-progress-test.mjs",
     "test:worker": "node scripts/worker-test.mjs",
     "test:color": "node scripts/color-test.mjs",
     "test:security": "node scripts/security-test.mjs",

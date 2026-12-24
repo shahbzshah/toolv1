@@ -188,6 +188,64 @@ One section per task: root cause, files changed, commit, tests, live-test steps 
 
 **Commit**: see git log (T4 commit).
 
+---
+
+## TASK 5 — Stitch waiting state (partial import UX) (2026-12-24)
+
+**Root cause**
+- `watchForGeneratedScreens` (stitch page) ran only after a 409-generating or a dropped connection,
+  polled 25 s × 12 and **returned at the first arrival** — partial imports never continued to the
+  full set. A successful send returned, imported whatever Stitch listed at that instant (often 1
+  screen) and started no watcher.
+- `/api/stitch/sync` mapped any upstream "has no screens yet" to `{ noScreens: true }` and the page
+  toast said "No screens listed in Stitch yet…" even while a generation was in flight. The sync
+  route also cleared `generatingAt` on the first partial import (killing the in-flight claim), and
+  `/api/stitch/generate` cleared it the same way.
+- Lint/coverage fix sends went to `edit_screens` with listed=0 → `STITCH_NO_SCREENS_TO_EDIT` 502
+  dead-end while Stitch was still developing; buttons stayed enabled.
+
+**Fix**
+- `src/lib/stitch-progress.ts` (new, pure): `parseExpectedScreens` (from `StitchPrompt.screens`),
+  `isGenerationFresh` (10-min window), `buildStitchProgress` → `{ linked, expected, imported,
+  generating, remaining, developing, message }` with the exact "Stitch is developing screens… X of Y
+  imported" wording and never "no screens listed" while developing.
+- `GET /api/stitch/progress?projectId=` (new): prompted vs imported screens for the linked project's
+  batch + live generation claim (`prompt.generatingAt` or a fresh `StitchGenerationJob` heartbeat).
+- `src/app/api/stitch/sync/route.ts`: computes expected/imported after the import; keeps/refreshes
+  `generatingAt` while `developing` (clears it only when complete); returns
+  `{ developing, expected, importedTotal, progress }`; the "has no screens yet" branch returns
+  `developing: true` when a generation is in flight instead of `noScreens`.
+- `src/app/api/stitch/generate/route.ts`: keeps the in-flight claim when the generation returned
+  fewer screens than prompted (partial import) and includes `developing/expected/progress` in the
+  response; a fix send that hits `STITCH_NO_SCREENS_TO_EDIT` while a generation is fresh returns
+  `409 { developing: true }` with "Stitch is still developing screens…" instead of a 502 dead end.
+- `src/app/stitch/[projectId]/[ideaId]/page.tsx`: watcher polls every 30 s for up to 10 min and only
+  stops when progress says not developing (never at the first screen); starts after **every**
+  successful send, resume, partial manual sync and 409-developing; shows `genNotice` = progress
+  message; fetches progress on load/prompt change; manual Sync toast says still developing (never
+  "No screens listed") and dead-end wording only for a linked project with no generation running;
+  lint / coverage / review "Send fixes to Stitch" buttons are disabled while developing with the
+  reason in the title.
+
+**Files**: `src/lib/stitch-progress.ts` (new), `src/app/api/stitch/progress/route.ts` (new),
+`src/app/api/stitch/sync/route.ts`, `src/app/api/stitch/generate/route.ts`,
+`src/app/stitch/[projectId]/[ideaId]/page.tsx`, `scripts/stitch-progress-test.mjs` (new),
+`package.json`.
+
+**Tests**: `npx tsc --noEmit` (exit 0); `node scripts/stitch-progress-test.mjs` 18/18 pass;
+`stitch-link-test` 32/32 still pass.
+
+**Commit**: see git log (T5 commit).
+
+**Live-test steps for Ziggy**
+1. Fresh Send to Stitch (auto): UI shows "Stitch is developing screens… X of Y imported" and keeps
+   updating without clicking Sync; all prompted screens land in one go.
+2. While developing, lint/coverage/review fix buttons are disabled and their tooltip names the
+   waiting state.
+3. Clicking Sync while developing never says "No screens listed in Stitch yet"; once complete, the
+   toast says "All N screens imported."
+
+
 **Live-test steps for Ziggy**
 1. Fresh Hacker News item → Send to Refine: features are 6–10 concrete capabilities, none is
    "hackernews" / "show hn" / "generic template text"; audience + monetization are specific; pitch is
