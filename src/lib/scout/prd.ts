@@ -14,6 +14,12 @@ export type PrdArgs = {
   scores?: PrdScores | null;
   owner?: string;
   targetUrl?: string;
+  /** Locked MVP features agreed before intake, listed verbatim when present. */
+  features?: string[];
+  targetAudience?: string;
+  monetization?: string;
+  /** Target platform — keeps non-goals from contradicting a native mobile app. */
+  platform?: "mobile" | "web" | null;
 };
 
 const STOPL = new Set(
@@ -62,9 +68,20 @@ function firstSentences(text: string, max = 340): string {
 }
 
 function domainOf(t: string): "ledger" | "inbox" | "quotes" | "generic" {
-  if (has(t, /m-?pesa|payment|invoice|ledger|expense|account|budget|statement|float/)) return "ledger";
+  // The ledger template (Import / Ledger / Reports / Settings) is ONLY for
+  // explicit statement-import products. The old regex matched any expense or
+  // budget idea (an offline expense tracker, a "Chama Ledger", a stock alert
+  // that mentions payments) and shipped a bank-statement importer as the PRD.
+  if (
+    has(
+      t,
+      /bank statement|statement import|import (?:a |your |the )?statement|statement (?:pdf|csv)|(?:pdf|csv) statement|csv statement|sms (?:bank )?(?:alert|transactions|statement)|reconcile (?:a |your )?statement|parse (?:a )?statement/
+    )
+  ) {
+    return "ledger";
+  }
   if (has(t, /whatsapp|inbox|support|customer|ticket|helpdesk|reply/)) return "inbox";
-  if (has(t, /cargo|shipping|courier|import|duty|quote|supplier|moq|deliver/)) return "quotes";
+  if (has(t, /cargo|shipping|courier|import duty|importing goods|customs|quote|supplier|moq|deliver/)) return "quotes";
   return "generic";
 }
 
@@ -183,7 +200,21 @@ const VIEW_NAMES: Record<keyof typeof DOMAINS, string[]> = {
 };
 
 export function writePrd(args: PrdArgs): string {
-  const { idea, name, context = "", sourceUrl = "", scores = null, owner = "Megah", targetUrl = "" } = args;
+  const {
+    idea,
+    name,
+    context = "",
+    sourceUrl = "",
+    scores = null,
+    owner = "Megah",
+    targetUrl = "",
+    platform = null,
+  } = args;
+  const cleanFeatures = (args.features ?? [])
+    .map((f) => String(f).trim())
+    .filter(Boolean);
+  const audience = String(args.targetAudience ?? "").replace(/\s+/g, " ").trim();
+  const money = String(args.monetization ?? "").replace(/\s+/g, " ").trim();
   const raw = String(idea || "").trim();
   if (!raw) throw new Error("writePrd: empty idea");
   const t = `${raw}\n${context}`.toLowerCase();
@@ -199,6 +230,12 @@ export function writePrd(args: PrdArgs): string {
   const isScraper = has(t, /scrap|crawl|checker|monitor|scanner|tracker|audit/);
   const isOffline = has(t, /offline|no internet|local-only|airplane/);
   const isSmall = has(t, /small build|weekend|mvp|simple|tiny|one page|script/);
+  // A paid monetization model must never be contradicted by a "no paid tiers"
+  // non-goal (the old template always excluded paid billing).
+  const hasPaidModel = has(
+    `${t}\n${money.toLowerCase()}`,
+    /subscription|subscri|paid tier|paid plan|freemium|premium|in-app purchase|\biap\b|per month|monthly fee|pro plan|pricing tier|monetis|monetiz|\bpaid\b/
+  );
   const wantsPrice = has(t, /price|pricing|\bkes\s?\d|per month|\/mo|subscription|charge|pay\b/);
   const date = new Date().toISOString().slice(0, 10);
 
@@ -213,6 +250,16 @@ export function writePrd(args: PrdArgs): string {
   }
   lines.push("", "---", "", "## 1. Overview & Goals", "", "### The idea", "", firstSentences(raw, 420));
   if (context) lines.push("", "### Context gathered", "", firstSentences(context, 420));
+  if (audience || money) {
+    lines.push("", "### Audience & Monetization", "");
+    if (audience) lines.push(`- Target audience: ${audience}`);
+    if (money) lines.push(`- Monetization: ${money}`);
+  }
+  if (cleanFeatures.length) {
+    lines.push("", "## Key Features (locked — v1 MVP)", "");
+    cleanFeatures.forEach((f, i) => lines.push(`${i + 1}. ${f}`));
+    lines.push("");
+  }
   lines.push("", "### Core Goals", "");
   lines.push(`- Do the one job clearly: ${firstSentences(raw, 150)}`);
   if (isKenya) lines.push("- Kenyan first: prices in KES, M-Pesa where money moves, WhatsApp where people already talk");
@@ -220,10 +267,16 @@ export function writePrd(args: PrdArgs): string {
   if (isScraper) lines.push('- Fresh, verifiable data with a clear "checked on" date on every row');
   if (isAi) lines.push("- AI is optional and honest: local answer first, model answer only when a provider is configured");
   lines.push("- Runs free on Megah's PC (i3, 8 GB RAM): no paid API, no card sign-up, no GPU");
-  lines.push("", "## 2. Non-Goals (v1)", "", "- Paid billing / wallet / subscription tiers in v1");
+  lines.push("", "## 2. Non-Goals (v1)", "");
+  if (!hasPaidModel) lines.push("- Paid billing / wallet / subscription tiers in v1");
   if (isWhatsapp) lines.push("- Bulk cold outreach or blasting — one-to-one conversations only");
   if (isAi) lines.push("- Autonomous actions without a human confirming");
-  lines.push("- Native iOS / Android store apps (PWA first)", "- Multi-tenant teams, SSO, enterprise reporting");
+  if (platform === "mobile") {
+    lines.push("- Web-first product — the native mobile app is the primary client");
+  } else {
+    lines.push("- Native iOS / Android store apps (PWA first)");
+  }
+  lines.push("- Multi-tenant teams, SSO, enterprise reporting");
   lines.push("", "## 3. Tech Stack", "", "| Layer | Technology | Rationale |", "| :--- | :--- | :--- |");
   lines.push("| **Frontend** | Single-page PWA, one self-hosted CSS file, no CDN | fast on cheap phones, no store approval |");
   lines.push("| **Backend** | Node 24, zero npm deps (node:http + fetch) | one process on the i3 PC, nothing to install |");

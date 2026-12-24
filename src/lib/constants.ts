@@ -23,7 +23,7 @@ export const DOC_KINDS: DocKindDef[] = [
     label: "PRD.md",
     title: "Product Requirements Document",
     instructions:
-      "Include: product overview, problem statement, goals and non-goals, functional requirements (numbered, grouped by feature), non-functional requirements (performance, security, accessibility), user roles and permissions, success metrics, and risks with mitigations.",
+      "Follow this structure exactly. Start with product overview and problem statement. Then a section titled 'Feature Requirements' that lists EVERY feature from the canonical Key features list VERBATIM — one numbered requirement per feature (FR-1, FR-2, …), each with a short description and acceptance criteria; never drop, merge, rename, or invent features, and never fall back to a generic statement-import / ledger template. Then a 'Screens' section that matches the screens in the design context (one entry per real screen). Then a 'Monetization' section that matches the project's monetization exactly as given in context (if it says subscription, freemium, paid tiers, pricing, etc., state that same model). Then goals and non-goals — non-goals must NEVER contradict the locked features or the monetization model (never exclude paid tiers/subscriptions when the monetization is paid or freemium). Finish with non-functional requirements (performance, security, accessibility), user roles and permissions, success metrics, and risks with mitigations.",
   },
   {
     kind: "BRD",

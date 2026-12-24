@@ -944,7 +944,19 @@ export default function DocsPage() {
   const docIsStale = useCallback(
     (kind: string): boolean => {
       const docAt = docsMeta[kind];
-      if (!docAt || !idea?.updatedAt) return false;
+      if (!docAt) return false;
+      // The PRD must match the brief agreed in Refine — a newer Refined Brief
+      // marks the PRD stale even when the idea timestamp hasn't moved.
+      if (kind === "PRD") {
+        const briefAt = docsMeta["REFINED_BRIEF"];
+        if (
+          briefAt &&
+          new Date(briefAt).getTime() > new Date(docAt).getTime() + 1000
+        ) {
+          return true;
+        }
+      }
+      if (!idea?.updatedAt) return false;
       // 1s tolerance for clock skew between generate and idea timestamps.
       return new Date(idea.updatedAt).getTime() > new Date(docAt).getTime() + 1000;
     },

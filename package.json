@@ -13,6 +13,7 @@
     "share:key": "node scripts/share-ai-key.mjs",
     "test:detector": "node scripts/detector-test.mjs",
     "test:docgen": "node scripts/docgen-recovery-test.mjs",
+    "test:prd": "node scripts/prd-brief-test.mjs",
     "test:worker": "node scripts/worker-test.mjs",
     "test:color": "node scripts/color-test.mjs",
     "test:security": "node scripts/security-test.mjs",

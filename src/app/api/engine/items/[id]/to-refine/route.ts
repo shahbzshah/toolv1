@@ -188,6 +188,10 @@ export async function POST(
       .join("\n\n"),
     sourceUrl: item.url || undefined,
     ownerName: auth.user.name?.trim() || undefined,
+    features,
+    targetAudience,
+    monetization: monetization ?? undefined,
+    platform,
   });
 
   await trackEvent({

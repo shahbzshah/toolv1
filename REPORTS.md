@@ -54,6 +54,57 @@ One section per task: root cause, files changed, commit, tests, live-test steps 
 **Tests**: `npx tsc --noEmit` (exit 0); `node scripts/docgen-recovery-test.mjs` 22/22 pass;
 `detector-test`, `design-pilot-test`, `stitch-link-test`, `engine-test` all pass.
 
+
+---
+
+## TASK 2 — PRD must match locked Refine features (2026-12-24)
+
+**Root cause**
+- The intake PRD is deterministic (`src/lib/scout/prd.ts`, no AI). `domainOf()` matched loose words
+  (`expense|account|budget|statement|float|payment|invoice|ledger` → `ledger`) and `DOMAINS.ledger`
+  literally contains `Import — drop a statement (PDF/CSV)…`, `POST /api/import`, "Statement parser",
+  so zero / Chama / Duka got the bank-statement importer PRD. `writePrd` hardcoded the non-goal
+  `- Paid billing / wallet / subscription tiers in v1` regardless of monetization and
+  `- Native iOS / Android store apps (PWA first)` regardless of platform.
+- `refine/save-brief` wrote `REFINED_BRIEF` and approved the idea but never regenerated the PRD, and
+  the pack never treated a newer brief as a reason to redo the PRD.
+- The PRD prompt (`constants.ts`) only asked for "functional requirements (numbered, grouped by
+  feature)" — no verbatim locked-feature list, screens, or monetization alignment.
+
+**Fix**
+- `src/lib/scout/prd.ts`: `domainOf()` now classifies `ledger` only on explicit statement-import
+  signals (`bank statement`, `statement import`, `import … statement`, `csv/pdf statement`,
+  `sms … transactions`, `reconcile … statement`, `parse … statement`); quotes domain no longer
+  matches bare `import`. Non-goals: the paid-billing non-goal only appears when no paid model is
+  indicated; mobile platform swaps the "native apps" non-goal for a web-first one. `writePrd` accepts
+  `features`, `targetAudience`, `monetization`, `platform` and lists locked features verbatim under
+  "Key Features (locked — v1 MVP)" plus "Audience & Monetization".
+- `src/lib/scout/project.ts`: `prdMarkdown`, `ensurePrdDoc`, `createPrdProject` accept/forward
+  features, audience, monetization and platform (project creation stores `platform`).
+- `src/lib/constants.ts`: PRD instructions now require: verbatim `Feature Requirements` (FR-n per
+  locked feature), `Screens` matching design, `Monetization` matching Refine, and non-goals that never
+  contradict locked features/monetization; explicitly forbids the statement-import template.
+- `src/lib/doc-pack.ts`: a PRD older than the saved `REFINED_BRIEF` counts as not-ready (`queued`) and
+  is regenerated **first** in the Finish pack, so every other doc builds on it.
+- `src/app/api/engine/items/[id]/to-refine/route.ts`: passes features/audience/monetization/platform
+  into `ensurePrdDoc` so the intake PRD already carries them.
+- `src/app/docs/[ideaId]/page.tsx`: PRD is flagged stale when `REFINED_BRIEF` is newer than `PRD`
+  (in addition to the idea-updated rule).
+
+**Files**: `src/lib/scout/prd.ts`, `src/lib/scout/project.ts`, `src/lib/constants.ts`,
+`src/lib/doc-pack.ts`, `src/app/api/engine/items/[id]/to-refine/route.ts`,
+`src/app/docs/[ideaId]/page.tsx`, `scripts/prd-brief-test.mjs` (new), `package.json`.
+
+**Tests**: `npx tsc --noEmit` (exit 0); `node scripts/prd-brief-test.mjs` 14/14 pass.
+
+**Commit**: see git log (T2 commit).
+
+**Live-test steps for Ziggy**
+1. Save the brief in Refine on zero / Chama / Duka / Dardo → open Docs: PRD shows "May be outdated".
+2. Click Finish pack: PRD regenerates first; check every locked feature appears verbatim, there is no
+   Import/Ledger/statement-import section, and non-goals don't contradict the monetization.
+3. Fresh statement-import idea still gets the Import/Ledger template (scope not removed, just scoped).
+
 **Commit**: (filled after commit)
 
 **Live-test steps for Ziggy**

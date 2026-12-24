@@ -51,6 +51,20 @@ async function loadPack(ideaId: string) {
   });
 }
 
+/**
+ * The PRD written at intake goes stale when the Refined Brief is saved later
+ * (locked features / pitch / audience / monetization changed). The pack then
+ * regenerates PRD first so every other doc builds on it.
+ */
+function prdStaleFor(
+  docs: { kind: string; content: string; updatedAt: Date }[]
+): boolean {
+  const brief = docs.find((d) => d.kind === "REFINED_BRIEF");
+  const prd = docs.find((d) => d.kind === "PRD");
+  if (!brief?.content?.trim() || !prd?.content?.trim()) return false;
+  return brief.updatedAt.getTime() > prd.updatedAt.getTime() + 1000;
+}
+
 /** Current per-doc status for the Docs page (denominator = applicable kinds). */
 export async function getDocPackStatus(ideaId: string): Promise<DocPackStatus> {
   const idea = await loadPack(ideaId);
@@ -58,10 +72,14 @@ export async function getDocPackStatus(ideaId: string): Promise<DocPackStatus> {
   const applicable = applicableKinds(toIdeaLike(idea, idea.project));
   const docByKind = new Map(idea.documents.map((d) => [d.kind, d]));
   const genByKind = new Map(idea.docGenerations.map((g) => [g.kind, g]));
+  const prdStale = prdStaleFor(idea.documents);
 
   const kinds: DocPackKindStatus[] = applicable.map((d) => {
     const content = docByKind.get(d.kind)?.content ?? "";
     const gen = genByKind.get(d.kind);
+    if (d.kind === "PRD" && prdStale) {
+      return { kind: d.kind, label: d.label, status: "queued" };
+    }
     if (content.trim() && !isStubDoc(content)) {
       return { kind: d.kind, label: d.label, status: "ready" };
     }
@@ -130,16 +148,24 @@ export async function runDocPack(
   const applicable = applicableKinds(toIdeaLike(idea, idea.project));
   const docByKind = new Map(idea.documents.map((d) => [d.kind, d]));
   const genByKind = new Map(idea.docGenerations.map((g) => [g.kind, g]));
+  const prdStale = prdStaleFor(idea.documents);
 
   // Docs that need work: missing, stub (short/cut — 22-word specs count as
-  // not ready), or whose last attempt failed.
+  // not ready), stale PRD (Refined Brief saved after it), or last attempt failed.
   const pending = applicable.filter((d) => {
     const content = docByKind.get(d.kind)?.content ?? "";
     const gen = genByKind.get(d.kind);
+    if (d.kind === "PRD" && prdStale) return true;
     if (!content.trim()) return true;
     if (isStubDoc(content)) return true;
     return gen?.status === "failed";
   });
+  // PRD first when stale — the rest of the pack must build on the fresh PRD.
+  const ordered = prdStale
+    ? [...pending].sort((a, b) =>
+        a.kind === "PRD" ? -1 : b.kind === "PRD" ? 1 : 0
+      )
+    : pending;
 
   const generated: DocPackResult["generated"] = [];
   const failedMap = new Map<string, { kind: string; label: string; error: string }>();
@@ -167,7 +193,7 @@ export async function runDocPack(
   // Pass 1 — every doc that needs work (stop early when the budget runs out;
   // the remaining docs stay pending for the next call).
   let deferred = false;
-  for (const d of pending) {
+  for (const d of ordered) {
     const outcome = await tryOne(d);
     if (outcome === "budget") {
       deferred = true;

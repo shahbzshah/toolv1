@@ -26,6 +26,7 @@ export type CreatePrdArgs = {
   scores?: PrdScores | null;
   ownerName?: string;
   category?: string;
+  platform?: "mobile" | "web" | null;
 };
 
 export type CreatePrdResult = {
@@ -54,6 +55,10 @@ export function prdMarkdown(args: {
   sourceUrl?: string;
   scores?: PrdScores | null;
   ownerName?: string;
+  features?: string[];
+  targetAudience?: string;
+  monetization?: string;
+  platform?: "mobile" | "web" | null;
 }): string {
   const ideaText = String(args.idea || "").trim();
   if (!ideaText) throw new Error("Empty idea — nothing to write a PRD for.");
@@ -64,6 +69,10 @@ export function prdMarkdown(args: {
     sourceUrl: args.sourceUrl,
     scores: args.scores ?? null,
     owner: args.ownerName || "Megah",
+    features: args.features,
+    targetAudience: args.targetAudience,
+    monetization: args.monetization,
+    platform: args.platform ?? null,
   });
 }
 
@@ -82,6 +91,10 @@ export async function ensurePrdDoc(
     sourceUrl?: string;
     scores?: PrdScores | null;
     ownerName?: string;
+    features?: string[];
+    targetAudience?: string;
+    monetization?: string;
+    platform?: "mobile" | "web" | null;
   }
 ): Promise<{ created: boolean; content: string }> {
   const existing = await prisma.document.findUnique({
@@ -104,6 +117,7 @@ export async function createPrdProject(args: CreatePrdArgs): Promise<CreatePrdRe
   const ideaText = String(args.idea || "").trim();
   if (!ideaText) throw new Error("Empty idea — nothing to write a PRD for.");
   const title = (args.title || productName(ideaText)).trim();
+  const features = cleanFeatureList(args.features ?? [], 12);
   const prd = prdMarkdown({
     idea: ideaText,
     name: title,
@@ -111,6 +125,10 @@ export async function createPrdProject(args: CreatePrdArgs): Promise<CreatePrdRe
     sourceUrl: args.sourceUrl,
     scores: args.scores ?? null,
     ownerName: args.ownerName,
+    features,
+    targetAudience: args.targetAudience,
+    monetization: args.monetization,
+    platform: args.platform ?? null,
   });
 
   const prefs = [
@@ -128,13 +146,14 @@ export async function createPrdProject(args: CreatePrdArgs): Promise<CreatePrdRe
       userId: args.userId,
       name: title,
       category: args.category || "from-idea-chat",
+      platform: args.platform ?? null,
       status: "refine",
       preferences: prefs || null,
       ideas: {
         create: {
           title,
           pitch: pitchOf(ideaText),
-          features: JSON.stringify(cleanFeatureList(args.features ?? [], 12)),
+          features: JSON.stringify(features),
           targetAudience: args.targetAudience?.trim() || "To be sharpened in Refine",
           monetization: args.monetization?.trim() || null,
           status: "approved",

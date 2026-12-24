@@ -70,4 +70,4 @@ check("5a wordCount counts words", wordCount("one two three") === 3 && wordCount
 check("5b MIN_DOC_WORDS is 100", MIN_DOC_WORDS === 100);
 
 console.log(fails === 0 ? "\nALL PASS" : `\n${fails} FAILED`);
-process.exit(fails === 0 ? 0 : 1);
+if (fails > 0) process.exit(1);
