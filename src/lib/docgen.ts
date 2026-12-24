@@ -1,9 +1,18 @@
 import { prisma } from "@/lib/db";
-import { chat } from "@/lib/ai";
+import { AIConfigError, chatDetailed, getModel } from "@/lib/ai";
 import { estimateTokens, logAiUsage } from "@/lib/usage";
 import { DOC_KINDS, type DocKindDef } from "@/lib/constants";
 import type { Prisma } from "@prisma/client";
 import { resolveUploadContents } from "@/lib/upload-content";
+import {
+  FINAL_ONLY_NUDGE,
+  acceptReasoningAsDoc,
+  attemptPlan,
+  isStubDoc,
+  splitPartsFor,
+  splitInstruction,
+  wordCount,
+} from "@/lib/doc-health";
 import {
   buildDecisionsDocContent,
   detectDecisions,
@@ -51,11 +60,13 @@ ${stackLock.trim()}
  */
 export async function buildDocMessages(
   ideaId: string,
-  kind: string
+  kind: string,
+  opts: { compact?: boolean } = {}
 ): Promise<{
   docKind: DocKindDef;
   messages: { role: "system" | "user"; content: string }[];
 }> {
+  const compact = !!opts.compact;
   const docKind = DOC_KINDS.find((d) => d.kind === kind);
   if (!docKind) {
     throw new Error(`Unknown document kind: ${kind}`);
@@ -151,7 +162,7 @@ export async function buildDocMessages(
     } else {
       text = text.replace(/\s+/g, " ").trim();
     }
-    const MAX = 4000;
+    const MAX = compact ? 1200 : 4000;
     if (text.length > MAX) text = text.slice(0, MAX) + "… [truncated]";
     return text;
   };
@@ -170,7 +181,7 @@ export async function buildDocMessages(
   const scopedUploads = sortedUploads.filter(
     (u) => (u.batchId ?? "legacy") === newestBatch
   );
-  const MAX_UPLOAD_CHARS = 32000;
+  const MAX_UPLOAD_CHARS = compact ? 8000 : 32000;
   let uploadBody = scopedUploads
     .map((u) => `### ${u.filename} (${u.type})\n${condenseUpload(u)}`)
     .join("\n\n");
@@ -197,7 +208,10 @@ export async function buildDocMessages(
     .findUnique({ where: { ideaId_kind: { ideaId, kind: "REFINED_BRIEF" } } })
     .catch(() => null);
   const briefContext = briefDoc?.content?.trim()
-    ? `\n## Refined Brief (agreed in Refine chat — CANONICAL, wins over other context on conflict)\n${briefDoc.content.slice(0, 12000)}`
+    ? `\n## Refined Brief (agreed in Refine chat — CANONICAL, wins over other context on conflict)\n${briefDoc.content.slice(
+        0,
+        compact ? 6000 : 12000
+      )}`
     : "";
 
   const context = `# Project Context
@@ -329,7 +343,7 @@ export async function saveDocWithSnapshot(
 export async function generateDocForIdea(
   ideaId: string,
   kind: string,
-  opts: { userId?: string | null } = {}
+  opts: { userId?: string | null; deadlineAt?: number } = {}
 ): Promise<{ id: string; kind: string; content: string; durationMs: number }> {
   const docKind = DOC_KINDS.find((d) => d.kind === kind);
   if (!docKind) {
@@ -362,41 +376,294 @@ export async function generateDocForIdea(
     return { id: doc.id, kind: doc.kind, content: doc.content, durationMs: 0 };
   }
 
-  const { messages } = await buildDocMessages(ideaId, kind);
-
-  const startedAt = Date.now();
-  // Doc generations carry the full design context and long outputs (the UI
-  // doc describes every screen) — they can exceed the AI client's 120s
-  // default when the model is slow, and the Fix button died on UI twice
-  // that way. 240s still fits under the route's 300s maxDuration.
-  const content = await chat(messages, {
-    temperature: 0.7,
-    maxTokens: 3500,
-    timeoutMs: 240_000,
-    userId: opts.userId,
-  });
-  const durationMs = Date.now() - startedAt;
-
-  // Log usage before touching the DB so a DB hiccup never loses the record.
-  const tokensIn = estimateTokens(
-    messages.reduce((sum, m) => sum + (m.content?.length ?? 0), 0)
-  );
-  const tokensOut = estimateTokens(content.length);
+  // Per-document generation status persists across requests/reloads so the
+  // Finish-pack runner can resume and failure reasons stay on the card.
   const idea = await prisma.idea.findUnique({
     where: { id: ideaId },
     select: { projectId: true },
   });
-  await logAiUsage({
-    userId: opts.userId,
-    projectId: idea?.projectId ?? null,
-    kind: "docgen",
-    tokensIn,
-    tokensOut,
-  });
+  await markDocGeneration(ideaId, kind, "generating", null, true);
+  try {
+    const result = await generateDocContent(ideaId, kind, opts);
+    // Log usage before touching the DB so a DB hiccup never loses the record.
+    await logAiUsage({
+      userId: opts.userId,
+      projectId: idea?.projectId ?? null,
+      kind: "docgen",
+      tokensIn: estimateTokens(result.promptChars),
+      tokensOut: estimateTokens(result.content.length),
+    });
+    // Snapshot the outgoing content atomically with the overwrite, so
+    // regeneration never loses history and concurrent saves can't collide.
+    const { doc } = await saveDocWithSnapshot(ideaId, kind, result.content);
+    await markDocGeneration(ideaId, kind, "ready", null);
+    return { id: doc.id, kind: doc.kind, content: doc.content, durationMs: result.durationMs };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Generation failed.";
+    await markDocGeneration(ideaId, kind, "failed", message);
+    throw err;
+  }
+}
 
-  // Snapshot the outgoing content atomically with the overwrite, so
-  // regeneration never loses history and concurrent saves can't collide.
-  const { doc } = await saveDocWithSnapshot(ideaId, kind, content);
+export type DocAttemptRecord = {
+  plan: number;
+  model: string;
+  maxTokens: number;
+  finishReason: string | null;
+  contentLen: number;
+  reasoningLen: number;
+  outcome: "accepted" | "part" | "reasoning" | "empty" | "stub" | "error";
+  note?: string;
+};
 
-  return { id: doc.id, kind: doc.kind, content: doc.content, durationMs };
+export type DocContentResult = {
+  content: string;
+  durationMs: number;
+  promptChars: number;
+  attempts: DocAttemptRecord[];
+};
+
+/** Configured fallback model for doc generation (never the model already in use). */
+async function resolveFallbackModel(userId?: string | null): Promise<string | null> {
+  try {
+    const { getSetting } = await import("@/lib/settings");
+    const configured =
+      (await getSetting("DOCGEN_FALLBACK_MODEL")) ||
+      (await getSetting("MEGAHAI_FALLBACK_MODEL"));
+    const fb = configured?.trim();
+    if (!fb) return null;
+    const current = await getModel(userId);
+    return fb === current ? null : fb;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Generate the document text with the recovery ladder (lib/doc-health.ts):
+ *   1. normal request
+ *   2. bigger budget + "final markdown only" nudge
+ *   3. compact prompt — long doc kinds split into 2 parts
+ *   4. optional fallback model
+ * Empty content is recovered from reasoning ONLY when it is a real markdown
+ * document; stubs under 100 words are rejected and retried, never saved.
+ */
+export async function generateDocContent(
+  ideaId: string,
+  kind: string,
+  opts: { userId?: string | null; deadlineAt?: number } = {}
+): Promise<DocContentResult> {
+  const startedAt = Date.now();
+  const deadlineAt = opts.deadlineAt ?? startedAt + 240_000;
+  const fallbackModel = await resolveFallbackModel(opts.userId);
+  const plans = attemptPlan(kind, { hasFallbackModel: !!fallbackModel });
+  const attempts: DocAttemptRecord[] = [];
+  let lastFinish: string | null = null;
+  let lastWords = 0;
+  let firstError: Error | null = null;
+
+  const base = await buildDocMessages(ideaId, kind);
+  const promptChars = base.messages.reduce((sum, m) => sum + (m.content?.length ?? 0), 0);
+
+  for (const plan of plans) {
+    const remaining = deadlineAt - Date.now();
+    if (remaining < 15_000 && attempts.length > 0) {
+      attempts.push({
+        plan: plan.index,
+        model: fallbackModel ?? "primary",
+        maxTokens: plan.maxTokens,
+        finishReason: null,
+        contentLen: 0,
+        reasoningLen: 0,
+        outcome: "error",
+        note: "skipped — time budget exhausted",
+      });
+      break;
+    }
+    const timeoutMs = Math.max(10_000, Math.min(plan.timeoutMs, remaining));
+    const model = plan.useFallbackModel && fallbackModel ? fallbackModel : undefined;
+    try {
+      const messages = plan.compact
+        ? (await buildDocMessages(ideaId, kind, { compact: true })).messages
+        : base.messages;
+      const finalMessages = plan.nudge
+        ? [...messages, { role: "system" as const, content: FINAL_ONLY_NUDGE }]
+        : messages;
+
+      const splitParts = plan.split ? splitPartsFor(kind) : null;
+      let content = "";
+
+      if (splitParts) {
+        const chunks: string[] = [];
+        const partBudget = Math.floor(timeoutMs / splitParts.length);
+        for (let pi = 0; pi < splitParts.length; pi++) {
+          const partTimeout = Math.max(
+            10_000,
+            Math.min(partBudget, deadlineAt - Date.now())
+          );
+          const partMessages = [
+            ...messages,
+            { role: "user" as const, content: splitInstruction(kind, pi) },
+          ];
+          const r = await chatDetailed(partMessages, {
+            temperature: 0.7,
+            maxTokens: plan.maxTokens,
+            timeoutMs: partTimeout,
+            model,
+            userId: opts.userId,
+          });
+          lastFinish = r.finishReason;
+          const text = r.content.trim()
+            ? r.content
+            : acceptReasoningAsDoc(r.reasoning) ?? "";
+          attempts.push({
+            plan: plan.index,
+            model: r.model,
+            maxTokens: plan.maxTokens,
+            finishReason: r.finishReason,
+            contentLen: r.content.length,
+            reasoningLen: r.reasoning?.length ?? 0,
+            outcome: text ? "part" : "empty",
+          });
+          if (!text) break; // part failed — fall through to the next plan
+          chunks.push(text.trim());
+        }
+        if (chunks.length === splitParts.length) content = chunks.join("\n\n");
+      } else {
+        const r = await chatDetailed(finalMessages, {
+          temperature: 0.7,
+          maxTokens: plan.maxTokens,
+          timeoutMs,
+          model,
+          userId: opts.userId,
+        });
+        lastFinish = r.finishReason;
+        if (r.content.trim()) {
+          content = r.content;
+        } else {
+          const fromReasoning = acceptReasoningAsDoc(r.reasoning);
+          if (fromReasoning) content = fromReasoning;
+          attempts.push({
+            plan: plan.index,
+            model: r.model,
+            maxTokens: plan.maxTokens,
+            finishReason: r.finishReason,
+            contentLen: r.content.length,
+            reasoningLen: r.reasoning?.length ?? 0,
+            outcome: fromReasoning ? "reasoning" : "empty",
+          });
+        }
+      }
+      if (content.trim() && !isStubDoc(content)) {
+        attempts.push({
+          plan: plan.index,
+          model: model ?? (await getModel(opts.userId)),
+          maxTokens: plan.maxTokens,
+          finishReason: lastFinish,
+          contentLen: content.length,
+          reasoningLen: 0,
+          outcome: "accepted",
+        });
+        return {
+          content,
+          durationMs: Date.now() - startedAt,
+          promptChars,
+          attempts,
+        };
+      }
+      if (content.trim()) {
+        // Too short / cut mid-block — a stub is never saved.
+        lastWords = wordCount(content);
+        attempts.push({
+          plan: plan.index,
+          model: model ?? "primary",
+          maxTokens: plan.maxTokens,
+          finishReason: lastFinish,
+          contentLen: content.length,
+          reasoningLen: 0,
+          outcome: "stub",
+          note: `${lastWords} words`,
+        });
+      } else if (attempts[attempts.length - 1]?.plan !== plan.index) {
+        attempts.push({
+          plan: plan.index,
+          model: model ?? "primary",
+          maxTokens: plan.maxTokens,
+          finishReason: lastFinish,
+          contentLen: 0,
+          reasoningLen: 0,
+          outcome: "empty",
+        });
+      }
+    } catch (err) {
+      if (err instanceof AIConfigError) throw err;
+      const msg = err instanceof Error ? err.message : "AI call failed.";
+      if (!firstError) firstError = err instanceof Error ? err : new Error(msg);
+      attempts.push({
+        plan: plan.index,
+        model: model ?? "primary",
+        maxTokens: plan.maxTokens,
+        finishReason: lastFinish,
+        contentLen: 0,
+        reasoningLen: 0,
+        outcome: "error",
+        note: msg.slice(0, 200),
+      });
+    }
+  }
+  const summary = attempts
+    .map(
+      (a) =>
+        `#${a.plan} ${a.outcome} finish=${a.finishReason ?? "none"} content=${a.contentLen} reasoning=${a.reasoningLen}`
+    )
+    .join("; ");
+  console.error(`[docgen] failed kind=${kind} attempts=${attempts.length} ${summary}`);
+  // Every attempt errored at the transport/API level — surface the real error
+  // (401/404/429 mapping in aiErrorMessage depends on it).
+  if (
+    firstError &&
+    attempts.every((a) => a.outcome === "error" || a.outcome === "empty")
+  ) {
+    throw firstError;
+  }
+  if (attempts.some((a) => a.outcome === "stub")) {
+    throw new Error(`The AI returned a truncated document (${lastWords} words).`);
+  }
+  throw new Error(
+    `The AI returned no usable text after ${attempts.length} attempts (finish_reason=${
+      lastFinish ?? "none"
+    }).`
+  );
+}
+
+/**
+ * Persist per-document generation status (Finish-pack resumability + failure
+ * reasons on the doc card). Never throws.
+ */
+export async function markDocGeneration(
+  ideaId: string,
+  kind: string,
+  status: "queued" | "generating" | "ready" | "failed",
+  error?: string | null,
+  bumpAttempts = false
+): Promise<void> {
+  try {
+    await prisma.docGeneration.upsert({
+      where: { ideaId_kind: { ideaId, kind } },
+      create: {
+        ideaId,
+        kind,
+        status,
+        error: error ?? null,
+        attempts: bumpAttempts ? 1 : 0,
+      },
+      update: {
+        status,
+        error: error ?? null,
+        ...(bumpAttempts ? { attempts: { increment: 1 } } : {}),
+      },
+    });
+  } catch (err) {
+    console.error("[docgen] status write failed:", err);
+  }
 }

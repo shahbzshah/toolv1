@@ -199,6 +199,12 @@ export function aiErrorMessage(err: unknown): string {
   if (/returned an empty response/i.test(msg)) {
     return "The AI model returned no text — a reasoning model can spend the whole reply budget on hidden thinking. Retry, or pick a different model in Settings.";
   }
+  if (/returned a truncated document/i.test(msg)) {
+    return "The AI stopped before finishing the document. Retry, or pick a different model in Settings.";
+  }
+  if (/returned no usable text/i.test(msg)) {
+    return "The AI model returned no usable document after several attempts. Retry, or pick a different model in Settings.";
+  }
   if (msg.includes("MEGAHAI_API_KEY is not set")) {
     return "No MegahAI API key is set. Add one in Settings → MegahAI API Key.";
   }
@@ -233,55 +239,116 @@ export function aiErrorMessage(err: unknown): string {
   return "The AI is unavailable right now — the AI service is down. Check the MegahAI API key in Settings.";
 }
 
-export async function chat(
+export type ChatResult = {
+  /** Final answer text (may be empty for reasoning models that spent the budget thinking). */
+  content: string;
+  /** Hidden reasoning text when the provider sends it (reasoning_content / reasoning). */
+  reasoning: string | null;
+  finishReason: string | null;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  model: string;
+  provider: ResolvedAi["provider"];
+};
+
+export type ChatCallOpts = {
+  temperature?: number;
+  maxTokens?: number;
+  /** Override the model for this call (vision calls use getVisionModel). */
+  model?: string;
+  /** Abort timeout in ms (vision calls use a 20s cap per plan §4). */
+  timeoutMs?: number;
+  /** Signed-in user whose BYOK OpenAI-compatible config should be used. */
+  userId?: string | null;
+};
+
+/**
+ * One OpenAI-compatible chat call with full diagnostics. Never retries — the
+ * caller owns the recovery ladder. Logs one structured line per call (no
+ * secrets, no prompt text) so empty-content failures can be diagnosed from
+ * server logs: model, finish_reason, usage tokens, content length, reasoning
+ * length.
+ */
+export async function chatDetailed(
   messages: ChatMessage[],
-  opts: {
-    temperature?: number;
-    maxTokens?: number;
-    /** Override the model for this call (vision calls use getVisionModel). */
-    model?: string;
-    /** Abort timeout in ms (vision calls use a 20s cap per plan §4). */
-    timeoutMs?: number;
-    /** Signed-in user whose BYOK OpenAI-compatible config should be used. */
-    userId?: string | null;
-  } = {}
-): Promise<string> {
+  opts: ChatCallOpts = {}
+): Promise<ChatResult> {
   const resolved = await resolveAi(opts.userId);
   const mdl = opts.model ?? resolved.model;
+  const startedAt = Date.now();
+
+  const res = await fetch(`${resolved.baseUrl}/chat/completions`, {
+    method: "POST",
+    headers: providerHeaders(resolved.baseUrl, resolved.apiKey),
+    body: JSON.stringify({
+      model: mdl,
+      messages,
+      temperature: opts.temperature ?? 1.0,
+      max_tokens: opts.maxTokens ?? 2000,
+      stream: false,
+    }),
+    signal: AbortSignal.timeout(opts.timeoutMs ?? 120_000),
+  });
+
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(
+      `${resolved.provider} API error ${res.status} (model ${mdl}): ${body.slice(0, 500) || res.statusText}`
+    );
+  }
+
+  const data = await res.json();
+  const choice = data?.choices?.[0];
+  const message = choice?.message ?? {};
+  const content = typeof message.content === "string" ? message.content : "";
+  const rawReasoning = message.reasoning_content ?? message.reasoning;
+  const reasoning =
+    typeof rawReasoning === "string" && rawReasoning.trim() ? rawReasoning : null;
+  const usage = data?.usage ?? {};
+  const finishReason =
+    typeof choice?.finish_reason === "string" ? choice.finish_reason : null;
+  const promptTokens =
+    typeof usage.prompt_tokens === "number" ? usage.prompt_tokens : null;
+  const completionTokens =
+    typeof usage.completion_tokens === "number" ? usage.completion_tokens : null;
+
+  console.log(
+    `[ai] provider=${resolved.provider} model=${mdl} finish_reason=${
+      finishReason ?? "none"
+    } prompt_tokens=${promptTokens ?? "n/a"} completion_tokens=${
+      completionTokens ?? "n/a"
+    } content_len=${content.length} reasoning_len=${
+      reasoning?.length ?? 0
+    } ms=${Date.now() - startedAt}`
+  );
+
+  return {
+    content,
+    reasoning,
+    finishReason,
+    promptTokens,
+    completionTokens,
+    model: mdl,
+    provider: resolved.provider,
+  };
+}
+
+export async function chat(
+  messages: ChatMessage[],
+  opts: ChatCallOpts = {}
+): Promise<string> {
   const baseMax = opts.maxTokens ?? 2000;
 
   for (let attempt = 0; attempt < 2; attempt++) {
     const maxTokens = attempt === 0 ? baseMax : Math.min(baseMax * 2, 8192);
-    const res = await fetch(`${resolved.baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: providerHeaders(resolved.baseUrl, resolved.apiKey),
-      body: JSON.stringify({
-        model: mdl,
-        messages,
-        temperature: opts.temperature ?? 1.0,
-        max_tokens: maxTokens,
-        stream: false,
-      }),
-      signal: AbortSignal.timeout(opts.timeoutMs ?? 120_000),
-    });
-
-    if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      throw new Error(
-        `${resolved.provider} API error ${res.status} (model ${mdl}): ${body.slice(0, 500) || res.statusText}`
-      );
-    }
-
-    const data = await res.json();
-    const choice = data?.choices?.[0];
-    const content = choice?.message?.content;
-    if (typeof content === "string" && content.trim()) return content;
+    const r = await chatDetailed(messages, { ...opts, maxTokens });
+    if (r.content.trim()) return r.content;
     // Reasoning models can spend the whole output budget on hidden reasoning
     // and return empty content — retry once with double the budget.
     if (attempt === 0) continue;
-    throw new Error(`${resolved.provider} API returned an empty response.`);
+    throw new Error(`${r.provider} API returned an empty response.`);
   }
-  throw new Error(`${resolved.provider} API returned an empty response.`);
+  throw new Error("openai API returned an empty response.");
 }
 
 /**

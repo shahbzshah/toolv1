@@ -3,8 +3,10 @@ import { prisma } from "@/lib/db";
 import {
   buildDocMessages,
   generateDocForIdea,
+  markDocGeneration,
   saveDocWithSnapshot,
 } from "@/lib/docgen";
+import { isStubDoc } from "@/lib/doc-health";
 import { requireUser } from "@/lib/auth";
 import { checkAiAccess } from "@/lib/ai-quota";
 import { estimateTokens, logAiUsage } from "@/lib/usage";
@@ -98,6 +100,7 @@ export async function POST(req: Request) {
             encoder.encode(`data: ${JSON.stringify(obj)}\n\n`)
           );
         try {
+          await markDocGeneration(ideaId, kind, "generating", null, true);
           for await (const token of chatStream(messages, {
             temperature: 0.7,
             maxTokens: 3500,
@@ -105,6 +108,17 @@ export async function POST(req: Request) {
           })) {
             full += token;
             send({ token });
+          }
+          // A stream that ended empty or cut mid-document is not a document.
+          // Run the non-stream recovery ladder (bigger budget, compact/split
+          // prompt, optional fallback model) and replace the partial text.
+          if (!full.trim() || isStubDoc(full)) {
+            const doc = await generateDocForIdea(ideaId, kind, {
+              userId: auth.user.id,
+            });
+            send({ reset: true, token: doc.content });
+            send({ done: true, docId: doc.id, durationMs: Date.now() - startedAt });
+            return;
           }
           // Log usage and snapshot the outgoing content before overwriting.
           const tokensIn = estimateTokens(
@@ -118,6 +132,7 @@ export async function POST(req: Request) {
             tokensOut: estimateTokens(full.length),
           });
           const { doc } = await saveDocWithSnapshot(ideaId, kind, full);
+          await markDocGeneration(ideaId, kind, "ready", null);
           send({ done: true, docId: doc.id, durationMs: Date.now() - startedAt });
         } catch (err) {
           const message =
@@ -126,6 +141,7 @@ export async function POST(req: Request) {
               : err instanceof Error
                 ? err.message
                 : "Generation failed.";
+          await markDocGeneration(ideaId, kind, "failed", message);
           send({ error: message });
         } finally {
           controller.close();

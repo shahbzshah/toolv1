@@ -460,6 +460,25 @@ export default function DocsPage() {
         setDocsMeta(meta);
         setDocIds(ids);
       }
+      // Persisted Finish-pack status: failures stay on the cards after a
+      // reload and a pack can resume where it stopped (DocGeneration rows).
+      apiFetch(`/api/docs/pack?ideaId=${ideaId}`, undefined, { snapshot: snap() })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          const failed = Array.isArray(d?.status?.failed) ? d.status.failed : [];
+          if (failed.length > 0) {
+            setFailedDocs(
+              failed.map((f: { kind: string; label: string; error?: string }) => ({
+                kind: f.kind,
+                label: f.label,
+                error: f.error || "Generation failed.",
+              }))
+            );
+          }
+        })
+        .catch(() => {
+          // Status is advisory — a failed read never blocks the page.
+        });
       // Consistency is advisory and cheap — refresh it with the docs.
       void loadConsistency();
     } catch {
@@ -535,34 +554,100 @@ export default function DocsPage() {
 
   async function generateAll() {
     if (!idea) return;
-    const missing = applicableDefs.filter((d) => !docs[d.kind]);
-    if (missing.length === 0) return;
-    setGenState({ running: true, current: 0, total: missing.length, label: "" });
+    if (allDone && failedDocs.length === 0) return;
+    setGenState({
+      running: true,
+      current: generatedCount,
+      total: applicableDefs.length,
+      label: "",
+    });
     setError(null);
     setFailedDocs([]);
-    // A single doc failure must NOT abort the batch — collect and continue.
-    const failed: { kind: string; label: string; error: string }[] = [];
-    for (let i = 0; i < missing.length; i++) {
-      const d = missing[i];
-      setGenState({
-        running: true,
-        current: i,
-        total: missing.length,
-        label: d.label,
-      });
-      try {
-        await generateSingle(d);
-      } catch (err) {
-        if (err instanceof Error && err.message === "__abort__") return; // 401 redirect fired
-        failed.push({
-          kind: d.kind,
-          label: d.label,
-          error: err instanceof Error ? err.message : "Generation failed.",
+    try {
+      // Server-side Finish pack (POST /api/docs/pack): persists per-doc status
+      // in DocGeneration, runs the recovery ladder, auto-retries failures once
+      // and returns the next slice of work. Loop until `done` — a cut request
+      // or reload resumes from the saved status on the next call.
+      for (let round = 0; round < 24; round++) {
+        const res = await apiFetch(
+          "/api/docs/pack",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ideaId }),
+          },
+          { snapshot: { ...stateRef.current } }
+        );
+        if (res.status === 401) return; // redirect already fired
+        const text = await res.text();
+        let data: {
+          done?: boolean;
+          progressed?: boolean;
+          generated?: { kind: string; label: string; content: string; id: string }[];
+          failed?: { kind: string; label: string; error: string }[];
+          status?: {
+            ready?: number;
+            total?: number;
+            failed?: { kind: string; label: string; error: string }[];
+          };
+          error?: string;
+        };
+        try {
+          data = JSON.parse(text);
+        } catch {
+          throw new Error(
+            "The server didn't respond in time — click Finish pack again to resume."
+          );
+        }
+        if (!res.ok) throw new Error(data.error || "Finish pack failed.");
+
+        const gen = data.generated ?? [];
+        if (gen.length > 0) {
+          setDocs((prev) => {
+            const next = { ...prev };
+            for (const d of gen) next[d.kind] = d.content;
+            return next;
+          });
+          setDocIds((prev) => {
+            const next = { ...prev };
+            for (const d of gen) if (d.id) next[d.kind] = d.id;
+            return next;
+          });
+          setDocsMeta((prev) => {
+            const next = { ...prev };
+            const now = new Date().toISOString();
+            for (const d of gen) next[d.kind] = now;
+            return next;
+          });
+        }
+
+        const ready = data.status?.ready ?? 0;
+        const total = data.status?.total ?? applicableDefs.length;
+        const failedNow = (data.failed ?? []).map((f) => ({
+          kind: f.kind,
+          label: f.label,
+          error: f.error,
+        }));
+        if (failedNow.length > 0) setFailedDocs(failedNow);
+        setGenState({
+          running: true,
+          current: ready,
+          total,
+          label:
+            gen.length > 0
+              ? `Wrote ${gen.length} doc${gen.length === 1 ? "" : "s"}`
+              : "Checking remaining docs…",
         });
+        if (data.done) break;
+        if (!data.progressed && gen.length === 0) break; // no progress — stop instead of looping
       }
+      await loadAll();
+    } catch (err) {
+      if (err instanceof Error && err.message === "__abort__") return;
+      setError(err instanceof Error ? err.message : "Finish pack failed.");
+    } finally {
+      setGenState(null);
     }
-    setGenState(null);
-    setFailedDocs(failed);
   }
 
   // Individual retry for a doc that failed during "generate all".
@@ -653,13 +738,19 @@ export default function DocsPage() {
         for (const line of lines) {
           const t = line.trim();
           if (!t.startsWith("data:")) continue;
-          let evt: { token?: string; done?: boolean; error?: string };
+          let evt: { token?: string; done?: boolean; error?: string; reset?: boolean };
           try {
             evt = JSON.parse(t.slice(5).trim());
           } catch {
             continue;
           }
           if (evt.error) throw new Error(evt.error);
+          if (evt.reset && typeof evt.token === "string") {
+            // The stream came back empty/short — the server ran the recovery
+            // ladder and sent the finished document; replace what was shown.
+            setDocs((prev) => ({ ...prev, [activeKind]: evt.token as string }));
+            continue;
+          }
           if (evt.token) {
             const tok = evt.token;
             setDocs((prev) => ({

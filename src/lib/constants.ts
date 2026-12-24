@@ -285,3 +285,24 @@ export function isKindApplicable(kind: DocKindDef, idea: IdeaLike): boolean {
 export function applicableKinds(idea: IdeaLike): DocKindDef[] {
   return DOC_KINDS.filter((d) => isKindApplicable(d, idea));
 }
+
+/**
+ * One shared shape for every surface that counts or checks documents (Docs
+ * page, audit, export preview, export pack, Finish-pack runner) so the
+ * denominator is always the same.
+ */
+export function toIdeaLike(
+  idea: {
+    title?: string | null;
+    pitch?: string | null;
+    features?: string[] | string | null;
+  },
+  project?: { category?: string | null } | null
+): IdeaLike {
+  return {
+    title: idea.title ?? null,
+    pitch: idea.pitch ?? null,
+    features: idea.features ?? null,
+    category: project?.category ?? null,
+  };
+}

@@ -229,8 +229,25 @@ model Idea {
   updatedAt      DateTime      @updatedAt
   documents      Document[]
   versions       IdeaVersion[]
+  docGenerations DocGeneration[]
 
   @@index([projectId])
+}
+
+/// Per-document generation state for the Finish-pack runner: survives reloads
+/// so a pack resumes where it stopped and failure reasons stay on the card.
+model DocGeneration {
+  id        String   @id @default(cuid())
+  ideaId    String
+  idea      Idea     @relation(fields: [ideaId], references: [id], onDelete: Cascade)
+  kind      String
+  status    String   @default("queued") // queued | generating | ready | failed
+  attempts  Int      @default(0)
+  error     String?
+  updatedAt DateTime @updatedAt
+
+  @@unique([ideaId, kind])
+  @@index([ideaId, status])
 }
 
 model StitchPrompt {
