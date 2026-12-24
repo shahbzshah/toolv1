@@ -214,9 +214,10 @@ export function checkConsistency(opts: {
   }
 
   // Database lock over the remaining stack-naming docs: a doc naming an
-  // engine outside the locked engine and the local SQLite layer flags.
-  // (The four schema docs above keep the stricter check — a schema doc
-  // that never names the cloud database at all is still flagged there.)
+  // engine outside the locked decision flags. SQLite named as the on-device /
+  // local cache is filtered out by techMentionsIn (PostgreSQL + SQLite local
+  // cache is a legit offline-first combo); SQLite claimed as the primary or
+  // cloud database survives and flags.
   const lockedEngine = locked.database ? canonicalEngine(locked.database) : null;
   if (lockedEngine) {
     for (const [kind, set] of perDocEngines) {
@@ -238,9 +239,7 @@ export function checkConsistency(opts: {
       const content = byKind.get(kind);
       if (!content?.trim()) continue;
       const set = enginesIn(content);
-      const foreign = [...set].filter(
-        (e) => e !== lockedEngine && e !== "SQLite"
-      );
+      const foreign = [...set].filter((e) => e !== lockedEngine);
       if (foreign.length > 0) {
         issues.push({
           type: "lock",

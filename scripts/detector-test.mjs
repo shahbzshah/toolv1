@@ -54,7 +54,8 @@ check("6c stale claim: backend conflict true", hasConflict(stale, "backend"));
 check("6d stale claim: hosting conflict true", hasConflict(stale, "hosting"));
 
 // 7. Layer/alias agreement
-check("7a SQLite agrees with Supabase lock", valueAgreesWithLock("database", "SQLite", "Supabase (PostgreSQL)"));
+check("7a SQLite as the primary database disagrees with a Supabase lock", !valueAgreesWithLock("database", "SQLite", "Supabase (PostgreSQL)"));
+check("7a2 SQLite agrees with a SQLite lock", valueAgreesWithLock("database", "SQLite", "SQLite"));
 check("7b React agrees with React Native lock", valueAgreesWithLock("frontend", "React", "React Native + Expo"));
 check("7c Express agrees with Supabase lock", valueAgreesWithLock("backend", "Node.js + Express", "Supabase"));
 check("7d unspecified speech agrees with Google lock", valueAgreesWithLock("speech", "Cloud STT/TTS (unspecified provider)", "Cloud STT/TTS (Google Cloud)"));
@@ -112,6 +113,38 @@ check("10j genuine Node.js + Express proposal still counted", vals(genuine, "bac
 // Same dismissal rule for the consistency audit's engine extraction.
 const engines = techMentionsIn(`## Rejected alternatives\n- MongoDB — rejected\n\n## Database\nPostgreSQL via Supabase.\nMongoDB is not used.`, ENGINE_TO_CANONICAL);
 check("10k engine extraction ignores rejected MongoDB", engines.has("PostgreSQL") && !engines.has("MongoDB"));
+
+// 11. Offline-first SQLite local cache is not a database contradiction
+//     (R4-T2): PostgreSQL (Supabase) + SQLite local/on-device store is one
+//     architecture; only SQLite claimed as the primary/cloud database flags.
+const offlineCombo = [{ kind: "TECHNICAL_SPEC", content: "PostgreSQL (Supabase) is the cloud database; SQLite is the on-device local cache synced through the outbox." }];
+check("11a offline combo: no SQLite database value", !vals(offlineCombo, "database").includes("SQLite"));
+check("11b offline combo: PostgreSQL counted, no conflict", vals(offlineCombo, "database").some((v) => /postgres/i.test(v)) && !hasConflict(offlineCombo, "database"));
+check("11c SQLite local cache line alone adds no database claim", detectDecisions([{ kind: "ARCHITECTURE", content: "Local persistence uses an SQLite cache for offline reads only." }], LOCK).every((d) => d.key !== "database"));
+const primarySqlite = [{ kind: "ARCHITECTURE", content: "The app uses SQLite as the primary database." }];
+check("11d SQLite as the primary database still flags", vals(primarySqlite, "database").includes("SQLite") && hasConflict(primarySqlite, "database"));
+const cloudSqlite = [{ kind: "ARCHITECTURE", content: "The cloud database is SQLite." }];
+check("11e SQLite as the cloud database still flags", vals(cloudSqlite, "database").includes("SQLite") && hasConflict(cloudSqlite, "database"));
+check("11f engine extraction keeps PostgreSQL and drops local SQLite", (() => {
+  const eng = techMentionsIn("PostgreSQL (Supabase) cloud store + SQLite on-device local cache.", ENGINE_TO_CANONICAL);
+  return eng.has("PostgreSQL") && !eng.has("SQLite");
+})());
+check("11g engine extraction keeps primary SQLite", techMentionsIn("SQLite is the primary database.", ENGINE_TO_CANONICAL).has("SQLite"));
+
+// 12. Speech locked None: N/A / none / negated / rejected mentions are not
+//     claims; a stale doc proposing on-device STT still flags for Fix (R4-T2).
+const noSpeechDocs = [{ kind: "ARCHITECTURE", content: [
+  "Speech-to-text: N/A",
+  "On-device STT: none",
+  "STT/TTS: not applicable",
+  "Speech-to-text is not a feature of this app.",
+  "No speech-to-text or voice feature is included.",
+  "On-device STT was rejected for v1.",
+].join("\n") }];
+check("12a speech N/A / none / rejected mentions add no speech claim under the None lock", speechDet(noSpeechDocs, NO_VOICE_LOCK) === undefined);
+const staleSpeech = [{ kind: "ARCHITECTURE", content: "Voice capture uses on-device STT for transcription." }];
+const staleDet = speechDet(staleSpeech, NO_VOICE_LOCK);
+check("12b a stale doc genuinely proposing on-device STT still flags", !!staleDet && staleDet.values.includes("On-device STT/TTS") && staleDet.conflict && staleDet.valueSources["On-device STT/TTS"]?.includes("ARCHITECTURE"));
 
 console.log(fails === 0 ? "ALL PASS" : fails + " FAILURES");
 process.exit(fails === 0 ? 0 : 1);

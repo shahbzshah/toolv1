@@ -259,8 +259,9 @@ export function valueAgreesWithLock(
   const has = (token: string) => lock.includes(token);
   switch (key) {
     case "database": {
-      // SQLite is the local layer: it agrees with any cloud database lock.
-      if (value === "SQLite") return true;
+      // SQLite is only a local layer when it is described as one (the caller
+      // skips those mentions); a bare "SQLite" claim as the database agrees
+      // only with a SQLite lock.
       return ENGINE_OF_VALUE(value) === ENGINE_OF_VALUE(locked);
     }
     case "frontend": {
@@ -368,13 +369,22 @@ const BEFORE_DISMISSAL =
   /(?:^|[^A-Za-z0-9])(?:(?:not|no|never|without|avoid(?:ing)?|skip(?:ping)?|drop(?:ping)?|reject(?:ed|ing)?|no\s+need\s+for|do(?:es)?\s+not\s+(?:use|need|require|include|support)|don'?t\s+(?:use|need|require|include|support)|doesn'?t\s+(?:use|need|require|include|support)|will\s+not\s+(?:use|need|require)|won'?t\s+(?:use|need|require)|instead\s+of|rather\s+than|versus|vs\.?|compared\s+(?:to|with)|alternative\s+to|other\s+than|unlike|no\s+longer|(?:chosen|preferred?|selected|picked|used?)\s+over)\s+(?:(?:a|an|any|separate|additional|extra)\s+)?|(?:not\s+needed|rejected)\s*:?\s*)$/i;
 
 const AFTER_DISMISSAL =
-  /^\s*(?:[^\w\s]+\s*)*(?:(?:is|are|was|were|will\s+be|would\s+be)\s+)?(?:[\w.+/#-]+\s+){0,4}(?:[^\w\s]+\s*)*(?:(?:is|are|was|were|would\s+be|will\s+be)\s+)?(?:not\s+(?:used|needed|required|chosen|recommended|supported|included|available|present)|unnecessary|overkill|rejected|ruled\s+out|excluded|no\s+longer\s+used|an?\s+(?:rejected\s+)?(?:alternative|option)\b|vs\.?\b|versus\b)/i;
+  /^\s*(?:[^\w\s]+\s*)*(?:(?:is|are|was|were|will\s+be|would\s+be)\s+)?(?:[\w.+/#-]+\s+){0,4}(?:[^\w\s]+\s*)*(?:(?:is|are|was|were|would\s+be|will\s+be)\s+)?(?:not\s+(?:used|needed|required|chosen|recommended|supported|included|available|present|a\s+(?:feature|requirement|choice)|part\s+of)|unnecessary|overkill|rejected|ruled\s+out|excluded|no\s+longer\s+used|an?\s+(?:rejected\s+)?(?:alternative|option)\b|vs\.?\b|versus\b)/i;
 
 /** True when the mention at `at` is dismissed/negated in its own clause. */
 export function mentionIsDismissed(line: string, at: number, len: number): boolean {
   const { before, after } = clauseAround(line, at, len);
   if (BEFORE_DISMISSAL.test(before)) return true;
   if (AFTER_DISMISSAL.test(after)) return true;
+  // N/A / none verdicts ("Speech-to-text: N/A", "On-device STT: none") — the
+  // clause around the mention states no feature.
+  if (
+    /^\s*[^.;|]{0,30}?\b(?:n\/a|none|not\s+applicable)\b\s*(?:$|[.;|—)–-])/i.test(
+      after
+    )
+  ) {
+    return true;
+  }
   // A list of rejected technologies ("Flutter, Node.js + Express, and MongoDB
   // were rejected") — only when nothing before the mention proposes it.
   if (
@@ -384,6 +394,34 @@ export function mentionIsDismissed(line: string, at: number, len: number): boole
     return true;
   }
   return false;
+}
+
+/**
+ * SQLite next to the locked cloud database is the on-device/local cache of an
+ * offline-first design — legitimate (PostgreSQL via Supabase + SQLite local
+ * cache). Only SQLite claimed as the primary/cloud database is a real
+ * database claim (2026-12-24: audit false positives).
+ */
+export function isLocalSqliteLayerMention(
+  line: string,
+  at: number,
+  len: number
+): boolean {
+  const nearBefore = line.slice(Math.max(0, at - 40), at);
+  const nearAfter = line.slice(at + len, at + len + 60);
+  const near = `${nearBefore} ${nearAfter}`;
+  const localCue =
+    /\b(?:local|on-device|on device|device|cache|cached|client[- ]side|embedded|offline|locally|mobile\s+store)\b/i.test(
+      near
+    );
+  const databaseCue = /\b(?:database|db|datastore|store)\b/i.test(near);
+  const primaryCue =
+    /\b(?:primary|main|production|authoritative|source\s+of\s+truth|only|cloud)\b/i.test(
+      near
+    );
+  // Explicitly the primary/cloud database — count it as a real claim.
+  if (primaryCue && databaseCue && !localCue) return false;
+  return localCue;
 }
 
 /**
@@ -412,6 +450,12 @@ export function techMentionsIn(
       const lineIndex = (content.slice(0, start).match(/\n/g) ?? []).length;
       if (rejectedLines[lineIndex]) continue;
       if (mentionIsDismissed(line, at - start, m[0].length)) continue;
+      if (
+        p.canonical === "SQLite" &&
+        isLocalSqliteLayerMention(line, at - start, m[0].length)
+      ) {
+        continue;
+      }
       found.add(p.canonical);
       break;
     }
@@ -491,6 +535,13 @@ export function detectDecisions(
           const lineIndex = (content.slice(0, start).match(/\n/g) ?? []).length;
           if (rejectedLines[lineIndex]) continue;
           if (mentionIsDismissed(line, at - start, m[0].length)) continue;
+          if (
+            def.key === "database" &&
+            pattern.canonical === "SQLite" &&
+            isLocalSqliteLayerMention(line, at - start, m[0].length)
+          ) {
+            continue;
+          }
           if (agrees === false) {
             // A disagreeing value is not counted when its own line also names
             // the locked value — that line is an override note ("the design
