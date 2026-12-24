@@ -10,7 +10,6 @@ import DecisionsPanel from "@/components/DecisionsPanel";
 import { DOC_KINDS, type DocKindDef } from "@/lib/constants";
 import {
   parseTechDecisions,
-  valueAgreesWithLock,
   type DetectedDecision,
   type TechDecisions,
 } from "@/lib/decisions";
@@ -29,6 +28,11 @@ import QuotaIndicator from "@/components/QuotaIndicator";
 import SiteMap from "@/components/SiteMap";
 import { Card, EmptyState, Expander, LoadingState, Spinner } from "@/components/ui";
 import { buildSiteMap } from "@/lib/sitemap";
+import {
+  fixKindsFor,
+  formatFixSummary,
+  type FixDocResult,
+} from "@/lib/audit-fix";
 
 // Doc kinds the fix pass can regenerate from the locked stack — kept in
 // sync with STACK_SENSITIVE_KINDS in src/lib/docgen.ts.
@@ -1006,39 +1010,19 @@ export default function DocsPage() {
     [loadConsistency]
   );
 
-  // The fix: regenerate every doc that disagrees with the locked decisions,
-  // from the two views that must agree — the audit's blocking issues (which
-  // name their docs) and the Decisions panel's detected values (which name
-  // their doc kinds per value). Stack-sensitive kinds go through
-  // /api/docs/align; anything else is regenerated directly. Old versions
-  // are snapshotted by docgen first, so a fix can be undone from a doc's
-  // history.
+  // The fix: regenerate ONLY the docs named by blocking (error) audit issues.
+  // Info/gap notes never trigger AI regeneration (2026-12-24: Fix regenerated
+  // 9 docs for 5 errors). Stack-sensitive kinds go through /api/docs/align;
+  // anything else is regenerated directly. Both routes run the same doc-health
+  // recovery ladder with `repair: true` (compact prompt from attempt 1, split
+  // long kinds, 16k ceiling). Old versions are snapshotted by docgen first.
   const stackLocked = !!stackLock?.trim();
-  const fixSteps = (() => {
-    const seen = new Set<string>();
-    const steps: { kind: string; via: "align" | "generate" }[] = [];
-    const add = (kind: string) => {
-      if (seen.has(kind)) return;
-      seen.add(kind);
-      steps.push({
-        kind,
-        via: ALIGN_KINDS.has(kind) && stackLocked ? "align" : "generate",
-      });
-    };
-    for (const issue of consistencyIssues) {
-      if (issue.severity !== "blocking") continue;
-      for (const kind of issue.docs) add(kind);
-    }
-    for (const det of detected) {
-      const lockedValue = techDecisions[det.key]?.trim();
-      if (!lockedValue || !det.conflict) continue;
-      for (const value of det.values) {
-        if (valueAgreesWithLock(det.key, value, lockedValue)) continue;
-        for (const kind of det.valueSources?.[value] ?? []) add(kind);
-      }
-    }
-    return steps;
-  })();
+  const fixSteps = fixKindsFor(consistencyIssues).map((kind) => ({
+    kind,
+    via: (ALIGN_KINDS.has(kind) && stackLocked ? "align" : "generate") as
+      | "align"
+      | "generate",
+  }));
 
   async function fixDisagreements() {
     if (fixSteps.length === 0) return;
@@ -1046,6 +1030,7 @@ export default function DocsPage() {
     setFixError(null);
     setFixResult(null);
     try {
+      const results: FixDocResult[] = [];
       for (let i = 0; i < fixSteps.length; i++) {
         const step = fixSteps[i];
         setFixStep(
@@ -1053,9 +1038,8 @@ export default function DocsPage() {
         );
         const url =
           step.via === "align" ? "/api/docs/align" : "/api/docs/generate";
-        // One automatic retry: a doc generation can exceed the AI timeout
-        // when the model is slow (UI timed out twice at 120s), and the
-        // second attempt usually lands. Same shape as generateSingle.
+        // One automatic retry per doc. A doc that still fails is recorded and
+        // the rest of the list continues — one failure never aborts the fix.
         let lastErr: Error | null = null;
         for (let attempt = 0; attempt < 2; attempt++) {
           if (attempt === 1)
@@ -1067,7 +1051,7 @@ export default function DocsPage() {
             res = await apiFetch(url, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ ideaId, kind: step.kind }),
+              body: JSON.stringify({ ideaId, kind: step.kind, repair: true }),
             });
           } catch (err) {
             lastErr =
@@ -1078,24 +1062,27 @@ export default function DocsPage() {
           }
           if (!res.ok) {
             const data = await res.json().catch(() => ({}));
-            const message =
-              data.error || `Could not regenerate ${step.kind}.`;
-            if (res.status >= 400 && res.status < 500) {
-              throw new Error(message);
-            }
-            lastErr = new Error(message);
+            lastErr = new Error(
+              data.error || `Could not regenerate ${step.kind}.`
+            );
+            // A 4xx (e.g. locked stack missing) will not change on a retry.
+            if (res.status >= 400 && res.status < 500) break;
             continue;
           }
           lastErr = null;
           break;
         }
-        if (lastErr) throw lastErr;
+        results.push(
+          lastErr
+            ? { kind: step.kind, ok: false, error: lastErr.message }
+            : { kind: step.kind, ok: true }
+        );
       }
       setFixStep("Re-checking…");
       await loadAll();
-      setFixResult(
-        `Regenerated ${fixSteps.length} doc${fixSteps.length === 1 ? "" : "s"} — the audit above shows the new count.`
-      );
+      const summary = formatFixSummary(results);
+      setFixResult(summary.text);
+      if (summary.error) setFixError(summary.error);
     } catch (err) {
       setFixError(err instanceof Error ? err.message : "Fix failed.");
     } finally {

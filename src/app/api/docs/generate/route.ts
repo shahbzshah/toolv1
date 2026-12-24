@@ -33,6 +33,10 @@ export async function POST(req: Request) {
     const body = await req.json();
     const ideaId = String(body?.ideaId ?? "");
     const kind = String(body?.kind ?? "");
+    // The audit Fix path asks for the repair ladder (compact prompt from
+    // attempt 1, split long kinds, 16,384 ceiling) — same doc-health ladder
+    // as Finish pack, started at its strongest rungs.
+    const repair = body?.repair === true;
 
     // Ownership check: the idea must belong to the caller's project.
     const owned = await prisma.idea.findFirst({
@@ -46,6 +50,7 @@ export async function POST(req: Request) {
     if (!stream) {
       const doc = await generateDocForIdea(ideaId, kind, {
         userId: auth.user.id,
+        repair,
       });
       return NextResponse.json({ doc });
     }
@@ -116,6 +121,7 @@ export async function POST(req: Request) {
           if (!full.trim() || isStubDoc(full)) {
             const doc = await generateDocForIdea(ideaId, kind, {
               userId: auth.user.id,
+              repair,
             });
             send({ reset: true, token: doc.content });
             send({ done: true, docId: doc.id, durationMs: Date.now() - startedAt });

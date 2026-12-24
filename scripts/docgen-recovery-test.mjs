@@ -92,6 +92,38 @@ check("3q SYNC_SPEC instructions cap the requested sections", (() => {
 })());
 check("3m max_tokens rejection is detected so the call can clamp to 8192", isMaxTokensRejection("megahai API error 400 (model x): max_tokens is too large") && !isMaxTokensRejection("Rate limit 429"));
 
+// R4-T1: the audit Fix path uses the same ladder from its strongest rungs —
+// compact prompt from attempt 1, 16,384 ceiling, split long kinds.
+const repairLong = attemptPlan("DATABASE_SCHEMA", { hasFallbackModel: false, repair: true });
+check("3r repair ladder: long kind is compact + 16k on attempt 1", repairLong[0].compact && repairLong[0].maxTokens === MAX_REPLY_TOKENS && repairLong[0].nudge && !repairLong[0].split);
+check("3s repair ladder: long kind splits on attempt 2 at 16k", repairLong[1].split && repairLong[1].compact && repairLong[1].maxTokens === MAX_REPLY_TOKENS);
+const repairSync = attemptPlan("SYNC_SPEC", { hasFallbackModel: false, repair: true });
+check("3t repair ladder: SYNC_SPEC splits at 16k from attempt 1", repairSync[0].split && repairSync[0].compact && repairSync[0].maxTokens === MAX_REPLY_TOKENS);
+const repairNormal = attemptPlan("PRD", { hasFallbackModel: false, repair: true });
+check("3u repair ladder: normal kind compact from attempt 1, 8k then 16k", repairNormal[0].compact && repairNormal[0].maxTokens === 8192 && repairNormal[1].maxTokens === MAX_REPLY_TOKENS);
+const repairFb = attemptPlan("DATABASE_SCHEMA", { hasFallbackModel: true, repair: true });
+check("3v repair ladder: fallback model splits at 16k", repairFb.length === 3 && repairFb[2].useFallbackModel && repairFb[2].split && repairFb[2].maxTokens === MAX_REPLY_TOKENS);
+const repairResumed = attemptPlan("DATABASE_SCHEMA", { hasFallbackModel: false, repair: true, minIndex: 1 });
+check("3w repair ladder: escalation still skips to the split plan", repairResumed[0].index === 2 && repairResumed[0].split);
+const repairPart = (n) =>
+  `## Part ${n}\n\n` +
+  Array.from({ length: 60 }, (_, i) => `detail${n}_${i}`).join(" ") +
+  ".";
+const repairCalls = [];
+const repairLadder = await runRecoveryLadder(
+  "DATABASE_SCHEMA",
+  attemptPlan("DATABASE_SCHEMA", { hasFallbackModel: false, repair: true }),
+  async (req) => {
+    repairCalls.push(`${req.plan.index}:${req.part ?? "whole"}`);
+    if (req.part != null) {
+      return { content: repairPart(req.part + 1), reasoning: null, finishReason: "stop", model: "m" };
+    }
+    return { content: "", reasoning: null, finishReason: "length", model: "m" };
+  },
+  { title: "Database Schema" }
+);
+check("3x repair ladder: compact attempt fails, split plan stitches a doc", repairLadder.content !== null && repairCalls.join(",") === "1:whole,2:0,2:1,2:2");
+
 // 4. Sentence-safe cut — never ends mid-sentence / mid-word.
 const pitch = "Zero is an offline-first expense tracker for Android. It logs expenses in two taps and builds a monthly report. No account is required.";
 const cut = sentenceSafeCut(pitch, 80);

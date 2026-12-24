@@ -34,6 +34,9 @@ export async function POST(req: Request) {
   try {
     const body = await req.json();
     const ideaId = String(body?.ideaId ?? "");
+    // Audit Fix path: use the recovery ladder's strong rungs (compact prompt,
+    // split long kinds, 16,384-token ceiling).
+    const repair = body?.repair === true;
 
     // C5: user-scoped lookup — cross-user alignment 404s.
     const idea = await prisma.idea.findFirst({
@@ -80,7 +83,9 @@ export async function POST(req: Request) {
 
     const docs = [];
     for (const kind of kinds) {
-      docs.push(await generateDocForIdea(ideaId, kind, { userId: auth.user.id }));
+      docs.push(
+        await generateDocForIdea(ideaId, kind, { userId: auth.user.id, repair })
+      );
     }
 
     return NextResponse.json({ docs });

@@ -230,16 +230,112 @@ export const MAX_REPLY_TOKENS = 16384;
  *     2. 8,192 tokens + final-only nudge
  *     3. compact prompt (6,144)
  *     4. optional fallback model
+ * `repair` (the audit Fix path) starts at the strongest rungs directly: the
+ * compact prompt from attempt 1, the 16,384-token ceiling, and split
+ * generation for long kinds — the same ladder Finish pack converges on,
+ * without wasting attempts on the small whole-document requests.
  * `minIndex` drops the early plans when the previous run already proved the
  * model is length-capped, so a resumed Finish pack goes straight to the big
  * budget / split instead of repeating the small request.
  */
 export function attemptPlan(
   kind: string,
-  opts: { hasFallbackModel: boolean; minIndex?: number }
+  opts: { hasFallbackModel: boolean; minIndex?: number; repair?: boolean }
 ): DocAttemptPlan[] {
   const long = LONG_SPLIT_KINDS.has(kind);
   const alwaysSplit = ALWAYS_SPLIT_KINDS.has(kind);
+  if (opts.repair) {
+    const repairPlans: DocAttemptPlan[] = alwaysSplit
+      ? [
+          {
+            index: 1,
+            maxTokens: MAX_REPLY_TOKENS,
+            timeoutMs: 90_000,
+            compact: true,
+            split: true,
+            nudge: true,
+            useFallbackModel: false,
+          },
+          {
+            index: 2,
+            maxTokens: MAX_REPLY_TOKENS,
+            timeoutMs: 110_000,
+            compact: true,
+            split: true,
+            nudge: true,
+            useFallbackModel: false,
+          },
+        ]
+      : long
+      ? [
+          {
+            index: 1,
+            maxTokens: MAX_REPLY_TOKENS,
+            timeoutMs: 90_000,
+            compact: true,
+            split: false,
+            nudge: true,
+            useFallbackModel: false,
+          },
+          {
+            index: 2,
+            maxTokens: MAX_REPLY_TOKENS,
+            timeoutMs: 120_000,
+            compact: true,
+            split: true,
+            nudge: true,
+            useFallbackModel: false,
+          },
+        ]
+      : [
+          {
+            index: 1,
+            maxTokens: 8192,
+            timeoutMs: 70_000,
+            compact: true,
+            split: false,
+            nudge: true,
+            useFallbackModel: false,
+          },
+          {
+            index: 2,
+            maxTokens: MAX_REPLY_TOKENS,
+            timeoutMs: 90_000,
+            compact: true,
+            split: false,
+            nudge: true,
+            useFallbackModel: false,
+          },
+        ];
+    if (opts.hasFallbackModel) {
+      repairPlans.push(
+        long || alwaysSplit
+          ? {
+              index: repairPlans.length + 1,
+              maxTokens: MAX_REPLY_TOKENS,
+              timeoutMs: 120_000,
+              compact: true,
+              split: true,
+              nudge: true,
+              useFallbackModel: true,
+            }
+          : {
+              index: repairPlans.length + 1,
+              maxTokens: MAX_REPLY_TOKENS,
+              timeoutMs: 90_000,
+              compact: true,
+              split: false,
+              nudge: true,
+              useFallbackModel: true,
+            }
+      );
+    }
+    const skip = Math.max(
+      0,
+      Math.min(opts.minIndex ?? 0, repairPlans.length - 1)
+    );
+    return repairPlans.slice(skip);
+  }
   const plans: DocAttemptPlan[] = alwaysSplit
     ? [
         // SYNC_SPEC: compact context summary + 2-half split on EVERY plan.

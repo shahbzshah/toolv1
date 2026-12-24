@@ -877,3 +877,56 @@ ALL PASS.
   Ziggy retests one Finish-pack click on Duka → 18/18, 7/7 decisions, audit 0 issues, export count
   matching the audit.
 
+---
+
+## Round 4 — TASK 1: Audit Fix must use the doc-health recovery ladder (2026-12-24)
+
+**Root cause**
+- The audit **Fix now** path (`fixDisagreements` in `src/app/docs/[ideaId]/page.tsx`, `fixNow` in
+  `src/app/export/[ideaId]/page.tsx`) regenerated the docs named by the audit, but never asked for
+  the strong recovery ladder: `DATABASE_SCHEMA` was regenerated with the normal plans and died
+  `no usable text after 4 attempts (finish_reason=length)` — the same failure SYNC_SPEC had.
+- Fix also added docs from the Decisions panel's `detected` values (`valueSources`) on top of the
+  blocking issues, so 5 errors became **9 regenerated docs**; info/gap issues had no gate.
+- The loop threw on the first failing doc (and on any 4xx), aborting the remaining docs and leaving
+  the audit unchanged.
+
+**Fix**
+- `src/lib/doc-health.ts` — `attemptPlan(kind, { repair: true })`: the audit Fix ladder starts on
+  the strongest rungs — compact prompt from attempt 1, **16,384-token ceiling**, long kinds split
+  (DATABASE_SCHEMA/API_SPEC/TASKS: compact whole on plan 1, 3-section split on plan 2, split fallback
+  model on plan 3; SYNC_SPEC: 2-half split at 16k from plan 1). Same `runRecoveryLadder` as Finish
+  pack; stubs still rejected, reasoning still accepted only as a real doc.
+- `src/lib/docgen.ts` — `generateDocForIdea` / `generateDocContent` accept `repair` and pass it to
+  `attemptPlan`; previous length-cap escalation (`escalate` / `minIndex`) still applies.
+- `src/app/api/docs/generate/route.ts` + `src/app/api/docs/align/route.ts` — read
+  `body.repair === true` and pass it to `generateDocForIdea` (both routes Fix can call).
+- `src/lib/audit-fix.ts` (new, pure) — `fixKindsFor(issues)`: unique doc kinds from **blocking**
+  (error) issues only (info/gap notes never trigger AI regeneration, one doc regenerated once);
+  `formatFixSummary(results)`: per-doc success count + named `Failed: KIND — reason` line.
+- `src/app/docs/[ideaId]/page.tsx` + `src/app/export/[ideaId]/page.tsx` — Fix uses `fixKindsFor`,
+  sends `repair: true`, runs one retry per doc, records a result for every doc (a failure is named
+  and the rest continue), then re-runs the audit (`loadAll()` / `onRecheck()`) and shows the
+  per-doc summary. No UI redesign — existing Fix card text/error/result lines only.
+
+**Files**: `src/lib/doc-health.ts`, `src/lib/docgen.ts`, `src/app/api/docs/generate/route.ts`,
+`src/app/api/docs/align/route.ts`, `src/lib/audit-fix.ts` (new),
+`src/app/docs/[ideaId]/page.tsx`, `src/app/export/[ideaId]/page.tsx`,
+`scripts/docgen-recovery-test.mjs`, `scripts/audit-count-test.mjs`, `REPORTS.md`.
+
+**Tests**: `npx tsc --noEmit` exit 0. `docgen-recovery-test` ALL PASS (new: repair ladder shape for
+long / SYNC_SPEC / normal / fallback, minIndex escalation, simulation where the compact whole-doc
+attempt hits length and the split plan stitches a complete doc). `audit-count-test` ALL PASS (new:
+5 errors with duplicate/info docs → unique blocking docs only; info-only → zero steps; per-doc
+summary names failures + reasons; source guards for `repair: true`, route threading, per-doc
+results without `throw`, re-run audit). Full battery re-run — all ALL PASS.
+
+**Live-test steps for Ziggy**
+1. Duka Docs → click **Fix now** once. Watch the step label: only docs named by error issues are
+   regenerated (not 9), each via the repair ladder (compact + 16k, long kinds split).
+2. If DATABASE_SCHEMA (or any doc) still fails, the pass continues and the Fix card names it:
+   `Failed: DATABASE_SCHEMA — <reason>`. Docs stay 18/18 (a failed doc is never overwritten).
+3. At the end the audit re-runs automatically; successful docs' errors disappear.
+
+**Commit**: see git log (R4-T1).
+

@@ -5,6 +5,11 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { EXPORT_TOOLS, type ExportToolId } from "@/lib/exporters";
 import { DOC_KINDS } from "@/lib/constants";
+import {
+  fixKindsFor,
+  formatFixSummary,
+  type FixDocResult,
+} from "@/lib/audit-fix";
 import { apiFetch } from "@/lib/api";
 import { Card, LoadingState, MetricChip } from "@/components/ui";
 import ConfirmDialog from "@/components/ConfirmDialog";
@@ -151,21 +156,12 @@ function PackChecklist({
   // a fix can be undone from a doc's history. After regenerating, the
   // preview is re-loaded in place and the row shows the new count.
   const stackLocked = !!preview.stackLock?.trim();
-  const fixSteps = (() => {
-    const seen = new Set<string>();
-    const steps: { kind: string; via: "align" | "generate" }[] = [];
-    for (const issue of blockingIssues) {
-      for (const kind of issue.docs) {
-        if (seen.has(kind)) continue;
-        seen.add(kind);
-        steps.push({
-          kind,
-          via: ALIGN_KINDS.has(kind) && stackLocked ? "align" : "generate",
-        });
-      }
-    }
-    return steps;
-  })();
+  const fixSteps = fixKindsFor(consistency?.issues ?? []).map((kind) => ({
+    kind,
+    via: (ALIGN_KINDS.has(kind) && stackLocked ? "align" : "generate") as
+      | "align"
+      | "generate",
+  }));
 
   async function fixNow() {
     if (fixSteps.length === 0) return;
@@ -173,6 +169,7 @@ function PackChecklist({
     setFixError(null);
     setFixResult(null);
     try {
+      const results: FixDocResult[] = [];
       for (let i = 0; i < fixSteps.length; i++) {
         const step = fixSteps[i];
         setFixStep(
@@ -180,9 +177,8 @@ function PackChecklist({
         );
         const url =
           step.via === "align" ? "/api/docs/align" : "/api/docs/generate";
-        // One automatic retry: a doc generation can exceed the AI timeout
-        // when the model is slow (UI timed out twice at 120s on the Docs
-        // page), and the second attempt usually lands.
+        // One automatic retry per doc; a failure is recorded and the rest of
+        // the list continues (one doc must never abort the fix).
         let lastErr: Error | null = null;
         for (let attempt = 0; attempt < 2; attempt++) {
           if (attempt === 1)
@@ -194,7 +190,7 @@ function PackChecklist({
             res = await apiFetch(url, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ ideaId, kind: step.kind }),
+              body: JSON.stringify({ ideaId, kind: step.kind, repair: true }),
             });
           } catch (err) {
             lastErr =
@@ -205,24 +201,26 @@ function PackChecklist({
           }
           if (!res.ok) {
             const data = await res.json().catch(() => ({}));
-            const message =
-              data.error || `Could not regenerate ${step.kind}.`;
-            if (res.status >= 400 && res.status < 500) {
-              throw new Error(message);
-            }
-            lastErr = new Error(message);
+            lastErr = new Error(
+              data.error || `Could not regenerate ${step.kind}.`
+            );
+            if (res.status >= 400 && res.status < 500) break;
             continue;
           }
           lastErr = null;
           break;
         }
-        if (lastErr) throw lastErr;
+        results.push(
+          lastErr
+            ? { kind: step.kind, ok: false, error: lastErr.message }
+            : { kind: step.kind, ok: true }
+        );
       }
       setFixStep("Re-checking…");
       await onRecheck();
-      setFixResult(
-        `Regenerated ${fixSteps.length} doc${fixSteps.length === 1 ? "" : "s"} — see the row above for the new count.`
-      );
+      const summary = formatFixSummary(results);
+      setFixResult(summary.text);
+      if (summary.error) setFixError(summary.error);
     } catch (err) {
       setFixError(err instanceof Error ? err.message : "Fix failed.");
     } finally {

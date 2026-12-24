@@ -370,7 +370,7 @@ export async function saveDocWithSnapshot(
 export async function generateDocForIdea(
   ideaId: string,
   kind: string,
-  opts: { userId?: string | null; deadlineAt?: number } = {}
+  opts: { userId?: string | null; deadlineAt?: number; repair?: boolean } = {}
 ): Promise<{ id: string; kind: string; content: string; durationMs: number }> {
   const docKind = DOC_KINDS.find((d) => d.kind === kind);
   if (!docKind) {
@@ -423,7 +423,10 @@ export async function generateDocForIdea(
   );
   await markDocGeneration(ideaId, kind, "generating", null, true);
   try {
-    const result = await generateDocContent(ideaId, kind, { ...opts, escalate });
+    const result = await generateDocContent(ideaId, kind, {
+      ...opts,
+      escalate,
+    });
     // Log usage before touching the DB so a DB hiccup never loses the record.
     await logAiUsage({
       userId: opts.userId,
@@ -485,7 +488,13 @@ async function resolveFallbackModel(userId?: string | null): Promise<string | nu
 export async function generateDocContent(
   ideaId: string,
   kind: string,
-  opts: { userId?: string | null; deadlineAt?: number; escalate?: boolean } = {}
+  opts: {
+    userId?: string | null;
+    deadlineAt?: number;
+    escalate?: boolean;
+    /** Audit Fix path: start on the compact / big-ceiling / split rungs. */
+    repair?: boolean;
+  } = {}
 ): Promise<DocContentResult> {
   const startedAt = Date.now();
   const deadlineAt = opts.deadlineAt ?? startedAt + 240_000;
@@ -493,6 +502,7 @@ export async function generateDocContent(
   const plans = attemptPlan(kind, {
     hasFallbackModel: !!fallbackModel,
     minIndex: opts.escalate ? 1 : 0,
+    repair: opts.repair === true,
   });
 
   const base = await buildDocMessages(ideaId, kind);
