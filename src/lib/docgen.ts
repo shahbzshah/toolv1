@@ -7,9 +7,11 @@ import type { Prisma } from "@prisma/client";
 import { resolveUploadContents } from "@/lib/upload-content";
 import {
   FINAL_ONLY_NUDGE,
+  REPAIR_DEADLINE_MS,
   attemptPlan,
   isMaxTokensRejection,
   isStubDoc,
+  ladderCallTimeout,
   runRecoveryLadder,
   splitInstruction,
   wordCount,
@@ -497,7 +499,11 @@ export async function generateDocContent(
   } = {}
 ): Promise<DocContentResult> {
   const startedAt = Date.now();
-  const deadlineAt = opts.deadlineAt ?? startedAt + 240_000;
+  // Repair gets 285s inside the route's 300s maxDuration so the whole ladder
+  // (compact + split attempts) can finish before any abort fires.
+  const deadlineAt =
+    opts.deadlineAt ??
+    startedAt + (opts.repair ? REPAIR_DEADLINE_MS : 240_000);
   const fallbackModel = await resolveFallbackModel(opts.userId);
   const plans = attemptPlan(kind, {
     hasFallbackModel: !!fallbackModel,
@@ -510,7 +516,7 @@ export async function generateDocContent(
   let compactMessages: { role: "system" | "user"; content: string }[] | null = null;
 
   const call = async (req: LadderCallRequest): Promise<LadderResponse> => {
-    const { plan, part, maxTokens } = req;
+    const { plan, part, maxTokens, totalParts } = req;
     const messages = plan.compact
       ? (compactMessages ??= (await buildDocMessages(ideaId, kind, { compact: true })).messages)
       : base.messages;
@@ -519,10 +525,15 @@ export async function generateDocContent(
       ...(part != null ? [{ role: "user" as const, content: splitInstruction(kind, part) }] : []),
       ...(plan.nudge ? [{ role: "system" as const, content: FINAL_ONLY_NUDGE }] : []),
     ];
-    const timeoutMs = Math.max(
-      10_000,
-      Math.min(plan.timeoutMs, deadlineAt - Date.now())
-    );
+    // Split parts share the remaining budget evenly — an early part can never
+    // starve the later parts / next rung (no premature abort).
+    const timeoutMs = ladderCallTimeout({
+      planTimeoutMs: plan.timeoutMs,
+      deadlineAt,
+      now: Date.now(),
+      part,
+      totalParts,
+    });
     const model = plan.useFallbackModel && fallbackModel ? fallbackModel : undefined;
     const run = (max: number) =>
       chatDetailed(payload, {

@@ -3,12 +3,15 @@ import {
   MAX_REPLY_TOKENS,
   MIN_DOC_WORDS,
   MIN_PART_WORDS,
+  REPAIR_DEADLINE_MS,
   acceptReasoningAsDoc,
   analyzeReasoning,
   attemptPlan,
+  attemptSummary,
   isMaxTokensRejection,
   isStubDoc,
   isUnfinishedStub,
+  ladderCallTimeout,
   runRecoveryLadder,
   sentenceSafeCut,
   splitInstruction,
@@ -92,19 +95,31 @@ check("3q SYNC_SPEC instructions cap the requested sections", (() => {
 })());
 check("3m max_tokens rejection is detected so the call can clamp to 8192", isMaxTokensRejection("megahai API error 400 (model x): max_tokens is too large") && !isMaxTokensRejection("Rate limit 429"));
 
-// R4-T1: the audit Fix path uses the same ladder from its strongest rungs —
-// compact prompt from attempt 1, 16,384 ceiling, split long kinds.
+// R4-T1/R5-T1: the audit Fix path uses the same ladder from its strongest
+// rungs — compact prompt from attempt 1, 16,384 ceiling, split long kinds —
+// with timeouts that fit the 285s repair budget inside the 300s route cap.
 const repairLong = attemptPlan("DATABASE_SCHEMA", { hasFallbackModel: false, repair: true });
-check("3r repair ladder: long kind is compact + 16k on attempt 1", repairLong[0].compact && repairLong[0].maxTokens === MAX_REPLY_TOKENS && repairLong[0].nudge && !repairLong[0].split);
-check("3s repair ladder: long kind splits on attempt 2 at 16k", repairLong[1].split && repairLong[1].compact && repairLong[1].maxTokens === MAX_REPLY_TOKENS);
+check("3r repair ladder: long kind splits at 16k from attempt 1", repairLong[0].compact && repairLong[0].split && repairLong[0].maxTokens === MAX_REPLY_TOKENS && repairLong[0].nudge);
+check("3s repair ladder: long kind plans fit the repair budget", repairLong.every((p) => p.maxTokens === MAX_REPLY_TOKENS) && repairLong.reduce((sum, p) => sum + p.timeoutMs, 0) <= REPAIR_DEADLINE_MS);
 const repairSync = attemptPlan("SYNC_SPEC", { hasFallbackModel: false, repair: true });
 check("3t repair ladder: SYNC_SPEC splits at 16k from attempt 1", repairSync[0].split && repairSync[0].compact && repairSync[0].maxTokens === MAX_REPLY_TOKENS);
-const repairNormal = attemptPlan("PRD", { hasFallbackModel: false, repair: true });
-check("3u repair ladder: normal kind compact from attempt 1, 8k then 16k", repairNormal[0].compact && repairNormal[0].maxTokens === 8192 && repairNormal[1].maxTokens === MAX_REPLY_TOKENS);
+const repairNormal = attemptPlan("ARCHITECTURE", { hasFallbackModel: false, repair: true });
+check("3u repair ladder: normal kind is compact + 16k from attempt 1 (180s, then 105s)", repairNormal[0].compact && repairNormal[0].maxTokens === MAX_REPLY_TOKENS && repairNormal[0].timeoutMs === 180_000 && repairNormal[1].timeoutMs === 105_000);
+check("3v repair ladder: normal plan timeouts fit the repair budget", repairNormal.reduce((sum, p) => sum + p.timeoutMs, 0) <= REPAIR_DEADLINE_MS);
 const repairFb = attemptPlan("DATABASE_SCHEMA", { hasFallbackModel: true, repair: true });
-check("3v repair ladder: fallback model splits at 16k", repairFb.length === 3 && repairFb[2].useFallbackModel && repairFb[2].split && repairFb[2].maxTokens === MAX_REPLY_TOKENS);
+check("3w repair ladder: fallback model splits at 16k", repairFb.length === 3 && repairFb[2].useFallbackModel && repairFb[2].split && repairFb[2].maxTokens === MAX_REPLY_TOKENS);
 const repairResumed = attemptPlan("DATABASE_SCHEMA", { hasFallbackModel: false, repair: true, minIndex: 1 });
-check("3w repair ladder: escalation still skips to the split plan", repairResumed[0].index === 2 && repairResumed[0].split);
+check("3y repair ladder: escalation still skips to the next plan", repairResumed[0].index === 2 && repairResumed[0].split);
+check("3z repair budget fits the 300s route maxDuration", REPAIR_DEADLINE_MS <= 285_000 && REPAIR_DEADLINE_MS >= 270_000);
+check("3z2 split parts share the remaining budget (early part cannot starve later parts)", (() => {
+  const now = 1_000_000;
+  return (
+    ladderCallTimeout({ planTimeoutMs: 200_000, deadlineAt: now + 180_000, now, part: 0, totalParts: 3 }) === 60_000 &&
+    ladderCallTimeout({ planTimeoutMs: 200_000, deadlineAt: now + 180_000, now, part: 1, totalParts: 3 }) === 90_000 &&
+    ladderCallTimeout({ planTimeoutMs: 200_000, deadlineAt: now + 180_000, now, part: null, totalParts: 1 }) === 180_000 &&
+    ladderCallTimeout({ planTimeoutMs: 90_000, deadlineAt: now + 285_000, now, part: 0, totalParts: 3 }) === 90_000
+  );
+})());
 const repairPart = (n) =>
   `## Part ${n}\n\n` +
   Array.from({ length: 60 }, (_, i) => `detail${n}_${i}`).join(" ") +
@@ -115,14 +130,14 @@ const repairLadder = await runRecoveryLadder(
   attemptPlan("DATABASE_SCHEMA", { hasFallbackModel: false, repair: true }),
   async (req) => {
     repairCalls.push(`${req.plan.index}:${req.part ?? "whole"}`);
-    if (req.part != null) {
+    if (req.plan.index > 1 && req.part != null) {
       return { content: repairPart(req.part + 1), reasoning: null, finishReason: "stop", model: "m" };
     }
     return { content: "", reasoning: null, finishReason: "length", model: "m" };
   },
   { title: "Database Schema" }
 );
-check("3x repair ladder: compact attempt fails, split plan stitches a doc", repairLadder.content !== null && repairCalls.join(",") === "1:whole,2:0,2:1,2:2");
+check("3x repair ladder: failed split rung escalates to the next rung and stitches", repairLadder.content !== null && repairCalls.join(",") === "1:0,2:0,2:1,2:2");
 
 // 4. Sentence-safe cut — never ends mid-sentence / mid-word.
 const pitch = "Zero is an offline-first expense tracker for Android. It logs expenses in two taps and builds a monthly report. No account is required.";
@@ -248,7 +263,8 @@ check("8b docgen resumes the ladder higher after a length-capped failure", docge
 check("8c docgen clamps a rejected max_tokens and retries at 8192", docgenSrc.includes("isMaxTokensRejection") && docgenSrc.includes("retrying at 8192"));
 check("8f SYNC_SPEC uses a context summary (no design context / Refined Brief)", docgenSrc.includes('const syncSpec = kind === "SYNC_SPEC"') && docgenSrc.includes("docKind.skipDesignContext || syncSpec") && docgenSrc.includes("!syncSpec"));
 check("8g SYNC_SPEC runs at a lower temperature", docgenSrc.includes('temperature: kind === "SYNC_SPEC" ? 0.3 : 0.7'));
-check("8h per-attempt log carries finish_reason + usage + reasoning length", docgenSrc.includes("usage=${") && docgenSrc.includes("finish=${a.finishReason") && docgenSrc.includes("reasoning=${") && docgenSrc.includes("[docgen] attempts kind="));
+const healthSrc = readFileSync(new URL("../src/lib/doc-health.ts", import.meta.url), "utf8");
+check("8h per-attempt log carries finish_reason + usage + reasoning length", healthSrc.includes("export function attemptSummary") && healthSrc.includes("finish=${a.finishReason") && healthSrc.includes("usage=${") && healthSrc.includes("reasoning=${") && docgenSrc.includes("console.info(`[docgen] attempts kind=${kind} ${summary}`)"));
 const generateRouteSrc = readFileSync(new URL("../src/app/api/docs/generate/route.ts", import.meta.url), "utf8");
 check("8i stream path also lowers SYNC_SPEC temperature", generateRouteSrc.includes('temperature: kind === "SYNC_SPEC" ? 0.3 : 0.7'));
 // R3-T3: stack discipline in every doc prompt + API_SPEC auth header / RLS rules.
@@ -264,6 +280,10 @@ check("8l API_SPEC is stack-sensitive so Fix / Align regenerates it", (() => {
   const block = docgenSrc.slice(at, docgenSrc.indexOf("as const", at));
   return block.includes('"API_SPEC"');
 })());
+// R5-T1/T2/T3: repair timeout fits the ladder; repair prompt hard-enforces the
+// lock; candidate is validated before saving; repeated failures carry telemetry.
+check("8m repair deadline fits the 300s route and call timeout shares parts", docgenSrc.includes("startedAt + (opts.repair ? REPAIR_DEADLINE_MS : 240_000)") && docgenSrc.includes("ladderCallTimeout({") && REPAIR_DEADLINE_MS === 285_000);
+check("8r attemptSummary keeps the per-attempt telemetry fields", attemptSummary([{ plan: 1, model: "m", maxTokens: 16384, finishReason: "length", promptTokens: 100, completionTokens: 200, contentLen: 0, reasoningLen: 512, outcome: "empty" }]).includes("finish=length usage=100/200 content=0 reasoning=512"));
 const packSrc = readFileSync(new URL("../src/lib/doc-pack.ts", import.meta.url), "utf8");
 check("8d finish pack never re-runs a saved 100+ word doc", packSrc.includes("docIsReady") && packSrc.includes("isUnfinishedStub") && !packSrc.includes("isStubDoc(content)"));
 check("8e finish pack readiness ignores stale failure rows when content exists", packSrc.includes("return !docIsReady(content") && !packSrc.includes('gen?.status === "failed";'));

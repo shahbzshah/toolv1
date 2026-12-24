@@ -1032,3 +1032,50 @@ all ALL PASS.
   only error docs regenerate, DATABASE_SCHEMA completes via split/16k ladder, any failure is named
   per doc, audit re-checks at the end, docs stay 18/18, at most 1 grouped endpoint info note.
 
+---
+
+## Round 5 — TASK 1: Repair timeout must fit the ladder (2026-12-24)
+
+**Root cause**
+- Round 4's repair ladder gave normal kinds (ARCHITECTURE, BUILD_GUIDE) a 70s first attempt and a
+  90s second attempt. The AI fetch's own `AbortSignal.timeout` fired first — the error surfaced as
+  `The operation was aborted due to timeout` and the doc failed even though the ladder still had
+  rungs and the route (`maxDuration = 300`) still had time. The overall repair deadline was the
+  normal 240s, and a split plan could spend the whole remaining budget on its first part, starving
+  the later parts.
+
+**Fix**
+- `src/lib/doc-health.ts`
+  - `REPAIR_DEADLINE_MS = 285_000` (fits inside the 300s route cap, leaving room to save).
+  - Repair plans resized to fit that budget: normal kinds (ARCHITECTURE/BUILD_GUIDE/…) are compact
+    **+ 16,384 tokens from attempt 1** with a **180s** timeout, then **105s** for attempt 2 (185s
+    more headroom than before); long kinds split (3 sections × 16,384 × 90s = 270s) from attempt 1;
+    SYNC_SPEC splits 2 halves × 16,384 × 130s (260s); fallback model plans fit the same way.
+  - `ladderCallTimeout()`: split parts share whatever budget remains evenly across the parts left
+    (`remaining / partsLeft`, capped by the plan timeout) so an early part cannot starve later
+    parts or the next rung.
+  - `attemptSummary()`: one shared per-attempt telemetry formatter (plan, outcome, finish_reason,
+    usage, content length, reasoning length, note).
+- `src/lib/docgen.ts`
+  - `generateDocContent` uses `REPAIR_DEADLINE_MS` for `repair` (240s otherwise) and calls
+    `ladderCallTimeout` for every attempt.
+  - No client fetch timeout exists to shorten (`apiFetch` has no abort); the server route stays
+    `maxDuration = 300` and the repair ladder finishes within 285s.
+
+**Files**: `src/lib/doc-health.ts`, `src/lib/docgen.ts`, `scripts/docgen-recovery-test.mjs`,
+`REPORTS.md`.
+
+**Tests**: `npx tsc --noEmit` exit 0. `docgen-recovery-test` ALL PASS (new: repair long/normal/
+SYNC_SPEC/fallback plan shapes + timeouts, plan timeout sums ≤ 285s, per-part budget sharing,
+simulation where a split rung fails and the next rung stitches a complete doc). Full battery re-run
+— all ALL PASS.
+
+**Live-test steps for Ziggy**
+1. Duka Docs → **Fix now** once: ARCHITECTURE and BUILD_GUIDE now run compact+16k with a 180s
+   first attempt and finish instead of aborting at 70/90s.
+2. A split doc's parts share the remaining 285s budget (no early part exhausting the clock).
+3. If a rung times out, the ladder still has time for the next rung; a doc never dies on abort while
+   rungs remain within the budget.
+
+**Commit**: see git log (R5-T1).
+

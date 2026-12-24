@@ -215,6 +215,48 @@ export type DocAttemptPlan = {
 export const MAX_REPLY_TOKENS = 16384;
 
 /**
+ * Wall-clock budget for one audit-repair document (route maxDuration is
+ * 300s; 285s leaves room to persist the result). The repair plans below are
+ * sized to fit this budget so the ladder can finish its rungs instead of
+ * being cut off by the client/server timeout mid-attempt (2026-12-24:
+ * ARCHITECTURE + BUILD_GUIDE died "operation aborted due to timeout").
+ */
+export const REPAIR_DEADLINE_MS = 285_000;
+
+/**
+ * Timeout for one ladder call. Split parts share whatever budget is left
+ * evenly across the parts still to generate, so an early part can never
+ * starve the later parts or the next rung.
+ */
+export function ladderCallTimeout(opts: {
+  planTimeoutMs: number;
+  deadlineAt: number;
+  now: number;
+  part: number | null;
+  totalParts: number;
+}): number {
+  const remaining = Math.max(0, opts.deadlineAt - opts.now);
+  const partsLeft =
+    opts.part != null && opts.totalParts > 1 ? opts.totalParts - opts.part : 1;
+  const share = Math.floor(remaining / Math.max(1, partsLeft));
+  return Math.max(10_000, Math.min(opts.planTimeoutMs, share));
+}
+
+/** One-line attempt telemetry: plan, outcome, finish_reason, usage, lengths. */
+export function attemptSummary(attempts: LadderAttempt[]): string {
+  return attempts
+    .map(
+      (a) =>
+        `#${a.plan} ${a.outcome} finish=${a.finishReason ?? "none"} usage=${
+          a.promptTokens ?? "n/a"
+        }/${a.completionTokens ?? "n/a"} content=${a.contentLen} reasoning=${
+          a.reasoningLen
+        }${a.note ? ` note="${a.note}"` : ""}`
+    )
+    .join("; ");
+}
+
+/**
  * Recovery ladder for one document (at least 3 attempts):
  *   SYNC_SPEC (always split — see ALWAYS_SPLIT_KINDS):
  *     1. compact summary prompt + 2-half split + 8,192 tokens
@@ -245,12 +287,17 @@ export function attemptPlan(
   const long = LONG_SPLIT_KINDS.has(kind);
   const alwaysSplit = ALWAYS_SPLIT_KINDS.has(kind);
   if (opts.repair) {
+    // Each plan's timeout fits inside REPAIR_DEADLINE_MS with room for the
+    // next rung: normal kinds get a 180s compact+16k first attempt and a 105s
+    // second (total 285s); split kinds split from attempt 1 (3×90s = 270s for
+    // long kinds, 2×130s = 260s for SYNC_SPEC). The per-part share is
+    // computed from the remaining budget in ladderCallTimeout().
     const repairPlans: DocAttemptPlan[] = alwaysSplit
       ? [
           {
             index: 1,
             maxTokens: MAX_REPLY_TOKENS,
-            timeoutMs: 90_000,
+            timeoutMs: 130_000,
             compact: true,
             split: true,
             nudge: true,
@@ -259,7 +306,7 @@ export function attemptPlan(
           {
             index: 2,
             maxTokens: MAX_REPLY_TOKENS,
-            timeoutMs: 110_000,
+            timeoutMs: 130_000,
             compact: true,
             split: true,
             nudge: true,
@@ -273,14 +320,14 @@ export function attemptPlan(
             maxTokens: MAX_REPLY_TOKENS,
             timeoutMs: 90_000,
             compact: true,
-            split: false,
+            split: true,
             nudge: true,
             useFallbackModel: false,
           },
           {
             index: 2,
             maxTokens: MAX_REPLY_TOKENS,
-            timeoutMs: 120_000,
+            timeoutMs: 90_000,
             compact: true,
             split: true,
             nudge: true,
@@ -290,8 +337,8 @@ export function attemptPlan(
       : [
           {
             index: 1,
-            maxTokens: 8192,
-            timeoutMs: 70_000,
+            maxTokens: MAX_REPLY_TOKENS,
+            timeoutMs: 180_000,
             compact: true,
             split: false,
             nudge: true,
@@ -300,7 +347,7 @@ export function attemptPlan(
           {
             index: 2,
             maxTokens: MAX_REPLY_TOKENS,
-            timeoutMs: 90_000,
+            timeoutMs: 105_000,
             compact: true,
             split: false,
             nudge: true,
@@ -313,7 +360,7 @@ export function attemptPlan(
           ? {
               index: repairPlans.length + 1,
               maxTokens: MAX_REPLY_TOKENS,
-              timeoutMs: 120_000,
+              timeoutMs: 90_000,
               compact: true,
               split: true,
               nudge: true,
@@ -322,7 +369,7 @@ export function attemptPlan(
           : {
               index: repairPlans.length + 1,
               maxTokens: MAX_REPLY_TOKENS,
-              timeoutMs: 90_000,
+              timeoutMs: 105_000,
               compact: true,
               split: false,
               nudge: true,
