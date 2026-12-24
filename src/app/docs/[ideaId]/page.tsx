@@ -659,6 +659,7 @@ export default function DocsPage() {
     try {
       await generateSingle(d);
       setFailedDocs((prev) => prev.filter((f) => f.kind !== kind));
+      void loadConsistency();
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Generation failed.";
       setFailedDocs((prev) =>
@@ -767,6 +768,8 @@ export default function DocsPage() {
         ...prev,
         [activeKind]: new Date().toISOString(),
       }));
+      // The regenerated doc may change the consistency audit — refresh it.
+      void loadConsistency();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Regeneration failed.");
       // Restore the previous version on failure.
@@ -828,11 +831,13 @@ export default function DocsPage() {
   }
 
   const q = filter.trim().toLowerCase();
+  // One counting rule everywhere: only the applicable doc kinds for this idea
+  // are listed and counted (header, Finish-pack button, audit, export).
   const visibleKinds = q
-    ? DOC_KINDS.filter((d) =>
+    ? applicableDefs.filter((d) =>
         `${d.title} ${d.label} ${d.kind}`.toLowerCase().includes(q)
       )
-    : DOC_KINDS;
+    : applicableDefs;
 
   const docStatus = (kind: string): "ready" | "generating" | "queued" => {
     if (regenerating && activeKind === kind) return "generating";
@@ -1361,7 +1366,7 @@ export default function DocsPage() {
                 Index Repository
               </h2>
               <span className="font-mono text-[11px] text-muted-foreground">
-                {visibleKinds.length} / {DOC_KINDS.length} visible
+                {visibleKinds.length} / {applicableDefs.length} required
               </span>
             </div>
             <p className="truncate font-serif text-sm text-foreground" title={idea.title}>

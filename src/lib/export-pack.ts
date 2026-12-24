@@ -14,7 +14,7 @@
 
 import { prisma } from "@/lib/db";
 import { findTool } from "@/lib/exporters";
-import { DOC_KINDS, applicableKinds } from "@/lib/constants";
+import { DOC_KINDS, applicableKinds, toIdeaLike } from "@/lib/constants";
 import { buildSkillsBundle } from "@/lib/skills";
 import { checkConsistency } from "@/lib/consistency";
 import { collectEnvVars, buildEnvExample, buildGitignore } from "@/lib/packfiles";
@@ -123,26 +123,35 @@ export async function buildExportPack(opts: {
 
   // Deterministic consistency report for the README: contradictions must
   // be visible in the pack, never silently shipped.
+  // One counting rule: applicable doc kinds for this idea are the denominator
+  // and the missing list in README.txt is exact.
+  const ideaLike = toIdeaLike(idea, idea.project);
+  const applicableDefs = applicableKinds(ideaLike);
+  const applicableKindList = applicableDefs.map((d) => d.label);
+  const missingDocs = applicableDefs
+    .filter((d) => !docs[d.kind]?.trim())
+    .map((d) => d.label);
   const consistency = checkConsistency({
     docs: documents.map((d) => ({ kind: d.kind, content: d.content })),
-    idea: {
-      title: idea.title,
-      pitch: idea.pitch,
-      features,
-      category: idea.project.category,
-    },
+    idea: ideaLike,
     techDecisionsRaw: idea.project.techDecisions,
   });
-  const applicableKindList = applicableKinds({
-    title: idea.title,
-    pitch: idea.pitch,
-    features,
-    category: idea.project.category,
-  }).map((d) => d.label);
-  const consistencySection =
-    consistency.issues.length === 0
-      ? "No contradictions detected across documents and locked decisions."
-      : consistency.issues.map((i) => `- ${i.message}`).join("\n");
+  const blockingIssues = consistency.issues.filter((i) => i.severity === "blocking");
+  const otherIssues = consistency.issues.filter((i) => i.severity !== "blocking");
+  const consistencySection = [
+    `Contradictions found: ${blockingIssues.length}`,
+    ...(blockingIssues.length > 0
+      ? blockingIssues.map((i) => `- ${i.message}`)
+      : ["  - none detected across documents and locked decisions"]),
+    ...(otherIssues.length > 0
+      ? ["", `Other audit notes: ${otherIssues.length}`, ...otherIssues.map((i) => `- ${i.message}`)]
+      : []),
+    "",
+    `Missing required documents: ${missingDocs.length}`,
+    ...(missingDocs.length > 0
+      ? missingDocs.map((l) => `- ${l} (NOT in this pack)`)
+      : ["  - none — every applicable document is in this pack"]),
+  ].join("\n");
 
   // Design uploads with stored content (text exports: md/html). Screenshots
   // carry no stored bytes, so they are counted as skipped, not included.

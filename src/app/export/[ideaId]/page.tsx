@@ -127,6 +127,12 @@ function PackChecklist({
   const blockingIssues = consistency
     ? consistency.issues.filter((i) => i.severity === "blocking")
     : [];
+  // Honest reporting: gaps (missing docs, minor notes) are audit issues too —
+  // the checklist never claims 0 contradictions when the audit has any issue.
+  const gapIssues = consistency
+    ? consistency.issues.filter((i) => i.severity !== "blocking")
+    : [];
+  const allIssues = [...blockingIssues, ...gapIssues];
 
   async function recheck() {
     setRechecking(true);
@@ -245,17 +251,19 @@ function PackChecklist({
         title={
           consistencyOk
             ? "Documents agree with each other"
-            : `${blockingIssues.length} contradiction(s) across documents`
+            : `${blockingIssues.length} contradiction(s) and ${gapIssues.length} other audit issue(s)`
         }
         detail={
           consistencyOk
             ? "No conflicting database, endpoint, table, or locked-decision claims found."
-            : blockingIssues.map((i) => i.message).join(" ")
+            : allIssues.map((i) => i.message).join(" ")
         }
         pill={
           consistencyOk
             ? "No conflicts"
-            : `${blockingIssues.length} conflict${blockingIssues.length === 1 ? "" : "s"}`
+            : `${blockingIssues.length} conflict${blockingIssues.length === 1 ? "" : "s"}${
+                gapIssues.length > 0 ? `, ${gapIssues.length} gap${gapIssues.length === 1 ? "" : "s"}` : ""
+              }`
         }
       >
         {blockingIssues.length > 0 && (
@@ -995,8 +1003,9 @@ export default function ExportPage() {
           {preview && (
             <Card label={stepLabel(2, "Pack checklist")}>
               <p className="mb-2 text-sm text-muted-foreground">
-                What the pack will contain. Gaps are informational — you can
-                still download.
+                What the pack will contain. Missing docs and contradictions are
+                listed below — downloading is still allowed, but the pack is
+                incomplete until they are fixed.
               </p>
               <PackChecklist preview={preview} ideaId={ideaId} onRecheck={load} />
               {staleDocs.length > 0 && (

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
-import { DOC_KINDS, applicableKinds } from "@/lib/constants";
+import { DOC_KINDS, applicableKinds, toIdeaLike } from "@/lib/constants";
 import { skillsForPlatform, getSkillsCacheStatus } from "@/lib/skills";
 import { checkConsistency } from "@/lib/consistency";
 
@@ -55,7 +55,11 @@ export async function GET(req: Request) {
     });
     const docAt = new Map(documents.map((d) => [d.kind, d.updatedAt]));
     const ideaAt = idea.updatedAt.getTime();
-    const docs = DOC_KINDS.map((d) => {
+    const ideaLike = toIdeaLike(idea, idea.project);
+    const applicableDefs = applicableKinds(ideaLike);
+    const applicableKindList = applicableDefs.map((d) => d.kind);
+    const applicableSet = new Set(applicableKindList);
+    const docs = DOC_KINDS.filter((d) => applicableSet.has(d.kind)).map((d) => {
       const at = docAt.get(d.kind);
       // Stale when the idea was updated after the doc was generated.
       // 1s tolerance for clock skew between generate and idea timestamps.
@@ -67,6 +71,7 @@ export async function GET(req: Request) {
         stale,
       };
     });
+    const missing = docs.filter((d) => !d.present).map((d) => d.label);
 
     const [uploadTotal, uploadIncludable] = await Promise.all([
       prisma.upload.count({ where: { projectId: idea.projectId } }),
@@ -80,30 +85,27 @@ export async function GET(req: Request) {
 
     // Deterministic consistency: same check the Docs page shows, so the
     // export checklist can warn about contradictions before handoff.
-    let features: string[] = [];
-    try {
-      const parsed = JSON.parse(idea.features);
-      if (Array.isArray(parsed)) features = parsed.map(String);
-    } catch {
-      // leave empty
-    }
-    const ideaLike = {
-      title: idea.title,
-      pitch: idea.pitch,
-      features,
-      category: idea.project.category,
-    };
     const consistency = checkConsistency({
       docs: documents.map((d) => ({ kind: d.kind, content: d.content })),
       idea: ideaLike,
       techDecisionsRaw: idea.project.techDecisions,
     });
+    const contradictions = consistency.issues.filter((i) => i.severity === "blocking");
+    const staleCount = docs.filter((d) => d.present && d.stale).length;
 
     return NextResponse.json({
       platform: idea.project.platform,
       stackLock: idea.project.stackLock ?? null,
       docs,
-      applicableKinds: applicableKinds(ideaLike).map((d) => d.kind),
+      applicableKinds: applicableKindList,
+      missing,
+      counts: {
+        applicable: applicableDefs.length,
+        present: docs.filter((d) => d.present).length,
+        missing: missing.length,
+        stale: staleCount,
+        contradictions: contradictions.length,
+      },
       consistency: {
         ok: consistency.ok,
         issues: consistency.issues,

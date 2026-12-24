@@ -277,6 +277,53 @@ One section per task: root cause, files changed, commit, tests, live-test steps 
 
 **Commit**: see git log (T6 commit).
 
+---
+
+## TASK 7 — Audit + Export honesty (2026-12-24)
+
+**Root cause**
+- The consistency audit is computed on demand by `/api/docs/consistency` but the Docs page only ran
+  it in `loadAll` — never after a single regenerate or a retry, so it stayed stale until Re-check.
+- The export README only printed `checkConsistency` issues; when there were none it printed a flat
+  "No contradictions detected…" and never listed missing required documents. The export page counted
+  only blocking issues in its title/copy ("0 contradiction(s)") while gap issues existed, and said
+  "Gaps are informational".
+- Counting: the Docs index rendered all 19 `DOC_KINDS` rows with a `X / DOC_KINDS.length visible`
+  label while the counter/audit/export use `applicableKinds` (17–19), and each surface built its own
+  `ideaLike` shape (features string vs array).
+
+**Fix**
+- `src/lib/constants.ts`: `toIdeaLike(idea, project)` — one shared idea shape for every counting
+  surface (accepts features string or array).
+- `src/app/docs/[ideaId]/page.tsx`: index lists only `applicableDefs` (search filters within them),
+  header shows `X / applicableDefs.length required` (no DOC_KINDS denominator); consistency re-runs
+  after single regenerate and after a retry (Finish pack already re-runs via `loadAll`); Docs load
+  always recomputes the audit.
+- `src/app/api/export/preview/route.ts`: uses `toIdeaLike`; `docs` limited to applicable kinds;
+  returns `missing` (labels) and `counts { applicable, present, missing, stale, contradictions }`.
+- `src/lib/export-pack.ts`: README.txt now states `Contradictions found: N` (exact list, blocking),
+  notes other audit issues, and `Missing required documents: M` with each missing doc marked
+  `(NOT in this pack)` — no bare "No contradictions" sentence when gaps exist.
+- `src/app/export/[ideaId]/page.tsx`: checklist reports contradictions AND gaps together
+  (`N contradiction(s) and M other audit issue(s)`), detail lists every issue, pill shows both counts;
+  the "Gaps are informational" line now says missing docs and contradictions are listed and the
+  pack is incomplete until fixed (download still allowed).
+
+**Files**: `src/lib/constants.ts`, `src/lib/export-pack.ts`, `src/app/api/export/preview/route.ts`,
+`src/app/export/[ideaId]/page.tsx`, `src/app/docs/[ideaId]/page.tsx`,
+`scripts/audit-count-test.mjs` (new), `package.json`.
+
+**Tests**: `npx tsc --noEmit` (exit 0); `node scripts/audit-count-test.mjs` 18/18 pass.
+
+**Commit**: see git log (T7 commit).
+
+**Live-test steps for Ziggy**
+1. Finish pack on any project → Consistency audit is already current (no Re-check click needed).
+2. Docs header, Finish-pack button and export preview all show the same denominator (e.g. 18/18).
+3. Export with a missing doc / contradiction → checklist lists exact missing docs + contradictions;
+   downloaded README.txt states the counts and lists the missing docs.
+
+
 **Live-test steps for Ziggy**
 1. Duka Stock Alert: Analyze with AI → expiry/perishable feature covered (matched "expiry"/"best
    before" in the stock screen); coverage reaches 8/8.
