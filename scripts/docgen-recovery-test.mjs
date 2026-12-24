@@ -1,11 +1,19 @@
+import { readFileSync } from "node:fs";
 import {
+  MAX_REPLY_TOKENS,
   MIN_DOC_WORDS,
+  MIN_PART_WORDS,
   acceptReasoningAsDoc,
+  analyzeReasoning,
   attemptPlan,
+  isMaxTokensRejection,
   isStubDoc,
+  isUnfinishedStub,
+  runRecoveryLadder,
   sentenceSafeCut,
   splitInstruction,
   splitPartsFor,
+  stitchMarkdown,
   wordCount,
 } from "../src/lib/doc-health.ts";
 
@@ -50,11 +58,26 @@ check("3b attempt 2 doubles budget to 8192 + nudge", normal[1].maxTokens === 819
 check("3c attempt 3 is compact", normal[2].compact);
 check("3d fallback model adds attempt 4 last", withFallback.length === 4 && withFallback[3].useFallbackModel);
 check("3e long kind splits on attempt 3", splitPlan[2].split && !normal[2].split);
-check("3f split instructions exist for all long kinds", ["DATABASE_SCHEMA", "API_SPEC", "TASKS", "SYNC_SPEC"].every((k) => {
+check("3f split instructions exist for all long kinds (3 sections each)", ["DATABASE_SCHEMA", "API_SPEC", "TASKS", "SYNC_SPEC"].every((k) => {
   const parts = splitPartsFor(k);
-  return Array.isArray(parts) && parts.length === 2 && splitInstruction(k, 0).includes("PART 1 of 2") && splitInstruction(k, 1).includes("PART 2 of 2");
+  return Array.isArray(parts) && parts.length === 3 && splitInstruction(k, 0).includes("PART 1 of 3") && splitInstruction(k, 1).includes("PART 2 of 3") && splitInstruction(k, 2).includes("PART 3 of 3");
 }));
 check("3g non-split kind has no split parts", splitPartsFor("PRD") === null);
+// Long kinds escalate harder: compact prompt on attempt 2 (not last), a much
+// larger ceiling, and 3-section split on attempt 3 — the API_SPEC failure.
+const apiPlan = attemptPlan("API_SPEC", { hasFallbackModel: false });
+check("3h long kind attempt 2 is compact with the big ceiling", apiPlan[1].compact && apiPlan[1].maxTokens === MAX_REPLY_TOKENS && MAX_REPLY_TOKENS >= 16384);
+check("3i long kind attempt 1 already gets 8192 (not 3500)", apiPlan[0].maxTokens === 8192 && apiPlan[0].timeoutMs <= 60_000);
+check("3j long kind attempt 3 splits into 3 sections", apiPlan[2].split && apiPlan[2].compact && apiPlan[2].maxTokens >= 8192);
+check("3k long kind fallback model also splits", (() => {
+  const withFb = attemptPlan("API_SPEC", { hasFallbackModel: true });
+  return withFb.length === 4 && withFb[3].useFallbackModel && withFb[3].split;
+})());
+check("3l minIndex drops the small plan when resuming a length-capped doc", (() => {
+  const resumed = attemptPlan("API_SPEC", { hasFallbackModel: false, minIndex: 1 });
+  return resumed.length === 2 && resumed[0].index === 2 && resumed[0].compact;
+})());
+check("3m max_tokens rejection is detected so the call can clamp to 8192", isMaxTokensRejection("megahai API error 400 (model x): max_tokens is too large") && !isMaxTokensRejection("Rate limit 429"));
 
 // 4. Sentence-safe cut — never ends mid-sentence / mid-word.
 const pitch = "Zero is an offline-first expense tracker for Android. It logs expenses in two taps and builds a monthly report. No account is required.";
@@ -65,9 +88,106 @@ const noDot = "this text keeps going without any terminator until the end of the
 const wordCut = sentenceSafeCut(noDot + " " + noDot, 40);
 check("4c word-boundary fallback keeps whole words", !wordCut.endsWith("  ") && wordCut.endsWith("…") && /\w/.test(wordCut[wordCut.length - 2]));
 
-// 5. Word count sanity.
+// 5. Word count sanity + ready-doc rule (the FOLDER_STRUCTURE timeout).
 check("5a wordCount counts words", wordCount("one two three") === 3 && wordCount("  ") === 0);
 check("5b MIN_DOC_WORDS is 100", MIN_DOC_WORDS === 100);
+const folderDoc =
+  "# Project Folder Structure\n\n" +
+  Array.from({ length: 120 }, (_, i) => `folder${i}`).join(" ") +
+  "\n\n```\nsrc/\n├── app/\n│   └── docs/[ideaId]/page.tsx\n└── lib/doc-pack.ts\n```";
+check("5c a ready FOLDER_STRUCTURE tree doc is not a stub", !isStubDoc(folderDoc));
+check("5d a ready doc of 100+ words is never 'unfinished'", !isUnfinishedStub(folderDoc) && isUnfinishedStub(chamaStub));
+check("5e tree tail without code fence is a complete ending", !isStubDoc("# Tree\n\n" + "word ".repeat(120) + "\n└── src/app/api/docs/pack/route.ts"));
+
+// 6. Reasoning acceptance — prove the API_SPEC case and log WHY when rejected.
+const apiSpecBody = Array.from({ length: 130 }, (_, i) => `endpoint${i}`).join(" ") + ".";
+const apiSpecDoc = `# API Specification — Duka Stock Alert\n\n## Overview\n${apiSpecBody}\n\n## Endpoints\n| Method | Path | Purpose |\n| --- | --- | --- |\n| GET | /api/items | list |`;
+const apiReasoning = "The user wants a full API spec. Let me plan the sections first.\n\n" + apiSpecDoc;
+const apiAnalysis = analyzeReasoning(apiReasoning);
+check("6a API_SPEC document inside reasoning_content is accepted", apiAnalysis.doc !== null && apiAnalysis.doc.startsWith("# API Specification"));
+check("6b accepted reason says so", apiAnalysis.reason.startsWith("accepted"));
+const cutReasoning = apiSpecDoc + "\n" + "the endpoint returns the row with id, sku, quantity, expiry and the client then updates the local cache with the response from the server so the screen stays fresh and shows the new quantity and the reorder flag until the next sync runs and";
+const cutAnalysis = analyzeReasoning(cutReasoning);
+check("6c a cut-off reasoning document is trimmed, not thrown away", cutAnalysis.doc !== null && cutAnalysis.reason.includes("trimmed"));
+check("6d rejected planning text reports the exact reason (no heading)", analyzeReasoning("Okay let me think about the endpoints. ".repeat(20)).reason === "no-markdown-heading");
+check("6e a planning heading is rejected with its reason", (() => {
+  const a = analyzeReasoning("## Let me think about the API\n\n" + "endpoint words ".repeat(80));
+  return a.doc === null && a.reason.startsWith("planning-heading");
+})());
+check("6f too-few-words is reported with the count", (() => {
+  const a = analyzeReasoning("# API Spec\n\nToo short to be a real document.");
+  return a.doc === null && /too-few-words|too-short/.test(a.reason);
+})());
+check("6g empty reasoning says empty", analyzeReasoning("").reason === "empty");
+check("6h MIN_PART_WORDS is a lower bar than a full doc", MIN_PART_WORDS < MIN_DOC_WORDS);
+
+// 7. Ladder orchestration — a reasoning model capped at every whole-doc
+//    attempt must reach the 3-section split plan and stitch a complete doc.
+const section = (n) =>
+  `## Section ${n}\n\n` + Array.from({ length: 60 }, (_, i) => `detail${n}_${i}`).join(" ") + ".";
+const sections = [section(1), section(2), section(3)];
+const calls = [];
+const ladder = await runRecoveryLadder(
+  "API_SPEC",
+  attemptPlan("API_SPEC", { hasFallbackModel: false }),
+  async (req) => {
+    calls.push(`${req.plan.index}:${req.part ?? "whole"}`);
+    if (req.part != null) {
+      return { content: sections[req.part], reasoning: null, finishReason: "stop", model: "test-model" };
+    }
+    return {
+      content: "",
+      reasoning: "Let me think about the endpoints first. ".repeat(20),
+      finishReason: "length",
+      model: "test-model",
+    };
+  },
+  { title: "API Specification — Duka Stock Alert" }
+);
+check("7a ladder escalated 1 → 2 → 3 split and returned a stitched document", ladder.content !== null && ladder.content.startsWith("# API Specification — Duka Stock Alert"));
+check("7b every section is present in the stitched doc", sections.every((s) => ladder.content.includes(s.split("\n")[0])));
+check("7c the model calls prove the escalation order", calls.join(",") === "1:whole,2:whole,3:0,3:1,3:2");
+check("7d every rejected reasoning attempt carries a log reason", ladder.attempts.filter((a) => a.outcome === "empty").every((a) => (a.note ?? "").includes("reasoning rejected:")));
+// A model that answers once given the big ceiling (attempt 2, compact) stops there.
+const bigCalls = [];
+const bigLadder = await runRecoveryLadder(
+  "API_SPEC",
+  attemptPlan("API_SPEC", { hasFallbackModel: false }),
+  async (req) => {
+    bigCalls.push(req.plan.index);
+    if (req.plan.compact && req.maxTokens >= MAX_REPLY_TOKENS) {
+      return { content: "# API Specification\n\n" + apiSpecBody, reasoning: null, finishReason: "stop", model: "m" };
+    }
+    return { content: "", reasoning: null, finishReason: "length", model: "m" };
+  }
+);
+check("7e compact + 16k ceiling at attempt 2 succeeds without splitting", bigLadder.content !== null && bigCalls.join(",") === "1,2");
+// A reasoning model that puts the whole doc in reasoning_content (empty content) is accepted.
+const reasonLadder = await runRecoveryLadder(
+  "API_SPEC",
+  attemptPlan("API_SPEC", { hasFallbackModel: false }),
+  async () => ({ content: "", reasoning: apiReasoning, finishReason: "length", model: "m" })
+);
+check("7f empty content + real doc in reasoning is accepted on attempt 1", reasonLadder.content === apiSpecDoc && reasonLadder.attempts.some((a) => a.outcome === "reasoning"));
+// Stub content is rejected and never returned.
+const stubLadder = await runRecoveryLadder(
+  "PRD",
+  attemptPlan("PRD", { hasFallbackModel: false }),
+  async () => ({ content: "# PRD\n\nThis app is built with React Native and", reasoning: null, finishReason: "length", model: "m" })
+);
+check("7g a stub is recorded as stub and never returned", stubLadder.content === null && stubLadder.attempts.some((a) => a.outcome === "stub"));
+const stitched = stitchMarkdown(["# API Spec\n\n## Auth\nA.", "## Items\nB.", "# API Spec\n\n## Errors\nC."], "API Spec");
+check("7h stitch keeps one H1 and drops the repeated title in later parts", (stitched.match(/^# API Spec$/gm) ?? []).length === 1 && stitched.includes("## Auth") && stitched.includes("## Items") && stitched.includes("## Errors"));
+check("7i stitch adds the title when no section has an H1", stitchMarkdown(["## Auth\nA.", "## Items\nB."], "API Spec").startsWith("# API Spec\n\n## Auth"));
+
+// 8. Source guards for the T1 fix.
+const docgenSrc = readFileSync(new URL("../src/lib/docgen.ts", import.meta.url), "utf8");
+check("8a docgen logs why reasoning was rejected", docgenSrc.includes("[docgen] reasoning rejected kind="));
+check("8b docgen resumes the ladder higher after a length-capped failure", docgenSrc.includes("finish_reason=length") && docgenSrc.includes("escalate"));
+check("8c docgen clamps a rejected max_tokens and retries at 8192", docgenSrc.includes("isMaxTokensRejection") && docgenSrc.includes("retrying at 8192"));
+const packSrc = readFileSync(new URL("../src/lib/doc-pack.ts", import.meta.url), "utf8");
+check("8d finish pack never re-runs a saved 100+ word doc", packSrc.includes("docIsReady") && packSrc.includes("isUnfinishedStub") && !packSrc.includes("isStubDoc(content)"));
+check("8e finish pack readiness ignores stale failure rows when content exists", packSrc.includes("return !docIsReady(content") && !packSrc.includes('gen?.status === "failed";'));
 
 console.log(fails === 0 ? "\nALL PASS" : `\n${fails} FAILED`);
 if (fails > 0) process.exit(1);

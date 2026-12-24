@@ -61,7 +61,7 @@ export async function POST(req: Request) {
 
     const result = await runDocPack(ideaId, {
       userId: auth.user.id,
-      budgetMs: 240_000,
+      budgetMs: 270_000,
     });
     return NextResponse.json(result);
   } catch (err) {

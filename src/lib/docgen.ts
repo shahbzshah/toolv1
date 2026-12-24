@@ -7,12 +7,15 @@ import type { Prisma } from "@prisma/client";
 import { resolveUploadContents } from "@/lib/upload-content";
 import {
   FINAL_ONLY_NUDGE,
-  acceptReasoningAsDoc,
   attemptPlan,
+  isMaxTokensRejection,
   isStubDoc,
-  splitPartsFor,
+  runRecoveryLadder,
   splitInstruction,
   wordCount,
+  type LadderAttempt,
+  type LadderCallRequest,
+  type LadderResponse,
 } from "@/lib/doc-health";
 import {
   buildDecisionsDocContent,
@@ -393,9 +396,21 @@ export async function generateDocForIdea(
     where: { id: ideaId },
     select: { projectId: true },
   });
+  // A previous run that was length-capped (or returned a cut document) proves
+  // the model cannot finish this doc on the small budget: resume the ladder at
+  // the big-budget / split plan instead of repeating attempt 1.
+  const prev = await prisma.docGeneration
+    .findUnique({
+      where: { ideaId_kind: { ideaId, kind } },
+      select: { error: true },
+    })
+    .catch(() => null);
+  const escalate = /finish_reason=length|returned a truncated document/i.test(
+    prev?.error ?? ""
+  );
   await markDocGeneration(ideaId, kind, "generating", null, true);
   try {
-    const result = await generateDocContent(ideaId, kind, opts);
+    const result = await generateDocContent(ideaId, kind, { ...opts, escalate });
     // Log usage before touching the DB so a DB hiccup never loses the record.
     await logAiUsage({
       userId: opts.userId,
@@ -416,16 +431,7 @@ export async function generateDocForIdea(
   }
 }
 
-export type DocAttemptRecord = {
-  plan: number;
-  model: string;
-  maxTokens: number;
-  finishReason: string | null;
-  contentLen: number;
-  reasoningLen: number;
-  outcome: "accepted" | "part" | "reasoning" | "empty" | "stub" | "error";
-  note?: string;
-};
+export type DocAttemptRecord = LadderAttempt;
 
 export type DocContentResult = {
   content: string;
@@ -453,196 +459,136 @@ async function resolveFallbackModel(userId?: string | null): Promise<string | nu
 /**
  * Generate the document text with the recovery ladder (lib/doc-health.ts):
  *   1. normal request
- *   2. bigger budget + "final markdown only" nudge
- *   3. compact prompt — long doc kinds split into 2 parts
+ *   2. bigger budget + "final markdown only" nudge (long kinds: compact prompt
+ *      early and a 16,384-token ceiling; clamped to 8,192 if the provider
+ *      rejects that value)
+ *   3. compact prompt — long doc kinds split into 3 sections and stitched
  *   4. optional fallback model
  * Empty content is recovered from reasoning ONLY when it is a real markdown
- * document; stubs under 100 words are rejected and retried, never saved.
+ * document (every rejection is logged with its reason); stubs under 100 words
+ * are rejected and retried, never saved. `escalate` skips plan 1 when the
+ * previous run already proved the model is length-capped.
  */
 export async function generateDocContent(
   ideaId: string,
   kind: string,
-  opts: { userId?: string | null; deadlineAt?: number } = {}
+  opts: { userId?: string | null; deadlineAt?: number; escalate?: boolean } = {}
 ): Promise<DocContentResult> {
   const startedAt = Date.now();
   const deadlineAt = opts.deadlineAt ?? startedAt + 240_000;
   const fallbackModel = await resolveFallbackModel(opts.userId);
-  const plans = attemptPlan(kind, { hasFallbackModel: !!fallbackModel });
-  const attempts: DocAttemptRecord[] = [];
-  let lastFinish: string | null = null;
-  let lastWords = 0;
-  let firstError: Error | null = null;
+  const plans = attemptPlan(kind, {
+    hasFallbackModel: !!fallbackModel,
+    minIndex: opts.escalate ? 1 : 0,
+  });
 
   const base = await buildDocMessages(ideaId, kind);
   const promptChars = base.messages.reduce((sum, m) => sum + (m.content?.length ?? 0), 0);
+  let compactMessages: { role: "system" | "user"; content: string }[] | null = null;
 
-  for (const plan of plans) {
-    const remaining = deadlineAt - Date.now();
-    if (remaining < 15_000 && attempts.length > 0) {
-      attempts.push({
-        plan: plan.index,
-        model: fallbackModel ?? "primary",
-        maxTokens: plan.maxTokens,
-        finishReason: null,
-        contentLen: 0,
-        reasoningLen: 0,
-        outcome: "error",
-        note: "skipped — time budget exhausted",
-      });
-      break;
-    }
-    const timeoutMs = Math.max(10_000, Math.min(plan.timeoutMs, remaining));
+  const call = async (req: LadderCallRequest): Promise<LadderResponse> => {
+    const { plan, part, maxTokens } = req;
+    const messages = plan.compact
+      ? (compactMessages ??= (await buildDocMessages(ideaId, kind, { compact: true })).messages)
+      : base.messages;
+    const payload = [
+      ...messages,
+      ...(part != null ? [{ role: "user" as const, content: splitInstruction(kind, part) }] : []),
+      ...(plan.nudge ? [{ role: "system" as const, content: FINAL_ONLY_NUDGE }] : []),
+    ];
+    const timeoutMs = Math.max(
+      10_000,
+      Math.min(plan.timeoutMs, deadlineAt - Date.now())
+    );
     const model = plan.useFallbackModel && fallbackModel ? fallbackModel : undefined;
+    const run = (max: number) =>
+      chatDetailed(payload, {
+        temperature: 0.7,
+        maxTokens: max,
+        timeoutMs,
+        model,
+        userId: opts.userId,
+      });
     try {
-      const messages = plan.compact
-        ? (await buildDocMessages(ideaId, kind, { compact: true })).messages
-        : base.messages;
-      const finalMessages = plan.nudge
-        ? [...messages, { role: "system" as const, content: FINAL_ONLY_NUDGE }]
-        : messages;
-
-      const splitParts = plan.split ? splitPartsFor(kind) : null;
-      let content = "";
-
-      if (splitParts) {
-        const chunks: string[] = [];
-        const partBudget = Math.floor(timeoutMs / splitParts.length);
-        for (let pi = 0; pi < splitParts.length; pi++) {
-          const partTimeout = Math.max(
-            10_000,
-            Math.min(partBudget, deadlineAt - Date.now())
-          );
-          const partMessages = [
-            ...messages,
-            { role: "user" as const, content: splitInstruction(kind, pi) },
-          ];
-          const r = await chatDetailed(partMessages, {
-            temperature: 0.7,
-            maxTokens: plan.maxTokens,
-            timeoutMs: partTimeout,
-            model,
-            userId: opts.userId,
-          });
-          lastFinish = r.finishReason;
-          const text = r.content.trim()
-            ? r.content
-            : acceptReasoningAsDoc(r.reasoning) ?? "";
-          attempts.push({
-            plan: plan.index,
-            model: r.model,
-            maxTokens: plan.maxTokens,
-            finishReason: r.finishReason,
-            contentLen: r.content.length,
-            reasoningLen: r.reasoning?.length ?? 0,
-            outcome: text ? "part" : "empty",
-          });
-          if (!text) break; // part failed — fall through to the next plan
-          chunks.push(text.trim());
-        }
-        if (chunks.length === splitParts.length) content = chunks.join("\n\n");
-      } else {
-        const r = await chatDetailed(finalMessages, {
-          temperature: 0.7,
-          maxTokens: plan.maxTokens,
-          timeoutMs,
-          model,
-          userId: opts.userId,
-        });
-        lastFinish = r.finishReason;
-        if (r.content.trim()) {
-          content = r.content;
-        } else {
-          const fromReasoning = acceptReasoningAsDoc(r.reasoning);
-          if (fromReasoning) content = fromReasoning;
-          attempts.push({
-            plan: plan.index,
-            model: r.model,
-            maxTokens: plan.maxTokens,
-            finishReason: r.finishReason,
-            contentLen: r.content.length,
-            reasoningLen: r.reasoning?.length ?? 0,
-            outcome: fromReasoning ? "reasoning" : "empty",
-          });
-        }
-      }
-      if (content.trim() && !isStubDoc(content)) {
-        attempts.push({
-          plan: plan.index,
-          model: model ?? (await getModel(opts.userId)),
-          maxTokens: plan.maxTokens,
-          finishReason: lastFinish,
-          contentLen: content.length,
-          reasoningLen: 0,
-          outcome: "accepted",
-        });
+      const r = await run(maxTokens);
+      return {
+        content: r.content,
+        reasoning: r.reasoning,
+        finishReason: r.finishReason,
+        model: r.model,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      // Providers cap max_tokens lower than the ladder asks: retry the same
+      // plan clamped instead of failing the document on a 400.
+      if (isMaxTokensRejection(msg) && maxTokens > 8192) {
+        console.warn(
+          `[docgen] max_tokens ${maxTokens} rejected (kind=${kind}) — retrying at 8192`
+        );
+        const r = await run(8192);
         return {
-          content,
-          durationMs: Date.now() - startedAt,
-          promptChars,
-          attempts,
+          content: r.content,
+          reasoning: r.reasoning,
+          finishReason: r.finishReason,
+          model: r.model,
         };
       }
-      if (content.trim()) {
-        // Too short / cut mid-block — a stub is never saved.
-        lastWords = wordCount(content);
-        attempts.push({
-          plan: plan.index,
-          model: model ?? "primary",
-          maxTokens: plan.maxTokens,
-          finishReason: lastFinish,
-          contentLen: content.length,
-          reasoningLen: 0,
-          outcome: "stub",
-          note: `${lastWords} words`,
-        });
-      } else if (attempts[attempts.length - 1]?.plan !== plan.index) {
-        attempts.push({
-          plan: plan.index,
-          model: model ?? "primary",
-          maxTokens: plan.maxTokens,
-          finishReason: lastFinish,
-          contentLen: 0,
-          reasoningLen: 0,
-          outcome: "empty",
-        });
-      }
-    } catch (err) {
-      if (err instanceof AIConfigError) throw err;
-      const msg = err instanceof Error ? err.message : "AI call failed.";
-      if (!firstError) firstError = err instanceof Error ? err : new Error(msg);
-      attempts.push({
-        plan: plan.index,
-        model: model ?? "primary",
-        maxTokens: plan.maxTokens,
-        finishReason: lastFinish,
-        contentLen: 0,
-        reasoningLen: 0,
-        outcome: "error",
-        note: msg.slice(0, 200),
-      });
+      throw err;
     }
-  }
+  };
+
+  const ladder = await runRecoveryLadder(kind, plans, call, {
+    title: base.docKind.title,
+    shouldStop: () => deadlineAt - Date.now() < 15_000,
+    isFatal: (err) => err instanceof AIConfigError,
+  });
+  const attempts = ladder.attempts;
   const summary = attempts
     .map(
       (a) =>
-        `#${a.plan} ${a.outcome} finish=${a.finishReason ?? "none"} content=${a.contentLen} reasoning=${a.reasoningLen}`
+        `#${a.plan} ${a.outcome} finish=${a.finishReason ?? "none"} content=${a.contentLen} reasoning=${a.reasoningLen}${
+          a.note ? ` note="${a.note}"` : ""
+        }`
     )
     .join("; ");
+  // Reasoning that held a real document is accepted above; when it did not,
+  // the exact reason is logged so a failed doc is diagnosable from the log.
+  const rejected = attempts.filter((a) => (a.note ?? "").includes("reasoning rejected"));
+  if (rejected.length > 0) {
+    console.warn(
+      `[docgen] reasoning rejected kind=${kind} ${rejected
+        .map((a) => `(plan ${a.plan}) ${a.note}`)
+        .join(" | ")}`
+    );
+  }
+  if (ladder.content) {
+    console.info(
+      `[docgen] ok kind=${kind} attempts=${attempts.length} words=${wordCount(ladder.content)} ${
+        ladder.lastFinish ?? ""
+      }`
+    );
+    return {
+      content: ladder.content,
+      durationMs: Date.now() - startedAt,
+      promptChars,
+      attempts,
+    };
+  }
   console.error(`[docgen] failed kind=${kind} attempts=${attempts.length} ${summary}`);
   // Every attempt errored at the transport/API level — surface the real error
   // (401/404/429 mapping in aiErrorMessage depends on it).
   if (
-    firstError &&
+    ladder.firstError &&
     attempts.every((a) => a.outcome === "error" || a.outcome === "empty")
   ) {
-    throw firstError;
+    throw ladder.firstError;
   }
   if (attempts.some((a) => a.outcome === "stub")) {
-    throw new Error(`The AI returned a truncated document (${lastWords} words).`);
+    throw new Error(`The AI returned a truncated document (${ladder.lastWords} words).`);
   }
   throw new Error(
     `The AI returned no usable text after ${attempts.length} attempts (finish_reason=${
-      lastFinish ?? "none"
+      ladder.lastFinish ?? "none"
     }).`
   );
 }
