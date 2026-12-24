@@ -7,8 +7,10 @@ import { logAiUsage, estimateTokens } from "@/lib/usage";
 import { resolveUploadContents } from "@/lib/upload-content";
 import {
   buildScreenEvidence,
+  coverageSignature,
   matchFeatureDeterministically,
   renderScreenEvidence,
+  selectCoverageScreens,
 } from "@/lib/coverage-match";
 
 export const runtime = "nodejs";
@@ -44,7 +46,7 @@ export async function POST(req: Request) {
       uploads: {
         orderBy: { createdAt: "desc" },
         take: 20,
-        select: { filename: true, type: true, content: true, contentRef: true, batchId: true },
+        select: { filename: true, type: true, content: true, contentRef: true, batchId: true, createdAt: true },
         where: { type: "html" },
       },
     },
@@ -88,19 +90,22 @@ export async function POST(req: Request) {
   // The old code read the latest 20 uploads across ALL versions, so the
   // verdict cited old files and missed fixes that were already uploaded.
   // No versionKey sent → newest batch, same as the design review.
-  const newestBatch = allUploads[0].batchId ?? "legacy";
-  const wantedBatch =
-    typeof versionKey === "string" && versionKey.length > 0
-      ? versionKey
-      : newestBatch;
-  let uploads = allUploads.filter(
-    (u) => (u.batchId ?? "legacy") === wantedBatch
+  const picked = selectCoverageScreens(allUploads, typeof versionKey === "string" ? versionKey : null);
+  const uploads = picked.screens;
+  const storedVersionKey = picked.versionKey;
+  // What this run judged — stored with the verdicts so the Design page can
+  // tell a fresh analysis from a stale one (new/edited screens, new features).
+  const sig = coverageSignature(
+    features,
+    uploads.map((u) => ({
+      filename: u.filename,
+      createdAt:
+        u.createdAt instanceof Date
+          ? u.createdAt.toISOString()
+          : (u.createdAt as unknown as string) ?? null,
+      content: u.content ?? "",
+    }))
   );
-  if (uploads.length === 0) {
-    uploads = allUploads.filter(
-      (u) => (u.batchId ?? "legacy") === newestBatch
-    );
-  }
 
   // Check email verification + AI quota.
   const aiGate = await checkAiAccess(auth.user.id);
@@ -215,7 +220,52 @@ No other text.`;
       tokensOut: estimateTokens(JSON.stringify(results.map((r) => r.reason)).length),
     });
 
-    return NextResponse.json({ results });
+    // Persist server-side with the signature of what was judged: a reload (or
+    // the Design page's freshness check) can then see these verdicts are for
+    // the CURRENT screens + features instead of a stale run.
+    const buildByIndex = (reasonCap: number) => {
+      const byIndex: Record<number, { covered: boolean; matchedFile: string | null; reason: string }> = {};
+      results.forEach((r, i) => {
+        byIndex[i] = {
+          covered: r.covered,
+          matchedFile: r.matchedFile,
+          reason: r.reason.slice(0, reasonCap),
+        };
+      });
+      return byIndex;
+    };
+    try {
+      const fresh = await prisma.project.findUnique({
+        where: { id: projectId },
+        select: { coverageAi: true },
+      });
+      let all: Record<string, unknown> = {};
+      try {
+        const parsed = JSON.parse(fresh?.coverageAi || "{}");
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          all = parsed as Record<string, unknown>;
+        }
+      } catch {
+        all = {};
+      }
+      // Column budget is 20,000 chars — trim reason text (never the JSON) to fit.
+      let json = "";
+      for (const cap of [400, 200, 80]) {
+        all[storedVersionKey] = {
+          sig,
+          at: new Date().toISOString(),
+          results: buildByIndex(cap),
+        };
+        json = JSON.stringify(all);
+        if (json.length <= 19000) break;
+      }
+      await prisma.project.update({ where: { id: projectId }, data: { coverageAi: json } });
+    } catch (err) {
+      // Verdicts still return to the page; persistence is best-effort.
+      console.error("[coverage] persist failed:", err);
+    }
+
+    return NextResponse.json({ results, sig, versionKey: storedVersionKey });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Analysis failed";
     return NextResponse.json({ error: message }, { status: 500 });

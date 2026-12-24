@@ -619,3 +619,74 @@ battery re-run — all ALL PASS.
 3. Click Finish pack once → the docs generated now name the same database/stack (no contradictions
    in the Consistency audit).
 
+
+---
+
+## Round 2 — TASK 3: Coverage must auto-refresh, not wait for the Analyze click (2026-12-24)
+
+**Root cause**
+- Coverage verdicts were persisted under `Project.coverageAi[versionKey]` with no record of WHAT
+  they judged (which screens/features). The Design page only loaded them; nothing compared them
+  with the current screens, so after screens were imported, synced or lint-fixed (in-place content
+  update — same file name and timestamp) or after the feature list changed, the old verdicts stayed
+  on screen (Duka/Dardo showed a stale 7/8) until Ziggy clicked "Analyze with AI". The client also
+  persisted the results itself with a read-modify-write PATCH, so a concurrent update could clobber
+  the map.
+
+**Fix**
+- `src/lib/coverage-match.ts`: `coverageSignature(features, screens)` hashes the feature list plus
+  each screen's filename, timestamp AND content (an in-place edit counts as a change);
+  `selectCoverageScreens(screens, versionKey)` is the one version-picking rule (requested batch,
+  else newest, else "legacy").
+- `src/app/api/design/analyze-coverage/route.ts`: uses `selectCoverageScreens`, computes the
+  signature of exactly what it judged, and persists `coverageAi[versionKey] = { sig, at, results }`
+  itself (reason text trimmed to fit the column — never a sliced JSON). Returns
+  `{ results, sig, versionKey }`.
+- `src/app/api/design/coverage-status/route.ts` (new, cheap GET, no AI): compares the stored
+  `sig` with the live signature for the requested version and answers
+  `{ fresh, sig, versionKey, screens, features, storedAt }`.
+- `src/app/stitch/[projectId]/[ideaId]/page.tsx`:
+  - loads both the new `{ results }` shape and the legacy index map from `coverageAi`;
+  - `analyzeWithAi({ silent })` no longer PATCHes the project (the route persists), returns boolean
+    and stays quiet on auto failures;
+  - new effect: on Design load, on version switch, and after every uploads reload/refresh
+    (`coverageTick` bumped in `loadUploads`, `refreshUploads` — sync, Stitch import, lint-fix
+    generation, ZIP upload — and `uploadFile`) it asks `coverage-status`; when `fresh === false` it
+    runs the analysis once for that screens snapshot (guarded per signature, never loops, never
+    repeats on failure until something changes). The Analyze button still works manually.
+
+**Files**: `src/lib/coverage-match.ts`, `src/app/api/design/analyze-coverage/route.ts`,
+`src/app/api/design/coverage-status/route.ts` (new),
+`src/app/stitch/[projectId]/[ideaId]/page.tsx`, `scripts/coverage-match-test.mjs`.
+
+**Tests**: `npx tsc --noEmit` exit 0. `node scripts/coverage-match-test.mjs` 36/36 pass (new:
+signature stability + change on re-import/edit/feature change/added screen, version selection
+cases, source guards for server persistence, freshness comparison, auto-run and uploads-refresh
+triggers). Full battery re-run — all ALL PASS.
+
+**Live-test steps for Ziggy**
+1. Open Duka Design (no click): coverage shows 8/8 (the stale 7/8 is replaced by an automatic
+   analysis). Reload again — no analysis runs, verdicts stay (fresh signature).
+2. Same on Dardo: 8/8 with no click.
+3. Import/sync new screens or send lint fixes → the coverage audit refreshes by itself once the
+   screens land; the Analyze button still re-runs on demand.
+
+
+---
+
+## Round 2 — final summary (2026-12-24)
+
+- Commits (main, pushed):
+  - R2-T1 — Docs pack: length-capped ladder (16k ceiling, compact early, 3-way split+stitch),
+    reasoning accept logging, ready docs never regenerated
+  - R2-T2 — Existing projects: repair platform (Mac/native signals) + auto-lock 0/7 decisions on
+    Docs load and pack start
+  - R2-T3 — Coverage auto-refresh: content signature, coverage-status check, server-side
+    persistence, auto re-analysis on load / uploads refresh
+- No schema changes, no migrations, no new UI, no secrets. Round 1 behaviour untouched:
+  crawler intake, PRD regeneration, audit auto-update, export honesty, lint fix, coverage matcher
+  all still pass their tests (full battery ALL PASS after each commit).
+- Not verifiable from this machine (no prod DB / AI key here): the live Duka/Dardo/zero/Chama
+  checks listed per task above. Ziggy live-retests Duka Docs with one Finish-pack click; Duka and
+  Dardo Design open should show 8/8 coverage and the native header/decisions on Docs.
+

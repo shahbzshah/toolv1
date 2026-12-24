@@ -1,7 +1,10 @@
+import { readFileSync } from "node:fs";
 import {
   SCREEN_TEXT_CAP,
   buildScreenEvidence,
+  coverageSignature,
   matchFeatureDeterministically,
+  selectCoverageScreens,
 } from "../src/lib/coverage-match.ts";
 import { lintDesignFiles, sectionAt } from "../src/lib/design-lint.ts";
 
@@ -93,6 +96,52 @@ check("5e sectionAt returns nearest heading", sectionAt(badHtml, badHtml.indexOf
 const goodHtml = `<html><body><h2>Recent activity</h2><button aria-label="Open filters"><svg></svg></button></body></html>`;
 const good = lintDesignFiles([{ filename: "activity.html", content: goodHtml }]);
 check("6a aria-labelled icon button passes", good.findings.filter((f) => f.ruleId === "button-without-name").length === 0);
+
+// 7. Coverage freshness signature — detects changed screens/features.
+const feats = ["Expiry and perishable stock tracking", "Local speech recognition"];
+const baseScreens = [
+  { filename: "stock-alerts.html", createdAt: "2026-12-24T10:00:00.000Z", content: "<html>stock</html>" },
+  { filename: "settings.html", createdAt: "2026-12-24T10:00:00.000Z", content: "<html>settings</html>" },
+];
+const sigA = coverageSignature(feats, baseScreens);
+check("7a same screens + features → same signature", sigA === coverageSignature([...feats], [...baseScreens].reverse()));
+check("7b a re-imported screen (new timestamp) → new signature", sigA !== coverageSignature(feats, [{ ...baseScreens[0], createdAt: "2026-12-24T11:00:00.000Z" }, baseScreens[1]]));
+check("7c an edited screen (same name/time, new content) → new signature", sigA !== coverageSignature(feats, [{ ...baseScreens[0], content: "<html>stock v2</html>" }, baseScreens[1]]));
+check("7d a changed feature list → new signature", sigA !== coverageSignature([...feats, "Barcode scanning"], baseScreens));
+check("7e an added screen → new signature", sigA !== coverageSignature(feats, [...baseScreens, { filename: "reports.html", createdAt: "2026-12-24T10:00:00.000Z", content: "x" }]));
+
+// 8. Version selection shared by analyze-coverage and coverage-status.
+const batches = [
+  { batchId: "b2", filename: "a.html" },
+  { batchId: "b2", filename: "b.html" },
+  { batchId: "b1", filename: "old.html" },
+];
+check("8a requested version is judged", (() => {
+  const p = selectCoverageScreens(batches, "b1");
+  return p.versionKey === "b1" && p.screens.length === 1 && p.screens[0].filename === "old.html";
+})());
+check("8b no versionKey → newest batch", (() => {
+  const p = selectCoverageScreens(batches, null);
+  return p.versionKey === "b2" && p.screens.length === 2;
+})());
+check("8c unknown version falls back to the newest batch", (() => {
+  const p = selectCoverageScreens(batches, "gone");
+  return p.versionKey === "b2" && p.screens.length === 2;
+})());
+check("8d legacy screens without batchId group under 'legacy'", (() => {
+  const p = selectCoverageScreens([{ batchId: null, filename: "x.html" }], null);
+  return p.versionKey === "legacy" && p.screens.length === 1;
+})());
+
+// 9. Source guards: auto refresh wiring (T3).
+const analyzeRoute = readFileSync(new URL("../src/app/api/design/analyze-coverage/route.ts", import.meta.url), "utf8");
+check("9a analyze-coverage persists verdicts with their signature", analyzeRoute.includes("coverageSignature(") && analyzeRoute.includes("all[storedVersionKey] = {") && analyzeRoute.includes("results: buildByIndex(cap)") && analyzeRoute.includes("return NextResponse.json({ results, sig, versionKey: storedVersionKey })"));
+const statusRoute = readFileSync(new URL("../src/app/api/design/coverage-status/route.ts", import.meta.url), "utf8");
+check("9b coverage-status compares the stored signature with the live screens", statusRoute.includes("stored.sig === sig") && statusRoute.includes("selectCoverageScreens("));
+const stitchPage = readFileSync(new URL("../src/app/stitch/[projectId]/[ideaId]/page.tsx", import.meta.url), "utf8");
+check("9c design page checks coverage-status on load and auto-runs the analysis", stitchPage.includes("/api/design/coverage-status?projectId=") && stitchPage.includes("await analyzeWithAi({ silent: true })"));
+check("9d uploads refresh (import/sync/lint-fix) re-triggers the freshness check", stitchPage.includes("setCoverageTick((n) => n + 1)"));
+check("9e page reads the persisted {results} shape", stitchPage.includes("wrapped.results"));
 
 console.log(fails === 0 ? "\nALL PASS" : `\n${fails} FAILED`);
 if (fails > 0) process.exit(1);

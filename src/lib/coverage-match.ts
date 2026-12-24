@@ -176,6 +176,68 @@ export type DeterministicMatch = {
 };
 
 /**
+ * Signature of "what was analyzed": the feature list plus the screens (name,
+ * timestamp, content). Stored next to the persisted coverage verdicts so the
+ * Design page can tell a FRESH analysis from a stale one (screens imported or
+ * edited, features changed) without waiting for an Analyze click.
+ */
+export type CoverageScreenRef = {
+  filename: string;
+  createdAt?: string | null;
+  /** Screen HTML — hashed so an in-place content update counts as a change. */
+  content?: string | null;
+};
+
+function hashString(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x1000193;
+  for (let i = 0; i < input.length; i++) {
+    const c = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = (Math.imul(h2, 31) + c) >>> 0;
+  }
+  return `${h1.toString(36)}${h2.toString(36)}-${input.length.toString(36)}`;
+}
+
+export function coverageSignature(
+  features: string[],
+  screens: CoverageScreenRef[]
+): string {
+  const featurePart = features.map((f) => String(f ?? "").trim()).join("\u0001");
+  const screenPart = screens
+    .map(
+      (s) =>
+        `${String(s.filename ?? "")}|${s.createdAt ?? ""}|${hashString(String(s.content ?? ""))}`
+    )
+    .sort()
+    .join("\u0002");
+  return hashString(`${featurePart}\u0003${screenPart}`);
+}
+
+/**
+ * Pick the screens a coverage run judges: the requested version (batchId) when
+ * it has screens, otherwise the newest batch. Shared by analyze-coverage and
+ * coverage-status so both always look at the same set.
+ */
+export function selectCoverageScreens<
+  T extends { batchId?: string | null },
+>(
+  screens: T[],
+  versionKey?: string | null
+): { screens: T[]; versionKey: string } {
+  const newestBatch = screens[0]?.batchId ?? "legacy";
+  const wanted =
+    typeof versionKey === "string" && versionKey.length > 0 ? versionKey : newestBatch;
+  let picked = screens.filter((u) => (u.batchId ?? "legacy") === wanted);
+  let effective = wanted;
+  if (picked.length === 0) {
+    picked = screens.filter((u) => (u.batchId ?? "legacy") === newestBatch);
+    effective = newestBatch;
+  }
+  return { screens: picked, versionKey: effective };
+}
+
+/**
  * Deterministic synonym match of one feature against the screen evidence.
  * Covered when a feature token (4+ chars) hits, or a synonym group was
  * triggered and at least one of its terms hits. Picks the screen with the most

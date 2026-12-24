@@ -267,6 +267,13 @@ export default function StitchPromptPage() {
   const [loadedStorageKey, setLoadedStorageKey] = useState<string | null>(null);
   const [aiResults, setAiResults] = useState<Record<number, { covered: boolean; matchedFile: string | null; reason: string }>>({});
   const [analyzing, setAnalyzing] = useState(false);
+  const analyzingRef = useRef(false);
+  analyzingRef.current = analyzing;
+  // Bumped whenever the uploads list is (re)loaded or refreshed — including an
+  // in-place content update from a lint-fix sync whose ids/timestamps did not
+  // change — so the coverage freshness check re-runs.
+  const [coverageTick, setCoverageTick] = useState(0);
+  const autoAnalyzedRef = useRef<string | null>(null);
   const [analyzeError, setAnalyzeError] = useState("");
   const [dragOver, setDragOver] = useState(false);
   const [copiedRec, setCopiedRec] = useState<number | null>(null);
@@ -281,10 +288,10 @@ export default function StitchPromptPage() {
   const [previewItems, setPreviewItems] = useState<(DesignUpload & { isScreenshot: boolean })[]>([]);
   const [previewLoading, setPreviewLoading] = useState(false);
 
-  async function analyzeWithAi() {
-    if (analyzing) return;
+  async function analyzeWithAi(opts: { silent?: boolean } = {}): Promise<boolean> {
+    if (analyzing) return false;
     setAnalyzing(true);
-    setAnalyzeError("");
+    if (!opts.silent) setAnalyzeError("");
     try {
       const r = await apiFetch("/api/design/analyze-coverage", {
         method: "POST",
@@ -295,6 +302,8 @@ export default function StitchPromptPage() {
       });
       const d = await readJson<{
         results: { covered: boolean; matchedFile: string | null; reason: string }[];
+        sig?: string;
+        versionKey?: string;
         error?: string;
       }>(r, "Analysis timed out — try again.");
       if (!r.ok) throw new Error(d.error || "Analysis failed");
@@ -305,29 +314,16 @@ export default function StitchPromptPage() {
       setAiResults(next);
       // Clear manual overrides so AI results show; user can re-override after.
       setOverrides({});
-      // Persist per version so a refresh keeps the AI verdicts.
-      try {
-        const proj = await apiFetch(`/api/projects/${projectId}`);
-        const pj = (await proj.json().catch(() => ({}))) as {
-          project?: { coverageAi?: string | null };
-        };
-        let all: Record<string, unknown> = {};
-        try {
-          all = JSON.parse(pj.project?.coverageAi || "{}");
-        } catch {
-          all = {};
-        }
-        all[versionKey] = next;
-        await apiFetch(`/api/projects/${projectId}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ coverageAi: JSON.stringify(all) }),
-        });
-      } catch {
-        /* best-effort — verdicts still show for this session */
-      }
+      // The route persists the verdicts WITH the signature of what it judged
+      // (Project.coverageAi[versionKey] = {sig, at, results}) — no client PATCH.
+      return true;
     } catch (err) {
-      setAnalyzeError(err instanceof Error ? err.message : "Analysis failed");
+      if (opts.silent) {
+        console.warn("[coverage] auto-refresh failed:", err);
+      } else {
+        setAnalyzeError(err instanceof Error ? err.message : "Analysis failed");
+      }
+      return false;
     } finally {
       setAnalyzing(false);
     }
@@ -344,6 +340,7 @@ export default function StitchPromptPage() {
       const res = await apiFetch(`/api/uploads?projectId=${projectId}`);
       const data = await res.json();
       setUploads(data.uploads ?? []);
+      setCoverageTick((n) => n + 1);
     } catch {
       // ignore
     }
@@ -658,6 +655,9 @@ export default function StitchPromptPage() {
     if (Array.isArray(list.uploads)) {
       setUploads(list.uploads);
       setLintTick((n) => n + 1);
+      // New / updated screens (sync, import, lint-fix edits) — re-check whether
+      // the coverage verdicts still match what is on screen.
+      setCoverageTick((n) => n + 1);
     }
     setSelectedKey(null);
   }
@@ -1421,6 +1421,8 @@ export default function StitchPromptPage() {
       const list = data.uploads ?? (data.upload ? [data.upload] : []);
       setUploads((prev) => [...list, ...prev]);
       setLintTick((n) => n + 1);
+      // New screens by ZIP upload — re-check coverage freshness.
+      setCoverageTick((n) => n + 1);
       // A fresh upload is always the newest → show the "current" version.
       setSelectedKey(null);
       return true;
@@ -1549,13 +1551,25 @@ export default function StitchPromptPage() {
             setOverrides(mine);
           }
         }
-        // AI coverage verdicts saved by the last analysis for this version.
+        // AI coverage verdicts saved by the last analysis for this version —
+        // current shape { sig, at, results }, legacy shape = the index map.
         try {
           const aiAll = JSON.parse(
             (json.project as { coverageAi?: string | null })?.coverageAi || "{}"
-          ) as Record<string, Record<number, { covered: boolean; matchedFile: string | null; reason: string }>>;
+          ) as Record<
+            string,
+            | { sig?: string; at?: string; results?: Record<number, { covered: boolean; matchedFile: string | null; reason: string }> }
+            | Record<number, { covered: boolean; matchedFile: string | null; reason: string }>
+          >;
           const aiMine = aiAll?.[versionKey];
-          if (aiMine && typeof aiMine === "object" && !cancelled) setAiResults(aiMine);
+          if (aiMine && typeof aiMine === "object" && !Array.isArray(aiMine) && !cancelled) {
+            const wrapped = aiMine as { results?: Record<number, { covered: boolean; matchedFile: string | null; reason: string }> };
+            if (wrapped.results && typeof wrapped.results === "object") {
+              setAiResults(wrapped.results);
+            } else {
+              setAiResults(aiMine as Record<number, { covered: boolean; matchedFile: string | null; reason: string }>);
+            }
+          }
         } catch {
           /* keep empty */
         }
@@ -1624,6 +1638,47 @@ export default function StitchPromptPage() {
       }),
     [features, visibleUploads, overrides, aiResults]
   );
+
+  // Auto-refresh coverage: when the persisted verdicts were computed for other
+  // screens or features (fresh import / sync / lint-fix edits, new features)
+  // the page re-runs the analysis itself — no Analyze click needed. The server
+  // compares the saved signature with the current screens, so a fresh verdict
+  // costs one cheap GET and no AI call.
+  const featuresKey = useMemo(() => features.join("\u0001"), [features]);
+  const htmlScreenCount = useMemo(
+    () => visibleUploads.filter((u) => u.type === "html").length,
+    [visibleUploads]
+  );
+  useEffect(() => {
+    if (features.length === 0 || htmlScreenCount === 0) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await apiFetch(
+          `/api/design/coverage-status?projectId=${projectId}&versionKey=${encodeURIComponent(versionKey)}`,
+          undefined,
+          { redirectOn401: false }
+        );
+        if (!res.ok || cancelled) return;
+        const data = (await res.json().catch(() => null)) as {
+          fresh?: boolean;
+          sig?: string | null;
+        } | null;
+        if (!data || cancelled || data.fresh) return;
+        if (analyzingRef.current) return;
+        const attemptKey = `${versionKey}:${data.sig ?? `${featuresKey.length}:${coverageTick}`}`;
+        if (autoAnalyzedRef.current === attemptKey) return;
+        autoAnalyzedRef.current = attemptKey;
+        await analyzeWithAi({ silent: true });
+      } catch {
+        /* freshness is advisory — the Analyze button still works */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, versionKey, featuresKey, htmlScreenCount, coverageTick]);
 
   // Thumbnails: load HTML content for the visible version once per
   // version so each artifact row can render a scaled live preview.
@@ -2662,7 +2717,7 @@ export default function StitchPromptPage() {
                   )}
                   {features.length > 0 && uploads.length > 0 && (
                     <button
-                      onClick={analyzeWithAi}
+                      onClick={() => void analyzeWithAi()}
                       disabled={analyzing}
                       className="btn-secondary min-h-[40px] !px-4 !py-1.5 !text-sm"
                     >
