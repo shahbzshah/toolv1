@@ -269,11 +269,17 @@ export function checkConsistency(opts: {
         docs: ["MASTER_PROMPT", "API_SPEC"],
       });
     }
-    for (const r of onlyInApi) {
+    // Info/gap notes: one grouped note instead of one issue per resource.
+    // The master prompt summarises the API surface, so missing individual
+    // paths are informational and never block or trigger a Fix regeneration
+    // (2026-12-24: 7 endpoint info issues confused the audit + Fix button).
+    if (onlyInApi.length > 0) {
       issues.push({
         type: "endpoints",
         severity: "gap",
-        message: `/${r} endpoints are defined in API_SPEC but never mentioned in MASTER_PROMPT.`,
+        message: `Endpoints defined in API_SPEC but not mentioned in MASTER_PROMPT: ${onlyInApi
+          .map((r) => `/${r}`)
+          .join(", ")}. Informational — the master prompt summarises the API surface.`,
         docs: ["API_SPEC", "MASTER_PROMPT"],
       });
     }

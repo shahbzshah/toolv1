@@ -980,3 +980,55 @@ agrees with a SQLite lock). Full battery re-run — all ALL PASS.
 
 **Commit**: see git log (R4-T2).
 
+---
+
+## Round 4 — TASK 3: MASTER_PROMPT endpoint info issues (7) → one grouped info note (2026-12-24)
+
+**Root cause**
+- The endpoint-agreement check pushed one `gap` issue per API_SPEC resource missing from
+  MASTER_PROMPT (`/auth`, `/rest`, `/functions`, `/shops`, `/products`, `/stock_movements`, `/sync`
+  → 7 separate issues). They were info severity but cluttered the audit and sat in the same list
+  as errors, confusing the Fix path.
+
+**Fix**
+- `src/lib/consistency.ts` — all API_SPEC-only resources are reported as **one grouped `gap`
+  (info) note**: `Endpoints defined in API_SPEC but not mentioned in MASTER_PROMPT: /auth, /rest, …
+  Informational — the master prompt summarises the API surface.` It stays informational, so it
+  never blocks and never triggers a Fix regeneration (`fixKindsFor` reads blocking issues only).
+  `onlyInMaster` remains blocking — a real endpoint claimed by the master prompt with no API_SPEC
+  definition is a contradiction.
+- Audit, export preview and zip README all call the same `checkConsistency`, so the export
+  contradiction count and other-audit-notes list match the audit (one grouped info at most).
+
+**Files**: `src/lib/consistency.ts`, `scripts/audit-count-test.mjs`, `REPORTS.md`.
+
+**Tests**: `npx tsc --noEmit` exit 0. `audit-count-test` ALL PASS (new: grouped endpoint note
+present, no per-resource info loop, audit/export share `checkConsistency`). Full battery re-run —
+all ALL PASS.
+
+**Live-test steps for Ziggy**
+1. Duka Docs → Consistency audit: the 7 endpoint notes collapse into **1 grouped info** line
+   (or none when the master prompt mentions them). Fix now is no longer offered for that info note.
+2. Export page → contradiction count equals the audit; the grouped note appears under other audit
+   notes.
+
+**Commit**: see git log (R4-T3).
+
+---
+
+## Round 4 — final summary (2026-12-24)
+
+- Commits (main, pushed):
+  - R4-T1 — Audit Fix uses the doc-health repair ladder (compact + 16k + split long kinds), only
+    blocking-error docs regenerated (no info, no duplicate docs), per-doc failure isolation with
+    named results, audit re-checked at the end
+  - R4-T2 — Detector excuses SQLite as an on-device/local cache next to PostgreSQL (flags only
+    primary/cloud SQLite); speech-None lock excuses N/A / none / rejected / "no speech feature"
+    mentions and still flags genuine on-device STT proposals for Fix
+  - R4-T3 — MASTER_PROMPT endpoint info issues grouped into one informational (gap) note; never
+    blocks or triggers Fix; export matches the audit
+- No schema changes, no migrations, no UI redesign, no new features, no secrets.
+- Not verifiable from this machine (no prod DB / AI key): Ziggy retests Duka **Fix now** once —
+  only error docs regenerate, DATABASE_SCHEMA completes via split/16k ladder, any failure is named
+  per doc, audit re-checks at the end, docs stay 18/18, at most 1 grouped endpoint info note.
+

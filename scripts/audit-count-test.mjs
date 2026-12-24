@@ -102,7 +102,10 @@ const allOk = formatFixSummary([{ kind: "BRD", ok: true }]);
 check("8e all-success summary has no error line", allOk.error === null && allOk.text.includes("BRD"));
 check("8f none-succeeded summary is honest", formatFixSummary([{ kind: "BRD", ok: false, error: "boom" }]).text.includes("No documents were regenerated"));
 
-// 9. Fix path uses the repair ladder and survives a per-doc failure (R4-T1).
+// 9. Endpoint info grouped into ONE note; Fix path uses the repair ladder and
+//    survives a per-doc failure (R4-T1 / R4-T3).
+check("9a consistency groups API_SPEC-only endpoints into one info note", consistencySrc.includes("Endpoints defined in API_SPEC but not mentioned in MASTER_PROMPT: ${onlyInApi") && consistencySrc.includes('severity: "gap"'));
+check("9b no per-endpoint info issue loop remains", !consistencySrc.includes("`/${r} endpoints are defined in API_SPEC"));
 const docsPageSrc = readFileSync(new URL("../src/app/docs/[ideaId]/page.tsx", import.meta.url), "utf8");
 const exportPageSrc = readFileSync(new URL("../src/app/export/[ideaId]/page.tsx", import.meta.url), "utf8");
 const generateSrc = readFileSync(new URL("../src/app/api/docs/generate/route.ts", import.meta.url), "utf8");
