@@ -1,0 +1,213 @@
+/**
+ * Feature ↔ screen matching helpers — pure (no DB/network), used by
+ * /api/design/analyze-coverage and its tests.
+ *
+ * Why: the old coverage audit asked the model alone with a 900/4000-char text
+ * slice, so visible content was missed on lexical gaps ("expiry" vs
+ * "perishable", "local speech" vs "on-device"). Now each screen becomes a full
+ * evidence index (filename, title, headings, aria-label/alt/placeholder, full
+ * visible text) and a deterministic synonym matcher decides the obvious hits;
+ * the model only judges what is left, with the same full index.
+ */
+
+export type ScreenEvidence = {
+  filename: string;
+  title: string;
+  headings: string[];
+  labels: string[];
+  text: string;
+  /** Normalised lowercase blob: filename + title + headings + labels + text. */
+  haystack: string;
+};
+
+/** Per-screen visible text cap (was 900 in the first version, 4000 later). */
+export const SCREEN_TEXT_CAP = 12000;
+
+function normalize(input: string): string {
+  return String(input ?? "")
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function decodeEntities(s: string): string {
+  return s
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+}
+
+/** Build the full evidence index for one screen's HTML. */
+export function buildScreenEvidence(filename: string, html: string): ScreenEvidence {
+  const raw = String(html ?? "");
+  const title = decodeEntities(raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const headings: string[] = [];
+  for (const m of raw.matchAll(/<h([1-6])[^>]*>([\s\S]*?)<\/h\1>/gi)) {
+    const h = decodeEntities(m[2].replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
+    if (h) headings.push(h);
+  }
+  const labels: string[] = [];
+  for (const m of raw.matchAll(
+    /\b(?:aria-label|alt|placeholder|title)\s*=\s*"([^"]{1,160})"/gi
+  )) {
+    const v = decodeEntities(m[1]).replace(/\s+/g, " ").trim();
+    if (v && !labels.includes(v)) labels.push(v);
+  }
+  const bodyText = decodeEntities(
+    raw
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<svg[\s\S]*?<\/svg>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+  )
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, SCREEN_TEXT_CAP);
+  const haystack = normalize(
+    [filename, title, ...headings, ...labels, bodyText].join(" ")
+  );
+  return { filename, title, headings, labels, text: bodyText, haystack };
+}
+
+/** Full evidence block handed to the AI (and used by the matcher). */
+export function renderScreenEvidence(screen: ScreenEvidence): string {
+  return [
+    `--- Screen: ${screen.filename} ---`,
+    screen.title ? `Title: ${screen.title}` : "",
+    screen.headings.length ? `Headings: ${screen.headings.join(" | ")}` : "",
+    screen.labels.length ? `Labels/aria/placeholders: ${screen.labels.join(" | ")}` : "",
+    `Text: ${screen.text || "(no readable text in this file)"}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+type SynonymGroup = {
+  key: string;
+  /** Feature phrasing that activates the group. */
+  trigger: RegExp;
+  /** Surface forms that count as a hit in screen evidence (normalised). */
+  terms: string[];
+};
+
+const SYNONYM_GROUPS: SynonymGroup[] = [
+  {
+    key: "expiry",
+    trigger: /\b(expir\w*|perish\w*|best[- ]before|shelf[- ]life|spoilage?|stale stock)\b/i,
+    terms: ["expiry", "expires", "expiration", "expire", "perishable", "perishables", "best before", "use by", "shelf life", "spoilage", "stale", "due date", "old stock"],
+  },
+  {
+    key: "speech_local",
+    trigger: /\b(local speech|on[- ]device|offline speech|speech|voice|dictat\w*|whisper|talk to)\b/i,
+    terms: ["local speech", "on device", "offline speech", "whisper", "dictation", "dictate", "voice recognition", "speech to text", "voice input", "microphone", "voice command", "voice"],
+  },
+  {
+    key: "offline_db",
+    trigger: /\b(offline|local db|local database|local-first|no internet|airplane|without internet|local storage)\b/i,
+    terms: ["offline", "local db", "local database", "sqlite", "indexeddb", "local-first", "local first", "works offline", "no internet", "without internet", "local storage", "airplane mode"],
+  },
+  {
+    key: "multi_currency",
+    trigger: /\b(multi[- ]?currency|currenc\w*|exchange rate|fx|forex)\b/i,
+    terms: ["multi currency", "currency", "currencies", "exchange rate", "fx", "kes", "usd", "eur", "gbp", "currency switcher", "currency selector", "switch currency"],
+  },
+  {
+    key: "pin_biometric",
+    trigger: /\b(pin|biometric\w*|fingerprint|face id|passcode|secure unlock)\b/i,
+    terms: ["pin", "biometric", "biometrics", "fingerprint", "face id", "touch id", "passcode", "secure unlock", "unlock with"],
+  },
+  {
+    key: "alerts",
+    trigger: /\b(alert\w*|notif\w*|remind\w*|warning)\b/i,
+    terms: ["alert", "alerts", "notification", "notifications", "reminder", "reminders", "warning", "low stock", "bell"],
+  },
+];
+
+const STOPWORDS = new Set([
+  "the", "and", "for", "with", "that", "this", "from", "into", "your", "you", "are", "can",
+  "will", "have", "has", "its", "their", "them", "they", "when", "what", "which", "who",
+  "how", "all", "any", "each", "per", "via", "not", "but", "user", "users", "feature",
+  "features", "app", "apps", "screen", "screens", "ability", "allow", "allows", "able",
+]);
+
+/** Lowercase tokens of a feature (stopwords removed, 3+ chars). */
+export function featureTokens(feature: string): string[] {
+  return normalize(feature)
+    .split(" ")
+    .filter((t) => t.length >= 3 && !STOPWORDS.has(t));
+}
+
+/** Surface terms that count as hits for this feature (tokens + synonyms). */
+export function matchTermsForFeature(feature: string): { terms: string[]; groups: string[] } {
+  const terms = new Set<string>(featureTokens(feature));
+  const groups: string[] = [];
+  for (const g of SYNONYM_GROUPS) {
+    if (g.trigger.test(feature)) {
+      groups.push(g.key);
+      for (const t of g.terms) terms.add(t);
+    }
+  }
+  return { terms: [...terms], groups };
+}
+
+function termInHaystack(term: string, haystack: string): boolean {
+  const t = normalize(term);
+  if (!t) return false;
+  // Whole-word match so "pin" never hits "shipping".
+  return ` ${haystack} `.includes(` ${t} `);
+}
+
+export type DeterministicMatch = {
+  covered: boolean;
+  matchedFile: string | null;
+  matchedTerms: string[];
+  /** Terms that were searched — reported as evidence on a miss. */
+  searched: string[];
+  groups: string[];
+};
+
+/**
+ * Deterministic synonym match of one feature against the screen evidence.
+ * Covered when a feature token (4+ chars) hits, or a synonym group was
+ * triggered and at least one of its terms hits. Picks the screen with the most
+ * matched terms. Misses carry the exact terms that were searched.
+ */
+export function matchFeatureDeterministically(
+  feature: string,
+  screens: ScreenEvidence[]
+): DeterministicMatch {
+  const { terms, groups } = matchTermsForFeature(feature);
+  const tokens = featureTokens(feature);
+  const searched = terms;
+
+  let best: { file: string; matched: string[] } | null = null;
+  for (const screen of screens) {
+    const matched = terms.filter((t) => termInHaystack(t, screen.haystack));
+    if (matched.length === 0) continue;
+    const tokenHit = matched.some((m) => tokens.includes(m) && m.length >= 4);
+    const groupHit = groups.length > 0 && matched.length >= 1;
+    if (!tokenHit && !groupHit) continue;
+    if (!best || matched.length > best.matched.length) {
+      best = { file: screen.filename, matched };
+    }
+  }
+  if (!best) {
+    return { covered: false, matchedFile: null, matchedTerms: [], searched, groups };
+  }
+  return {
+    covered: true,
+    matchedFile: best.file,
+    matchedTerms: best.matched.slice(0, 5),
+    searched,
+    groups,
+  };
+}

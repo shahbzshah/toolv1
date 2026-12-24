@@ -237,6 +237,55 @@ One section per task: root cause, files changed, commit, tests, live-test steps 
 
 **Commit**: see git log (T5 commit).
 
+---
+
+## TASK 6 — Coverage matcher + lint leftovers (2026-12-24)
+
+**Root cause**
+- `/api/design/analyze-coverage` cut each screen's text at 4000 chars, stripped every attribute
+  (losing `aria-label`, `alt`, `placeholder`, `<title>`), sent no synonym guidance and relied entirely
+  on the model — misses like expiry/perishable or on-device/Whisper were lexical gaps.
+- Lint `button-without-name` was a real finding, but `buildLintFixPrompt` grouped by
+  `severity|ruleId|suggestion`, named only screens (never the buttons) and its suggestion allowed
+  "visible text OR aria-label OR title"; the fix prompt was sent once with no re-lint verification.
+
+**Fix**
+- `src/lib/coverage-match.ts` (new, pure): `buildScreenEvidence()` — full evidence index per screen
+  (filename, `<title>`, h1–h6 headings, aria-label/alt/placeholder/title values, full visible text
+  with a 12000-char cap); `renderScreenEvidence()`; synonym groups (expiry/perishable, local
+  speech/on-device/Whisper/dictation, offline/local DB/SQLite, multi-currency/FX/KES/USD,
+  PIN/biometric/fingerprint, alerts) + `matchFeatureDeterministically()` (whole-word matching so
+  "pin" never hits "shipping"; misses carry every term searched).
+- `src/app/api/design/analyze-coverage/route.ts`: deterministic synonym pass first (covered hits need
+  no model and cite the matched terms + file); only the remaining features go to the AI with the
+  full evidence index and the already-searched terms; every AI miss appends its searched-terms
+  evidence; response items now carry `evidence` + `source` ("local" | "ai").
+- `src/lib/design-lint.ts`: `sectionAt()` (nearest heading); `button-without-name` findings include
+  the section in the message, the exact button snippet, and a suggestion that REQUIRES
+  `aria-label="<action>"` (title alone no longer accepted).
+- `src/app/stitch/[projectId]/[ideaId]/page.tsx`: `buildLintFixPrompt` lists each unnamed button
+  individually (screen, line, section, exact `<button>` snippet) with the aria-label requirement;
+  other rules still grouped. `sendLintFixesToStitch` re-runs lint after the import and retries ONCE
+  with only the remaining unnamed buttons when the count did not improve.
+
+**Files**: `src/lib/coverage-match.ts` (new), `src/app/api/design/analyze-coverage/route.ts`,
+`src/lib/design-lint.ts`, `src/app/stitch/[projectId]/[ideaId]/page.tsx`,
+`scripts/coverage-match-test.mjs` (new), `package.json`.
+
+**Tests**: `npx tsc --noEmit` (exit 0); `node scripts/coverage-match-test.mjs` 22/22 pass;
+`design-pilot-test` 26/26, `stitch-merge-test` 46/46 still pass.
+
+**Commit**: see git log (T6 commit).
+
+**Live-test steps for Ziggy**
+1. Duka Stock Alert: Analyze with AI → expiry/perishable feature covered (matched "expiry"/"best
+   before" in the stock screen); coverage reaches 8/8.
+2. Dardo: local speech covered via on-device/Whisper/dictation; coverage 8/8. Any remaining miss
+   shows "Searched: …" in its reason.
+3. Dardo lint fix: "Send lint fixes to Stitch" names every unnamed button; after import lint
+   re-runs automatically and retries once if any button is still unnamed.
+
+
 **Live-test steps for Ziggy**
 1. Fresh Send to Stitch (auto): UI shows "Stitch is developing screens… X of Y imported" and keeps
    updating without clicking Sync; all prompted screens land in one go.

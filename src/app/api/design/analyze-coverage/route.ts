@@ -5,6 +5,11 @@ import { chatJson } from "@/lib/ai";
 import { checkAiAccess } from "@/lib/ai-quota";
 import { logAiUsage, estimateTokens } from "@/lib/usage";
 import { resolveUploadContents } from "@/lib/upload-content";
+import {
+  buildScreenEvidence,
+  matchFeatureDeterministically,
+  renderScreenEvidence,
+} from "@/lib/coverage-match";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -99,103 +104,114 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: aiGate.error }, { status: aiGate.status });
   }
 
-  // Build a compact summary of each upload: filename + extracted visible text.
-  // Strip HTML tags, scripts, and styles — the AI needs to see what the UI
-  // SAYS (buttons, headings, labels), not the markup. Kept to 4000 chars
-  // per screen: the old 900-char cut hid real content — on the long
-  // Settings screen the notification toggle sits at offset ~1800, the
-  // export buttons at ~2700 and crash reporting at ~3200, so the AI
-  // kept reporting them missing even after the fixed design was uploaded.
-  // A whole version's screens total ~14k chars, so full text stays cheap.
-  function extractVisibleText(html: string): string {
-    return html
-      .replace(/<script[\s\S]*?<\/script>/gi, " ")
-      .replace(/<style[\s\S]*?<\/style>/gi, " ")
-      .replace(/<[^>]+>/g, " ")
-      .replace(/&nbsp;/g, " ")
-      .replace(/&amp;/g, "&")
-      .replace(/&lt;/g, "<")
-      .replace(/&gt;/g, ">")
-      .replace(/&quot;/g, '"')
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 4000);
-  }
+  // Full evidence index per screen: filename, <title>, headings, aria-label /
+  // alt / placeholder values and the FULL visible text (12k cap per screen —
+  // the old 900/4000-char cuts hid real content deep in long screens).
+  const screens = uploads.map((u) => buildScreenEvidence(u.filename, u.content || ""));
+  const screensSummary = screens.map(renderScreenEvidence).join("\n\n");
 
-  const screensSummary = uploads
-    .map((u, i) => {
-      const text = extractVisibleText(u.content || "");
-      return `--- Screen ${i + 1}: ${u.filename} ---\n${text || "(no readable text in this file)"}`;
-    })
-    .join("\n\n");
+  // Deterministic synonym pass first (expiry/perishable, local speech/on-device,
+  // offline/local DB, multi-currency, PIN/biometric…): the obvious hits need
+  // no model, and every miss carries the exact terms that were searched.
+  const deterministic = features.map((feature) =>
+    matchFeatureDeterministically(feature, screens)
+  );
+  const aiIndexes = features
+    .map((_, i) => i)
+    .filter((i) => !deterministic[i].covered);
 
-  const buildPrompt = (chunk: string[], offset: number) => `You are analyzing a mobile app UI design against its feature requirements.
+  const buildPrompt = (chunk: string[], searched: string[]) => `You are analyzing a UI design against its feature requirements.
 
 APP: ${idea.title}
 
 FEATURES (each must be checked):
-${chunk.map((f, i) => `${offset + i + 1}. ${f}`).join("\n")}
+${chunk.map((f, i) => `${i + 1}. ${f}`).join("\n")}
 
-UPLOADED SCREENS:
+UPLOADED SCREENS (full evidence: filename, title, headings, aria-label/alt/placeholder labels, and text):
 ${screensSummary}
 
-For EACH feature above, determine whether the uploaded UI screens actually implement it. A feature is "covered" if any screen shows UI for it — buttons, forms, lists, charts, settings, headings, or labels that would let a user accomplish that feature. The screen filenames also hint at their purpose (e.g. "water-tracking.html" is about water tracking).
+The deterministic synonym matcher already searched for: ${searched.join(", ") || "(no extra terms)"} — and found nothing for the features above.
 
-Be generous with semantic matching: if a screen's text mentions the concept (e.g. "daily goal", "hydration", "ml"), it covers "customizable daily water intake goals". Only mark NOT covered if no screen has any related UI or text at all.
+For EACH feature above, determine whether the uploaded UI screens actually implement it. A feature is "covered" if any screen shows UI for it — buttons, forms, lists, charts, settings, headings, or labels that would let a user accomplish that feature. Filenames, titles, headings and aria-labels count as evidence.
+
+Be generous with semantic matching: if a screen's text mentions the concept (e.g. "daily goal", "hydration", "ml"), it covers "customizable daily water intake goals". A feature may be "not covered" ONLY when no screen has any related UI, text, heading, label or filename — when not covered, your reason MUST cite the strongest related thing you found on the screens (or state "nothing related found").
 
 Respond with ONLY a JSON array, one object per feature, in the same order:
-[{"covered": true/false, "matchedFile": "filename or null", "reason": "one sentence explaining why"}]
+[{"covered": true/false, "matchedFile": "filename or null", "reason": "one sentence explaining why, naming the screen and the visible text/heading you relied on"}]
 
 No other text.`;
 
   try {
-    // One call for all 12 features regularly ran past the 45s limit — the
-    // model is slow, and the whole answer (12 objects) takes the longest
-    // to generate. Split into halves run in parallel: each call writes
-    // half the answer, so the wall time is roughly one half-call.
-    // Race the combined work against a 45s timeout — Vercel's gateway
-    // times out at 60s, so we fail fast with a clear message instead of
-    // a bare 504.
-    const CHUNK = 6;
-    const chunks: string[][] = [];
-    for (let i = 0; i < features.length; i += CHUNK) {
-      chunks.push(features.slice(i, i + CHUNK));
-    }
-    const aiWork = Promise.all(
-      chunks.map((chunk, ci) =>
-        chatJson<{ covered: boolean; matchedFile: string | null; reason: string }[]>(
-          [{ role: "user", content: buildPrompt(chunk, ci * CHUNK) }],
-          { temperature: 0.1, maxTokens: 2000, userId: auth.user.id }
-        )
-      )
-    ).then((parts) => parts.flat());
+    type AiVerdict = { covered: boolean; matchedFile: string | null; reason: string };
+    const aiByIndex = new Map<number, AiVerdict>();
+    const aiWork = (async () => {
+      if (aiIndexes.length === 0) return;
+      // The model is slow: split the remaining features in chunks of 6 and
+      // run them in parallel (wall time ≈ one chunk).
+      const CHUNK = 6;
+      const chunks: number[][] = [];
+      for (let i = 0; i < aiIndexes.length; i += CHUNK) {
+        chunks.push(aiIndexes.slice(i, i + CHUNK));
+      }
+      const parts = await Promise.all(
+        chunks.map((indexes) => {
+          const chunk = indexes.map((i) => features[i]);
+          const searched = [...new Set(indexes.flatMap((i) => deterministic[i].searched))].slice(0, 24);
+          return chatJson<AiVerdict[]>(
+            [{ role: "user", content: buildPrompt(chunk, searched) }],
+            { temperature: 0.1, maxTokens: 2000, userId: auth.user.id }
+          ).then((verdicts) => ({ indexes, verdicts }));
+        })
+      );
+      for (const { indexes, verdicts } of parts) {
+        if (!Array.isArray(verdicts) || verdicts.length !== indexes.length) {
+          throw new Error("AI returned an unexpected shape.");
+        }
+        indexes.forEach((featureIndex, j) => aiByIndex.set(featureIndex, verdicts[j]));
+      }
+    })();
     const timeoutPromise = new Promise<never>((_, reject) =>
       setTimeout(() => reject(new Error("AI analysis timed out after 45 seconds. Try again — it may work on retry.")), 45_000)
     );
-    const results = await Promise.race([aiWork, timeoutPromise]);
+    await Promise.race([aiWork, timeoutPromise]);
 
-    if (!Array.isArray(results) || results.length !== features.length) {
-      throw new Error("AI returned an unexpected shape.");
-    }
+    const results = features.map((feature, i) => {
+      const det = deterministic[i];
+      if (det.covered) {
+        return {
+          feature,
+          covered: true,
+          matchedFile: det.matchedFile,
+          reason: `Matched ${det.matchedTerms.map((t) => `"${t}"`).join(", ")} in ${
+            det.matchedFile ?? "the screens"
+          }.`,
+          evidence: `terms searched: ${det.searched.slice(0, 16).join(", ")}`,
+          source: "local" as const,
+        };
+      }
+      const ai = aiByIndex.get(i);
+      const searchedNote = `Searched: ${det.searched.slice(0, 16).join(", ") || "feature keywords"}`;
+      return {
+        feature,
+        covered: !!ai?.covered,
+        matchedFile: ai?.matchedFile || null,
+        reason: `${ai?.reason || (ai ? "Not found on the screens." : "Not analyzed.")} (${searchedNote})`,
+        evidence: `terms searched: ${det.searched.slice(0, 16).join(", ")}`,
+        source: "ai" as const,
+      };
+    });
 
     await logAiUsage({
       userId: auth.user.id,
       projectId,
       kind: "design-coverage-analysis",
-      // Two prompts now (one per half); estimate from the screens summary
-      // plus the feature list rather than a single prompt variable.
-      tokensIn: estimateTokens(screensSummary.length + features.join(" ").length),
-      tokensOut: estimateTokens(JSON.stringify(results).length),
+      tokensIn: estimateTokens(
+        screensSummary.length + features.join(" ").length
+      ),
+      tokensOut: estimateTokens(JSON.stringify(results.map((r) => r.reason)).length),
     });
 
-    return NextResponse.json({
-      results: features.map((feature, i) => ({
-        feature,
-        covered: !!results[i]?.covered,
-        matchedFile: results[i]?.matchedFile || null,
-        reason: results[i]?.reason || "",
-      })),
-    });
+    return NextResponse.json({ results });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Analysis failed";
     return NextResponse.json({ error: message }, { status: 500 });

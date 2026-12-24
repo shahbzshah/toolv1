@@ -1230,14 +1230,28 @@ export default function StitchPromptPage() {
    * so the same issue repeated across screens is sent once with every screen
    * it affects.
    */
+  /** One line per unnamed button — names the exact screen, section and element. */
+  function buttonFixLines(
+    findings: { file: string; snippet?: string; message: string; line?: number }[]
+  ): string[] {
+    return findings.map((f, i) => {
+      const name = f.file.split(/[\\/]/).pop()?.replace(/\.html?$/i, "") || f.file;
+      const snippet = (f.snippet ?? "").replace(/\s+/g, " ").slice(0, 140);
+      const where = f.line ? `, line ${f.line}` : "";
+      return `  ${i + 1}. Screen "${name}"${where}: ${f.message} Exact button: \`${snippet}\` — add aria-label="<action>" to that <button>.`;
+    });
+  }
+
   function buildLintFixPrompt(): string {
     const findings = lintReport?.findings ?? [];
     if (findings.length === 0) return "";
+    const buttonFindings = findings.filter((f) => f.ruleId === "button-without-name");
+    const others = findings.filter((f) => f.ruleId !== "button-without-name");
     const groups = new Map<
       string,
       { severity: string; message: string; suggestion: string; files: Set<string> }
     >();
-    for (const f of findings) {
+    for (const f of others) {
       const key = `${f.severity}|${f.ruleId}|${f.suggestion}`;
       const name = f.file.split(/[\\/]/).pop()?.replace(/\.html?$/i, "") || f.file;
       let g = groups.get(key);
@@ -1250,13 +1264,27 @@ export default function StitchPromptPage() {
     const all = Array.from(groups.values());
     const lines = [
       "Fix these design-quality issues found by local lint on the current screens:",
-      ...all.slice(0, 20).map(
-        (g, i) =>
-          `${i + 1}. [${g.severity}] ${g.message} ${g.suggestion} (screen${g.files.size === 1 ? "" : "s"}: ${Array.from(g.files).join(", ")})`
-      ),
     ];
-    if (all.length > 20) {
-      const more = all.length - 20;
+    let n = 0;
+    if (buttonFindings.length > 0) {
+      lines.push(
+        "",
+        `Unnamed icon buttons (${buttonFindings.length}) — fix EACH button listed below. Every one MUST get aria-label="<the action it performs>" (or visible text) on the exact <button> element:`
+      );
+      for (const line of buttonFixLines(buttonFindings.slice(0, 20))) lines.push(line);
+      n += Math.min(buttonFindings.length, 20);
+      if (buttonFindings.length > 20) {
+        lines.push(`  (${buttonFindings.length - 20} more unnamed buttons — fix these listed ones first.)`);
+      }
+    }
+    for (const g of all.slice(0, Math.max(0, 20 - n))) {
+      n += 1;
+      lines.push(
+        `${n}. [${g.severity}] ${g.message} ${g.suggestion} (screen${g.files.size === 1 ? "" : "s"}: ${Array.from(g.files).join(", ")})`
+      );
+    }
+    if (buttonFindings.length + all.length > 20) {
+      const more = buttonFindings.length + all.length - 20;
       lines.push(`(${more} more lint issue${more === 1 ? "" : "s"} below this cutoff — fix these first.)`);
     }
     lines.push(
@@ -1278,10 +1306,43 @@ export default function StitchPromptPage() {
     }
   }
 
+  /** Retry prompt listing ONLY the buttons still missing an accessible name. */
+  function buildButtonRetryPrompt(
+    remaining: { file: string; snippet?: string; message: string; line?: number }[]
+  ): string {
+    if (remaining.length === 0) return "";
+    return [
+      "The previous fix did not add accessible names to these icon buttons. Fix ONLY these buttons (same screens, edit in place):",
+      ...buttonFixLines(remaining.slice(0, 20)),
+      'Each listed <button> MUST contain aria-label="<the action it performs>" directly on the button element.',
+    ].join("\n");
+  }
+
   async function sendLintFixesToStitch() {
+    const before = (lintReport?.findings ?? []).filter(
+      (f) => f.ruleId === "button-without-name"
+    );
     const block = buildLintFixPrompt();
     if (!block) return;
     await runAutoGenerate(block);
+    // Verify applied by re-linting the imported screens; if unnamed buttons
+    // are still there, retry ONCE naming only the remaining buttons.
+    const afterReport = await loadLint();
+    if (!afterReport) return;
+    const remaining = afterReport.findings.filter(
+      (f) => f.ruleId === "button-without-name"
+    );
+    if (before.length > 0 && remaining.length >= before.length) {
+      const retry = buildButtonRetryPrompt(remaining);
+      if (retry) {
+        toast(
+          `Lint still found ${remaining.length} unnamed button${remaining.length === 1 ? "" : "s"} — retrying once with those exact buttons.`,
+          "info"
+        );
+        await runAutoGenerate(retry);
+        await loadLint();
+      }
+    }
   }
 
   async function checkLintApplied() {

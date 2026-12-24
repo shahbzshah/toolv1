@@ -106,6 +106,16 @@ function snippetAt(content: string, index: number, len = 120): string {
   return content.slice(Math.max(0, index - 12), index + len).replace(/\s+/g, " ").trim();
 }
 
+/** Nearest heading before an index — names the button's section in the fix prompt. */
+export function sectionAt(content: string, index: number): string {
+  const before = content.slice(0, Math.max(0, index));
+  const matches = [...before.matchAll(/<h([1-6])[^>]*>([\s\S]*?)<\/h\1>/gi)];
+  const last = matches[matches.length - 1];
+  if (!last) return "";
+  const text = stripTags(last[2] ?? "").slice(0, 60);
+  return text;
+}
+
 function getAttr(tag: string, name: string): string | null {
   const m = tag.match(new RegExp(`(?:^|\\s)${name}\\s*=\\s*(["'])([\\s\\S]*?)\\1`, "i"));
   return m ? m[2] : null;
@@ -251,13 +261,17 @@ function lintOne(file: LintFileInput): LintFinding[] {
       if (/aria-label|aria-labelledby|title\s*=/i.test(attrs)) continue;
       if (stripTags(inner)) continue;
       if (/<img[^>]*alt\s*=\s*["'][^"']+/i.test(inner)) continue;
+      const section = sectionAt(content, m.index ?? 0);
       findings.push({
         severity: "floor",
         ruleId: "button-without-name",
-        message: "Icon-only button has no text or accessible name.",
+        message: `Icon-only button has no text or accessible name${
+          section ? ` (in the "${section}" section)` : ""
+        }.`,
         file: file.filename,
         line: lineAt(content, m.index ?? 0),
-        suggestion: "Add visible text, an aria-label, or a title describing the action.",
+        suggestion:
+          'REQUIRED: add aria-label="<the action this button performs>" to THIS <button> element (visible text inside it also works; a title alone is not enough).',
         snippet: snippetAt(content, m.index ?? 0),
       });
     }
