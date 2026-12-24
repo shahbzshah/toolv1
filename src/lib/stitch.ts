@@ -3,6 +3,7 @@ import { Stitch, StitchToolClient } from "@google/stitch-sdk";
 import { prisma } from "@/lib/db";
 import { decryptValue, encryptValue } from "@/lib/settings";
 import { inlineHtmlAssets, trimHtmlForStorage } from "@/lib/design-worker";
+import { addMissingImgAlt } from "@/lib/img-alt";
 import { resolveUploadContents } from "@/lib/upload-content";
 import {
   StitchLinkUnavailableError,
@@ -232,7 +233,7 @@ async function downloadScreens(
         filename: screenTitle(screen, html, indexOffset + i),
         // getHtml() returns a download URL; the worker fetches it with the
         // API key and inlines the assets into one self-contained document.
-        html: (await inlineHtmlAssets(html, apiKey)).replace(/<img\b(?![^>]*\balt\s*=)[^>]*>/gi, m => m.replace(/\/?>$/, a => ` alt=""${a}`)),
+        html: addMissingImgAlt(await inlineHtmlAssets(html, apiKey)),
       });
     } catch (err) {
       console.warn("[stitch] screen html fetch failed:", err);

@@ -6,6 +6,8 @@
  * external services. Ambiguous heuristics are warnings, not hard failures.
  */
 
+import { findImgTags } from "./img-alt.ts";
+
 export type LintSeverity = "floor" | "reflex" | "finish";
 
 export type LintFileInput = {
@@ -105,12 +107,12 @@ function snippetAt(content: string, index: number, len = 120): string {
 }
 
 function getAttr(tag: string, name: string): string | null {
-  const m = tag.match(new RegExp(`\\b${name}\\s*=\\s*(["'])([\\s\\S]*?)\\1`, "i"));
+  const m = tag.match(new RegExp(`(?:^|\\s)${name}\\s*=\\s*(["'])([\\s\\S]*?)\\1`, "i"));
   return m ? m[2] : null;
 }
 
 function hasAttr(tag: string, name: string): boolean {
-  return new RegExp(`\\b${name}(?:\\s*=|\\s|>|$)`, "i").test(tag);
+  return new RegExp(`(?:^|\\s)${name}(?:\\s*=|\\s|>|$)`, "i").test(tag);
 }
 
 function parseDeclarations(block: string): {
@@ -202,9 +204,8 @@ function lintOne(file: LintFileInput): LintFinding[] {
     }
 
     // --- Images / labels / buttons ---------------------------------------
-    for (const m of content.matchAll(/<img\b[^>]*>/gi)) {
-      const tag = m[0];
-      if (!hasAttr(tag, "alt")) {
+    for (const m of findImgTags(content)) {
+      if (!m.hasAlt) {
         findings.push({
           severity: "floor",
           ruleId: "image-missing-alt",

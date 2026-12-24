@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
 import { lintDesignFiles } from "@/lib/design-lint";
 import { resolveUploadContents } from "@/lib/upload-content";
+import { addMissingImgAlt } from "@/lib/img-alt";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -41,7 +42,7 @@ export async function GET(req: Request) {
     : uploads;
   const files = batchUploads.slice(0, 16).map((u) => ({
     filename: u.filename,
-    content: (u.content ?? "").replace(/<img\b(?![^>]*\balt\s*=)[^>]*>/gi, m => m.replace(/\/?>$/, a => ` alt=""${a}`)),
+    content: addMissingImgAlt(u.content ?? ""),
   }));
   const report = lintDesignFiles(files);
   return NextResponse.json({

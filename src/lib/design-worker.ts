@@ -12,6 +12,8 @@
  * on preview fetch for older uploads.
  */
 
+import { addMissingImgAlt } from "./img-alt.ts";
+
 export const WORKER_MARKER = "<!--design-worker:assets-inlined-->";
 
 const CSS_MAX_BYTES = 500_000;
@@ -158,7 +160,7 @@ export function trimHtmlForStorage(html: string, max: number): string {
  */
 export async function inlineHtmlAssets(html: string, apiKey?: string): Promise<string> {
   if (!html) return html;
-  if (html.includes(WORKER_MARKER)) return html.replace(/<img\b(?![^>]*\balt\s*=)[^>]*>/gi, m => m.replace(/\/?>$/, a => ` alt=""${a}`));
+  if (html.includes(WORKER_MARKER)) return addMissingImgAlt(html);
   const resolved = await resolveHtmlContent(html, apiKey);
   // Still a bare URL (fetch failed / blocked): return unchanged and do NOT
   // mark it, so the backfill can retry once Stitch serves the file.
@@ -195,7 +197,7 @@ export async function inlineHtmlAssets(html: string, apiKey?: string): Promise<s
       out = out.split(src).join(dataUri);
     }
 
-    out = out.replace(/<img\b(?![^>]*\balt\s*=)[^>]*>/gi, m => m.replace(/\/?>$/, a => ` alt=""${a}`));
+    out = addMissingImgAlt(out);
     out = out.includes("</body>")
       ? out.replace(/<\/body>/i, `${WORKER_MARKER}</body>`)
       : `${out}${WORKER_MARKER}`;
