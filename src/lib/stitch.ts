@@ -495,13 +495,22 @@ async function editExistingScreens(
   // a readable canvas, the listed screens are deduped by title.
   const canvas = await readCanvasInstances(apiKey, stitchProjectId);
   const screens: StitchScreenSummary[] = existing.map((s) => {
-    const data = s.data as { name?: unknown; title?: unknown } | undefined;
+    const data = s.data as { id?: unknown; name?: unknown; title?: unknown } | undefined;
     return {
-      id: s.screenId || s.id || "",
+      id:
+        s.screenId ||
+        s.id ||
+        (typeof data?.id === "string" ? data.id : "") ||
+        (typeof data?.name === "string" ? data.name : ""),
       name: typeof data?.name === "string" ? data.name : undefined,
       title: typeof data?.title === "string" ? data.title : undefined,
     };
   });
+  console.info(
+    `[stitch] edit check project=${stitchProjectId} listed=${existing.length} canvas=${
+      canvas === null ? "unreadable" : canvas.length
+    } screenIds=${screens.filter((s) => screenRefId(s.id || s.name)).length}`
+  );
   const { selectedIds: ids, titlesById } = pickCanonicalScreenIds({
     instances: canvas ?? [],
     screens,

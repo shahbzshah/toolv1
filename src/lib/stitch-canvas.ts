@@ -74,7 +74,7 @@ export function pickCanonicalScreenIds(args: {
 }): { selectedIds: string[]; titlesById: Map<string, string> } {
   const titlesById = new Map<string, string>();
   for (const s of args.screens) {
-    const id = screenRefId(s.id ?? s.name);
+    const id = screenRefId(s.id || s.name);
     if (id) titlesById.set(id, typeof s.title === "string" ? s.title : "");
   }
   // Canvas instance labels fill titles missing from list_screens.
@@ -99,7 +99,7 @@ export function pickCanonicalScreenIds(args: {
   // Canvas unreadable/empty: fall back to the listed screens, same dedupe.
   if (selectedIds.length === 0) {
     for (const s of args.screens) {
-      const id = screenRefId(s.id ?? s.name);
+      const id = screenRefId(s.id || s.name);
       if (!id) continue;
       const key = canvasGroupKey(id, "", titlesById);
       if (seen.has(key)) continue;
@@ -140,7 +140,7 @@ export function planCanvasRetarget(args: {
   const { projectId, instances } = args;
   const selected = new Set(args.selectedIds.map(screenRefId).filter(Boolean));
   const revs = args.revisions
-    .map((r) => ({ id: screenRefId(r.id ?? r.name), key: screenTitleKey(r.title) }))
+    .map((r) => ({ id: screenRefId(r.id || r.name), key: screenTitleKey(r.title) }))
     .filter((r) => !!r.id);
   const nothing: CanvasRetargetPlan = {
     instances,
