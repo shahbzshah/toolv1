@@ -1046,6 +1046,7 @@ export default function StitchPromptPage() {
         updated?: number;
         kept?: number;
         noScreens?: boolean;
+        canvasDedupe?: { collapsed: number; canvas: number; ok: boolean };
         developing?: boolean;
         progress?: StitchProgress;
       };
