@@ -143,7 +143,15 @@ export function pickPaletteEngine(input: PaletteInput): EngineResult {
       }
     }
     const best = manual ?? (near.length > 0 ? near[hash % near.length] : shortlist[0]);
-    const candidates = near.slice(0, 6).map((p) => ({
+    // Dark palettes outscore light, so an unfiltered top-6 is all dark.
+    // Balance modes when none forced; strict filter when forced.
+    const candidatePool = input.mode
+      ? distinct.filter((p) => p.mode === input.mode)
+      : [
+          ...distinct.filter((p) => p.mode === "dark").slice(0, 3),
+          ...distinct.filter((p) => p.mode === "light").slice(0, 3),
+        ];
+    const candidates = (candidatePool.length ? candidatePool : near).slice(0, 6).map((p) => ({
       palette: { ...(toLegacyPalette(p) as Palette), fits: [] },
       tokens: p.tokens as Record<string, string>,
       score: p.score as number,
