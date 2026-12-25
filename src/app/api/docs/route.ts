@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
-import { DOC_KINDS } from "@/lib/constants";
+import { DOC_KINDS, applicableKinds, toIdeaLike } from "@/lib/constants";
 import { saveDocWithSnapshot } from "@/lib/docgen";
 import { repairProjectDefaults } from "@/lib/project-repair";
 
@@ -27,7 +27,13 @@ export async function GET(req: Request) {
   // C5: verify the idea belongs to this user — cross-user access 404s.
   const idea = await prisma.idea.findFirst({
     where: { id: ideaId, project: { userId: auth.user.id } },
-    select: { id: true },
+    select: {
+      id: true,
+      title: true,
+      pitch: true,
+      features: true,
+      project: { select: { category: true } },
+    },
   });
   if (!idea) {
     return NextResponse.json({ error: "Idea not found." }, { status: 404 });
@@ -40,7 +46,12 @@ export async function GET(req: Request) {
     where: { ideaId },
     select: { id: true, ideaId: true, kind: true, content: true, updatedAt: true },
   });
-  return NextResponse.json({ docs });
+  // One applicable-kinds set everywhere: the docs page gets the exact
+  // denominator with the docs response (never falls back to all 19 kinds).
+  const applicable = applicableKinds(toIdeaLike(idea, idea.project)).map(
+    (d) => d.kind
+  );
+  return NextResponse.json({ docs, applicableKinds: applicable });
 }
 
 /**

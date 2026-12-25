@@ -453,6 +453,9 @@ export default function DocsPage() {
       }
       const docsData = await docsRes.json();
       if (docsRes.ok) {
+        if (Array.isArray(docsData.applicableKinds)) {
+          setApplicableKindSet(new Set(docsData.applicableKinds));
+        }
         const map: Record<string, string> = {};
         const meta: Record<string, string> = {};
         const ids: Record<string, string> = {};

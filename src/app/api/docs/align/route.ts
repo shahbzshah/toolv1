@@ -3,7 +3,7 @@ import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
 import { checkAiAccess } from "@/lib/ai-quota";
 import { generateDocForIdea, STACK_SENSITIVE_KINDS } from "@/lib/docgen";
-import { applicableKinds } from "@/lib/constants";
+import { applicableKinds, toIdeaLike } from "@/lib/constants";
 import { AIConfigError } from "@/lib/ai";
 
 export const runtime = "nodejs";
@@ -54,20 +54,11 @@ export async function POST(req: Request) {
     }
 
     // Only align kinds that apply to this idea — a habit tracker must not
-    // gain an irrelevant voice/sync spec from the align pass.
-    let features: string[] = [];
-    try {
-      const parsed = JSON.parse(idea.features);
-      if (Array.isArray(parsed)) features = parsed.map(String);
-    } catch {
-      // leave empty
-    }
-    const applicable = applicableKinds({
-      title: idea.title,
-      pitch: idea.pitch,
-      features,
-      category: idea.project.category,
-    }).map((d) => d.kind);
+    // gain an irrelevant voice/sync spec from the align pass. Same shared
+    // applicable-kinds set as Docs page/audit/pack/export.
+    const applicable = applicableKinds(toIdeaLike(idea, idea.project)).map(
+      (d) => d.kind
+    );
     // A requested kind narrows the pass to that one document (see header).
     const requestedKind = String(body?.kind ?? "");
     const candidates = requestedKind

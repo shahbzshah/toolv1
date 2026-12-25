@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import Link from "next/link";
 import type { Metadata } from "next";
 import { prisma } from "@/lib/db";
-import { DOC_KINDS } from "@/lib/constants";
+import { DOC_KINDS, applicableKinds, toIdeaLike } from "@/lib/constants";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -140,6 +140,8 @@ type ShareData = {
     monetization: string | null;
   } | null;
   docs: { kind: string; title: string; label: string; content: string }[];
+  applicableReady: number;
+  applicableTotal: number;
 };
 
 async function loadShare(token: string): Promise<ShareData | null> {
@@ -150,6 +152,7 @@ async function loadShare(token: string): Promise<ShareData | null> {
         select: {
           id: true,
           name: true,
+          category: true,
           ideas: {
             where: { status: "approved" },
             orderBy: { updatedAt: "desc" },
@@ -209,6 +212,19 @@ async function loadShare(token: string): Promise<ShareData | null> {
     }
   }
 
+  const applicableSet = new Set(
+    idea
+      ? applicableKinds(
+          toIdeaLike(
+            { title: idea.title, pitch: idea.pitch, features: idea.features },
+            { category: record.project.category }
+          )
+        ).map((d) => d.kind)
+      : []
+  );
+  const applicableTotal = applicableSet.size;
+  const applicableReady = docs.filter((d) => applicableSet.has(d.kind)).length;
+
   return {
     projectName: record.project.name,
     idea: idea
@@ -221,6 +237,8 @@ async function loadShare(token: string): Promise<ShareData | null> {
         }
       : null,
     docs,
+    applicableReady,
+    applicableTotal,
   };
 }
 
@@ -247,7 +265,7 @@ export default async function SharePage({
   const data = await loadShare(token);
   if (!data) notFound();
 
-  const { projectName, idea, docs } = data;
+  const { projectName, idea, docs, applicableReady, applicableTotal } = data;
 
   return (
     <div id="top" className="mx-auto max-w-[1200px] px-4 py-10 md:px-6 md:py-16">
@@ -370,7 +388,7 @@ export default async function SharePage({
           </p>
           {docs.length > 0 && (
             <p className="font-mono text-xs text-muted-foreground">
-              {docs.length} / {DOC_KINDS.length} kinds
+              {applicableReady} / {applicableTotal} required kinds
             </p>
           )}
         </div>

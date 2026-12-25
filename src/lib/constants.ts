@@ -261,11 +261,23 @@ export type IdeaLike = {
 };
 
 function ideaText(idea: IdeaLike): string {
-  const features = Array.isArray(idea.features)
-    ? idea.features.join(" ")
-    : typeof idea.features === "string"
-      ? idea.features
-      : "";
+  // Stored Idea.features is a JSON string, while some callers pass a parsed
+  // array. Normalize both to the same space-joined text so every surface
+  // (Docs page, audit, Finish pack, export, pipeline) computes the exact same
+  // applicable-kinds denominator.
+  let features = "";
+  if (Array.isArray(idea.features)) {
+    features = idea.features.join(" ");
+  } else if (typeof idea.features === "string" && idea.features.trim()) {
+    try {
+      const parsed: unknown = JSON.parse(idea.features);
+      features = Array.isArray(parsed)
+        ? parsed.map((x) => String(x ?? "")).join(" ")
+        : idea.features;
+    } catch {
+      features = idea.features;
+    }
+  }
   return [idea.title, idea.pitch, features, idea.category]
     .filter(Boolean)
     .join(" ")

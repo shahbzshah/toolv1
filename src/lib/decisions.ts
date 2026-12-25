@@ -821,14 +821,34 @@ export function computeProjectRepair(input: ProjectRepairInput): ProjectRepairPl
     frontend: existing.frontend,
   });
   const platform = repaired.platform;
-  const existingCount = Object.keys(existing).length;
   const decisions = mergeDecisions(existing, deriveDecisions(platform, input.briefText));
-  const decisionsChanged =
-    TECH_DECISION_DEFS.some(
-      (d) => (decisions[d.key]?.trim() ?? "") !== (existing[d.key]?.trim() ?? "")
-    ) && Object.keys(decisions).length > existingCount;
   const decisionsJson =
     Object.keys(decisions).length > 0 ? JSON.stringify(decisions) : null;
+
+  // Canonical 7 keys only, always in the canonical set:
+  // database/frontend/backend/auth/speech/sync/hosting. Filled/missing values
+  // count as a change, AND a stored object with unknown keys (payments/email)
+  // or blank/non-canonical keys is rewritten to the canonical set — extras
+  // never replace speech/sync/hosting and are dropped.
+  const valuesDiffer = TECH_DECISION_DEFS.some(
+    (d) => (decisions[d.key]?.trim() ?? "") !== (existing[d.key]?.trim() ?? "")
+  );
+  let rawDirty = false;
+  if (input.techDecisions?.trim()) {
+    try {
+      const raw = JSON.parse(input.techDecisions) as unknown;
+      if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+        rawDirty = Object.keys(raw as Record<string, unknown>).some(
+          (k) => !(k in existing)
+        );
+      } else {
+        rawDirty = true;
+      }
+    } catch {
+      rawDirty = true;
+    }
+  }
+  const decisionsChanged = valuesDiffer || rawDirty;
   const currentStack = input.stackLock?.trim() ?? "";
   const stackLock = currentStack || (platform ? deriveStackLock(platform) : null);
   return {

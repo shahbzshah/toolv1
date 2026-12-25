@@ -10,8 +10,15 @@ import {
   computeProjectRepair,
   deriveDecisions,
   mergeDecisions,
+  parseTechDecisions,
+  TECH_DECISION_DEFS,
   techDecisionsBlock,
 } from "../src/lib/decisions.ts";
+import {
+  DOC_KINDS,
+  applicableKinds,
+  toIdeaLike,
+} from "../src/lib/constants.ts";
 
 let fails = 0;
 const check = (name, cond) => {
@@ -173,6 +180,84 @@ check("9c repair writes only platform/stackLock/techDecisions", (() => {
   const repair = readFileSync(new URL("../src/lib/project-repair.ts", import.meta.url), "utf8");
   return repair.includes("prisma.project.update") && repair.includes("patch.platform") && repair.includes("patch.stackLock") && repair.includes("patch.techDecisions");
 })());
+
+// 10. Fix Pack 7 Task 3: canonical decision keys + one applicable-kinds set.
+const canonicalKeys = TECH_DECISION_DEFS.map((d) => d.key).sort();
+check(
+  "10a canonical decision keys are exactly database/frontend/backend/auth/speech/sync/hosting",
+  canonicalKeys.join(",") === "auth,backend,database,frontend,hosting,speech,sync"
+);
+const wrongSet = JSON.stringify({
+  database: "PostgreSQL",
+  frontend: "React Native + Expo",
+  backend: "Supabase",
+  auth: "Supabase Auth (email + password)",
+  payments: "M-Pesa",
+  email: "Resend",
+  hosting: "EAS",
+});
+const parsedWrong = parseTechDecisions(wrongSet);
+check(
+  "10b parseTechDecisions drops payments/email extras and keeps the canonical 5",
+  Object.keys(parsedWrong).sort().join(",") === "auth,backend,database,frontend,hosting" &&
+    !("payments" in parsedWrong) &&
+    !("email" in parsedWrong)
+);
+const repairedWrong = computeProjectRepair({
+  platform: "mobile",
+  briefText: "A language teaching Android app",
+  stackLock: deriveStackLock("mobile"),
+  techDecisions: wrongSet,
+});
+check(
+  "10c repair rewrites a wrong 7-key set to the canonical 7 (speech/sync filled, payments/email gone)",
+  Object.keys(repairedWrong.decisions).sort().join(",") ===
+    "auth,backend,database,frontend,hosting,speech,sync" &&
+    repairedWrong.changed.decisions &&
+    !/"payments"\s*:|"email"\s*:/i.test(repairedWrong.decisionsJson ?? ""),
+  repairedWrong.decisionsJson ?? "null"
+);
+const canonicalPlusExtra = JSON.stringify({
+  ...deriveDecisions("mobile", "A language teaching Android app"),
+  payments: "M-Pesa",
+});
+const repairedExtra = computeProjectRepair({
+  platform: "mobile",
+  briefText: "A language teaching Android app",
+  stackLock: deriveStackLock("mobile"),
+  techDecisions: canonicalPlusExtra,
+});
+check(
+  "10d extra payments/email keys are cleaned even when the canonical 7 are present",
+  repairedExtra.changed.decisions &&
+    Object.keys(repairedExtra.decisions).length === 7 &&
+    !/"payments"\s*:|"email"\s*:/i.test(repairedExtra.decisionsJson ?? "")
+);
+
+const baseIdea = {
+  title: "LinguaTeach",
+  pitch: "Language practice app for adult learners",
+  features: JSON.stringify(["Lesson plans", "Flashcards", "Progress tracking", "Quizzes"]),
+  category: "from-play-store-scan",
+};
+const parsedIdea = { ...baseIdea, features: JSON.parse(baseIdea.features) };
+check(
+  "10e applicableKinds identical for JSON-string vs array features (17 core)",
+  applicableKinds(toIdeaLike(baseIdea, { category: baseIdea.category })).length ===
+    applicableKinds(toIdeaLike(parsedIdea, { category: baseIdea.category })).length &&
+    applicableKinds(toIdeaLike(baseIdea, { category: baseIdea.category })).length ===
+      DOC_KINDS.length - 2
+);
+const voiced = {
+  ...baseIdea,
+  features: JSON.stringify(["Pronunciation feedback by voice", "Lesson plans", "Flashcards", "Quizzes"]),
+};
+check(
+  "10f a voice feature makes VOICE_SPEC applicable (18) identically from string/array",
+  applicableKinds(toIdeaLike(voiced, { category: voiced.category })).some((d) => d.kind === "VOICE_SPEC") &&
+    applicableKinds(toIdeaLike(voiced, { category: voiced.category })).length === 18 &&
+    applicableKinds(toIdeaLike({ ...voiced, features: JSON.parse(voiced.features) }, { category: voiced.category })).length === 18
+);
 
 console.log(fails === 0 ? "\nALL PASS" : `\n${fails} FAILED`);
 if (fails > 0) process.exit(1);

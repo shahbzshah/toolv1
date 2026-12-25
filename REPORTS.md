@@ -1494,3 +1494,60 @@ helpers: MIN=4, needs draft <4/junk, JSON parsing, generic audiences rejected, r
 3. Save brief & continue works once >=4 features exist.
 
 **Commit**: R7-T1.
+
+---
+
+## Fix Pack 7 — TASK 3: One applicable-kinds set + canonical 7 decision keys (2026-12-25)
+
+**Root causes**
+- Applicable-kinds were computed in several shapes: Docs page waited on the
+  consistency endpoint (falling back to all 19 `DOC_KINDS` if it failed/timed out), the
+  consistency/align routes parsed `features` themselves and built a separate `IdeaLike`, and
+  `ideaText` treated a JSON feature string differently from a parsed array. A project whose
+  feature text matched voice/offline on one path and not the other counted `17` vs `18`.
+- `computeProjectRepair` only flagged a decision change when the number of decision keys grew.
+  A stored 7-key object with wrong keys (`payments`/`email` instead of `speech`/`sync`) was
+  parsed to its 5 canonical keys, merged to 7 canonical values, but `changed.decisions` stayed
+  false when the count matched, so the canonical JSON was never written. The PATCH route also
+  kept its own duplicate known-key list.
+
+**Fix**
+- `src/lib/constants.ts` — `ideaText()` normalizes `features` whether it is a JSON string or an
+  array (same space-joined text), so `applicableKinds` gives the identical 17-core (+voice/offline
+  → 18+) set from any caller. `toIdeaLike` remains the one shared shape.
+- `src/app/api/docs/route.ts` — GET returns `applicableKinds` computed with
+  `applicableKinds(toIdeaLike(idea, idea.project))` alongside `docs`; `src/app/docs/[ideaId]/page.tsx`
+  consumes it on load, so the denominator is correct from first paint and no longer depends on
+  the advisory consistency request.
+- `src/app/api/docs/consistency/route.ts` + `src/app/api/docs/align/route.ts` — both use
+  `toIdeaLike` / the shared `applicableKinds` (no local feature parse / separate idea shape).
+- `src/app/share/[token]/page.tsx` — public share counts use the same applicable set
+  (`applicableReady / applicableTotal`), not `DOC_KINDS.length`.
+- `src/lib/decisions.ts` — `computeProjectRepair` compares canonical decision values AND
+  detects raw non-canonical/unknown keys (`payments`, `email`, blank keys); repair rewrites the
+  stored JSON to the canonical 7 keys
+  (`database/frontend/backend/auth/speech/sync/hosting`), filling missing speech/sync and
+  dropping extras without overwriting real user locks.
+- `src/app/api/projects/[id]/route.ts` — PATCH `techDecisions` uses the single
+  `parseTechDecisions` allow-list (canonical 7) instead of a duplicated key array.
+- `scripts/platform-decisions-test.mjs` — tests 10a–10f.
+
+**Files**: `src/lib/constants.ts`, `src/lib/decisions.ts`, `src/app/api/docs/route.ts`,
+`src/app/api/docs/consistency/route.ts`, `src/app/api/docs/align/route.ts`,
+`src/app/api/projects/[id]/route.ts`, `src/app/docs/[ideaId]/page.tsx`,
+`src/app/share/[token]/page.tsx`, `scripts/platform-decisions-test.mjs`, `REPORTS.md`.
+
+**Tests**: `npx tsc --noEmit` exit 0; `node scripts/platform-decisions-test.mjs` ALL PASS
+(10a canonical 7 keys exactly, 10b payments/email dropped, 10c wrong 7-key set repaired to
+canonical 7 with speech/sync + change flagged, 10d extras cleaned even with canonical 7 present,
+10e JSON-string vs array features yield identical 17-core set, 10f voice feature yields 18 on
+both shapes).
+
+**Live-test steps for Ziggy** (NEW LinguaTeach project Docs)
+1. Docs header/index/export/share show the same denominator (18 for an Android project with a
+   voice/offline feature; 17 only when neither applies).
+2. Locked decisions show 7/7 with keys database/frontend/backend/auth/speech/sync/hosting —
+   payments/email never replace speech/sync and are stripped from stored JSON.
+3. Export audit missing count uses the same denominator.
+
+**Commit**: R7-T3.

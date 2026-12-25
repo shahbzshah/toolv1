@@ -3,7 +3,7 @@ import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
 import { checkConsistency } from "@/lib/consistency";
 import { detectDecisions, parseTechDecisions } from "@/lib/decisions";
-import { applicableKinds } from "@/lib/constants";
+import { applicableKinds, toIdeaLike } from "@/lib/constants";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -40,22 +40,11 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Idea not found." }, { status: 404 });
     }
 
-    let features: string[] = [];
-    try {
-      const parsed = JSON.parse(idea.features);
-      if (Array.isArray(parsed)) features = parsed.map(String);
-    } catch {
-      // leave empty
-    }
-
+    const ideaLike = toIdeaLike(idea, idea.project);
+    const applicableKindList = applicableKinds(ideaLike).map((d) => d.kind);
     const report = checkConsistency({
       docs: idea.documents,
-      idea: {
-        title: idea.title,
-        pitch: idea.pitch,
-        features,
-        category: idea.project.category,
-      },
+      idea: ideaLike,
       techDecisionsRaw: idea.project.techDecisions,
     });
 
@@ -65,12 +54,7 @@ export async function GET(req: Request) {
         idea.documents,
         parseTechDecisions(idea.project.techDecisions)
       ),
-      applicableKinds: applicableKinds({
-        title: idea.title,
-        pitch: idea.pitch,
-        features,
-        category: idea.project.category,
-      }).map((d) => d.kind),
+      applicableKinds: applicableKindList,
     });
   } catch (err) {
     console.error("Consistency check failed:", err);

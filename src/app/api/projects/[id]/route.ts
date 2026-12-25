@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
+import { parseTechDecisions } from "@/lib/decisions";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -184,21 +185,11 @@ export async function PATCH(
             { status: 400 }
           );
         }
-        const known = new Set([
-          "database",
-          "frontend",
-          "backend",
-          "auth",
-          "speech",
-          "sync",
-          "hosting",
-        ]);
-        const cleaned: Record<string, string> = {};
-        for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-          if (known.has(k) && typeof v === "string" && v.trim()) {
-            cleaned[k] = v.trim().slice(0, 200);
-          }
-        }
+        // Single source of truth: parseTechDecisions validates against
+        // TECH_DECISION_DEFS (the canonical 7: database/frontend/backend/auth/
+        // speech/sync/hosting) and drops unknown keys (payments/email) so a
+        // project can never lock a non-canonical set.
+        const cleaned = parseTechDecisions(str);
         data.techDecisions = JSON.stringify(cleaned);
       }
     }
