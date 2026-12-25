@@ -50,16 +50,27 @@ export function pickPaletteEngine(input: PaletteInput): EngineResult {
   const text = `${input.title} ${input.pitch} ${input.features.join(" ")}`.trim();
 
   try {
+    // Generate-more = explore: free-form color machine across the full
+    // hue wheel + all harmony schemes, not catalogue anchor variants
+    // (those repeat near-identical shades of the same anchor).
+    const explore = Boolean(input.seedSuffix);
     const shortlist = bestPalettes(
-      {
-        seed: input.projectId + (input.seedSuffix ?? ""),
-        mode: input.mode,
-        category: text,
-        title: input.title,
-        pitch: input.pitch,
-        features: input.features,
-        anchorRows: ANCHOR_ROWS,
-      },
+      explore
+        ? {
+            seed: input.projectId + input.seedSuffix,
+            mode: input.mode,
+            category: "",
+            anchorRows: [],
+          }
+        : {
+            seed: input.projectId,
+            mode: input.mode,
+            category: text,
+            title: input.title,
+            pitch: input.pitch,
+            features: input.features,
+            anchorRows: ANCHOR_ROWS,
+          },
       { n: 240, top: 24 }
     );
 
@@ -117,11 +128,8 @@ export function pickPaletteEngine(input: PaletteInput): EngineResult {
             {
               seed: `${input.projectId}:${i}`,
               mode,
-              category: text,
-              title: input.title,
-              pitch: input.pitch,
-              features: input.features,
-              anchorRows: ANCHOR_ROWS,
+              category: "",
+              anchorRows: [],
             },
             { n: 240, top: 24 }
           );
