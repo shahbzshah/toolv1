@@ -183,6 +183,18 @@ export async function POST(req: Request) {
     const shuffleTheme = body?.shuffleTheme === true;
     const manualThemeId = typeof body?.themeId === "string" ? body.themeId.trim() : null;
     const manualPrimary = typeof body?.palettePrimary === "string" ? body.palettePrimary.trim() : null;
+    const hexOk = (v: unknown): v is string => typeof v === "string" && /^#[0-9a-fA-F]{6}$/.test(v.trim());
+    const cp = body?.customPalette;
+    const customPalette = cp && hexOk(cp.background) && hexOk(cp.surface) && hexOk(cp.ink) && hexOk(cp.primary) && hexOk(cp.accent)
+      ? {
+          id: "custom",
+          name: typeof cp.name === "string" && cp.name.trim() ? cp.name.trim().slice(0, 60) : "Custom colors",
+          mode: cp.mode === "dark" ? "dark" as const : "light" as const,
+          background: cp.background, surface: cp.surface, ink: cp.ink,
+          primary: cp.primary, secondary: hexOk(cp.secondary) ? cp.secondary : cp.accent,
+          accent: cp.accent, fits: [] as string[],
+        }
+      : null;
     if (!projectId) {
       return NextResponse.json(
         { error: "projectId is required." },
@@ -251,10 +263,12 @@ export async function POST(req: Request) {
       features,
       manualPrimary,
     });
-    const palette = picked.palette;
-    const paletteText = designSelection
-      ? describeDesignTheme(designSelection.theme)
-      : describePaletteEngine(picked);
+    const palette = customPalette ?? picked.palette;
+    const paletteText = customPalette
+      ? `${customPalette.name} (${customPalette.mode}) — background ${customPalette.background}, surface ${customPalette.surface}, primary ${customPalette.primary}, secondary ${customPalette.secondary}, accent ${customPalette.accent}, text ${customPalette.ink}`
+      : designSelection
+        ? describeDesignTheme(designSelection.theme)
+        : describePaletteEngine(picked);
     const designThemeBlock = designSelection
       ? `\n\n${themePromptBlock(designSelection.theme)}\n`
       : "";

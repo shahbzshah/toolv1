@@ -248,6 +248,37 @@ export default function StitchPromptPage() {
   const [paletteSeed, setPaletteSeed] = useState(0);
   const [paletteMode, setPaletteMode] = useState<"all" | "dark" | "light">("all");
   const [generatingColors, setGeneratingColors] = useState(false);
+  const [customColors, setCustomColors] = useState<Palette | null>(null);
+  const [pasteCode, setPasteCode] = useState("");
+
+  function editCustom(field: keyof Palette, value: string, base: Palette) {
+    setCustomColors((prev) => ({ ...(prev ?? base), id: "custom", name: "Custom colors", [field]: value }));
+  }
+  function applyPastedCode(base: Palette) {
+    const code = pasteCode;
+    const hex = (re: RegExp) => code.match(re)?.[1];
+    const next: Palette = { ...(customColors ?? base), id: "custom", name: "Custom colors" };
+    const bg = hex(/--(?:background|bg|page)[^:]*:\s*(#[0-9a-fA-F]{6})/) || hex(/background(?:-color)?\s*:\s*(#[0-9a-fA-F]{6})/) || hex(/\bbg-\[(#[0-9a-fA-F]{6})\]/);
+    const surface = hex(/--(?:surface|card|cards|panel)[^:]*:\s*(#[0-9a-fA-F]{6})/) || hex(/\b(?:card|surface)-\[(#[0-9a-fA-F]{6})\]/);
+    const ink = hex(/--(?:ink|text|foreground)[^:]*:\s*(#[0-9a-fA-F]{6})/) || hex(/(?:^|[^-])color\s*:\s*(#[0-9a-fA-F]{6})/m) || hex(/\btext-\[(#[0-9a-fA-F]{6})\]/);
+    const primary = hex(/--(?:primary|button|buttons|cta)[^:]*:\s*(#[0-9a-fA-F]{6})/) || hex(/\b(?:primary|button)-\[(#[0-9a-fA-F]{6})\]/);
+    const accent = hex(/--accent[^:]*:\s*(#[0-9a-fA-F]{6})/) || hex(/\baccent-\[(#[0-9a-fA-F]{6})\]/);
+    const secondary = hex(/--secondary[^:]*:\s*(#[0-9a-fA-F]{6})/) || hex(/\bsecondary-\[(#[0-9a-fA-F]{6})\]/);
+    if (bg) next.background = bg;
+    if (surface) next.surface = surface;
+    if (ink) next.ink = ink;
+    if (primary) next.primary = primary;
+    if (accent) next.accent = accent;
+    if (secondary) next.secondary = secondary;
+    if (!bg && !surface && !ink && !primary && !accent && !secondary) {
+      const all = [...code.matchAll(/#[0-9a-fA-F]{6}\b/g)].map((m) => m[0]);
+      if (all.length === 0) { toast("No hex colors found in pasted code.", "error"); return; }
+      [next.background, next.surface, next.ink, next.accent, next.primary] = [all[0], all[1] ?? next.surface, all[2] ?? next.ink, all[3] ?? next.accent, all[4] ?? all[3] ?? next.primary];
+      next.secondary = next.accent;
+    }
+    setCustomColors(next);
+    toast("Pasted colors loaded into preview.", "success");
+  }
 
   async function generateMoreColors(mode: "all" | "dark" | "light") {
     const nextSeed = paletteSeed + 1;
@@ -494,7 +525,7 @@ export default function StitchPromptPage() {
       });
   }, [load, loadUploads, projectId]);
 
-  async function generate(shuffleTheme = false, themeId?: string, palettePrimary?: string) {
+  async function generate(shuffleTheme = false, themeId?: string, palettePrimary?: string, customPalette?: Palette) {
     setGenerating(true);
     setThemeShuffling(shuffleTheme);
     setError(null);
@@ -502,7 +533,7 @@ export default function StitchPromptPage() {
       const res = await apiFetch("/api/stitch-prompt", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ projectId, ...(shuffleTheme ? { shuffleTheme: true } : {}), ...(themeId ? { themeId } : {}), ...(palettePrimary ? { palettePrimary } : {}) }),
+        body: JSON.stringify({ projectId, ...(shuffleTheme ? { shuffleTheme: true } : {}), ...(themeId ? { themeId } : {}), ...(palettePrimary ? { palettePrimary } : {}), ...(customPalette ? { customPalette } : {}) }),
       });
       const data = await readJson<{
         prompt: StitchPrompt;
@@ -526,7 +557,7 @@ export default function StitchPromptPage() {
         setThemeFeedback(null);
         toast("Design theme shuffled — prompt regenerated.", "success");
       }
-      if (themeId || palettePrimary) {
+      if (themeId || palettePrimary || customPalette) {
         setThemeFeedback(null);
         toast("Colors locked — prompt regenerated with your pick.", "success");
       }
@@ -2071,7 +2102,8 @@ export default function StitchPromptPage() {
                 </div>
               )}
               {colorPickerOpen && palette && (() => {
-                const preview = paletteCandidates.find((c) => c.palette.primary.toLowerCase() === (previewPrimary ?? palette.primary).toLowerCase())?.palette ?? palette;
+                const enginePreview = paletteCandidates.find((c) => c.palette.primary.toLowerCase() === (previewPrimary ?? palette.primary).toLowerCase())?.palette ?? palette;
+                const preview = customColors ?? enginePreview;
                 return (
                   <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3" role="dialog" aria-modal="true" aria-label="Pick your colors">
                     <div className="grid max-h-[92vh] w-full max-w-5xl overflow-hidden rounded-2xl border border-border bg-background md:grid-cols-[320px_1fr]">
@@ -2092,7 +2124,7 @@ export default function StitchPromptPage() {
                               <button
                                 key={c.palette.primary + c.palette.name}
                                 type="button"
-                                onClick={() => setPreviewPrimary(c.palette.primary)}
+                                onClick={() => { setCustomColors(null); setPreviewPrimary(c.palette.primary); }}
                                 className={`w-full rounded-xl border p-3 text-left transition-colors ${selected ? "border-primary bg-primary/10" : "border-border hover:border-primary/60"}`}
                               >
                                 <span className="flex items-center gap-1" aria-hidden="true">
@@ -2105,6 +2137,49 @@ export default function StitchPromptPage() {
                               </button>
                             );
                           })}
+                        </div>
+                        <div className="mt-5">
+                          <p className="label-caps text-[10px] text-muted-foreground">Edit colors — make your own</p>
+                          <div className="mt-2 space-y-2">
+                            {([
+                              ["background", "Background", "The page behind everything"],
+                              ["surface", "Cards", "Card and panel surfaces"],
+                              ["ink", "Text / deep", "Headlines, body text, dark blocks"],
+                              ["accent", "Accent", "The loud third color"],
+                              ["primary", "Buttons", "Main call-to-action buttons"],
+                            ] as Array<[keyof Palette, string, string]>).map(([field, label, hint]) => (
+                              <div key={field} className="flex items-center gap-3 rounded-xl border border-border p-2.5">
+                                <input
+                                  type="color"
+                                  aria-label={`${label} color`}
+                                  value={String(preview[field]).slice(0, 7)}
+                                  onChange={(e) => editCustom(field, e.target.value, enginePreview)}
+                                  className="h-10 w-12 shrink-0 cursor-pointer rounded-lg border border-border bg-transparent"
+                                />
+                                <span className="min-w-0 flex-1">
+                                  <span className="block text-sm font-medium text-foreground">{label}</span>
+                                  <span className="block truncate text-xs text-muted-foreground">{hint}</span>
+                                </span>
+                                <input
+                                  aria-label={`${label} hex`}
+                                  value={String(preview[field]).toUpperCase()}
+                                  onChange={(e) => { const v = e.target.value.trim(); if (/^#[0-9a-fA-F]{6}$/.test(v)) editCustom(field, v, enginePreview); }}
+                                  className="w-24 rounded-lg border border-border bg-background px-2 py-1.5 font-mono text-xs text-foreground"
+                                />
+                              </div>
+                            ))}
+                          </div>
+                          <p className="label-caps mt-4 text-[10px] text-muted-foreground">Paste CSS / Tailwind</p>
+                          <textarea
+                            value={pasteCode}
+                            onChange={(e) => setPasteCode(e.target.value)}
+                            rows={4}
+                            placeholder={":root { --background: #DDE8DA; --accent: #FF2E8A; }  or  bg-[#DDE8DA] text-[#12332A]"}
+                            className="mt-2 w-full rounded-xl border border-border bg-background p-3 font-mono text-xs text-foreground"
+                          />
+                          <button type="button" onClick={() => applyPastedCode(enginePreview)} className="btn-secondary mt-2 min-h-[40px] w-full px-3 text-xs">
+                            Load pasted colors into preview
+                          </button>
                         </div>
                         <div className="mt-4 flex flex-wrap gap-2">
                           <button type="button" disabled={generatingColors} onClick={() => void generateMoreColors(paletteMode)} className="btn-secondary min-h-[40px] flex-1 px-3 text-xs disabled:opacity-50">
@@ -2126,11 +2201,11 @@ export default function StitchPromptPage() {
                         </div>
                         <button
                           type="button"
-                          disabled={generating || preview.primary.toLowerCase() === palette.primary.toLowerCase()}
+                          disabled={generating || (!customColors && preview.primary.toLowerCase() === palette.primary.toLowerCase())}
                           className="btn-primary mt-4 w-full min-h-[44px] text-sm disabled:opacity-50"
-                          onClick={() => { setColorPickerOpen(false); void generate(false, undefined, preview.primary); }}
+                          onClick={() => { setColorPickerOpen(false); if (customColors) void generate(false, undefined, undefined, customColors); else void generate(false, undefined, preview.primary); }}
                         >
-                          {preview.primary.toLowerCase() === palette.primary.toLowerCase() ? "These colors are in use" : `Apply ${preview.name}`}
+                          {!customColors && preview.primary.toLowerCase() === palette.primary.toLowerCase() ? "These colors are in use" : `Apply ${preview.name}`}
                         </button>
                       </div>
                       <div className="overflow-y-auto p-4" style={{ backgroundColor: preview.background, color: preview.ink }}>
