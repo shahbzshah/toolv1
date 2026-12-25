@@ -251,6 +251,25 @@ export default function StitchPromptPage() {
   const [customColors, setCustomColors] = useState<Palette | null>(null);
   const [pasteCode, setPasteCode] = useState("");
 
+  function convertMode(mode: "dark" | "light", base: Palette) {
+    // Same colors, flipped mode — never a random new palette.
+    const mix = (hex: string, target: string, amt: number) => {
+      const c = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+      const [r1, g1, b1] = c(hex); const [r2, g2, b2] = c(target);
+      const m = (a: number, b: number) => Math.round(a + (b - a) * amt).toString(16).padStart(2, "0");
+      return `#${m(r1, r2)}${m(g1, g2)}${m(b1, b2)}`;
+    };
+    setPaletteMode(mode);
+    setCustomColors({
+      ...base,
+      id: "custom",
+      name: `${base.name.replace(/ \((dark|light)\)$/, "")} (${mode})`,
+      mode,
+      background: mode === "dark" ? mix(base.primary, "#05070a", 0.88) : mix(base.primary, "#ffffff", 0.92),
+      surface: mode === "dark" ? mix(base.primary, "#0d1017", 0.82) : "#ffffff",
+      ink: mode === "dark" ? "#f5f7fa" : mix(base.primary, "#101418", 0.85),
+    });
+  }
   function editCustom(field: keyof Palette, value: string, base: Palette) {
     setCustomColors((prev) => ({ ...(prev ?? base), id: "custom", name: "Custom colors", [field]: value }));
   }
@@ -2202,7 +2221,7 @@ export default function StitchPromptPage() {
                               key={m}
                               type="button"
                               disabled={generatingColors}
-                              onClick={() => void generateMoreColors(m)}
+                              onClick={() => (m === "all" ? void generateMoreColors(m) : convertMode(m, preview))}
                               aria-pressed={paletteMode === m}
                               className="min-h-[40px] rounded-lg border px-3 text-xs capitalize" style={paletteMode === m ? { backgroundColor: preview.primary, color: preview.background, borderColor: preview.primary } : { backgroundColor: preview.surface, color: preview.ink, borderColor: preview.surface }}
                             >
