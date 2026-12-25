@@ -856,6 +856,7 @@ export async function importScreensFromStitch(
   kept: number;
   skipped: number;
   totalChars: number;
+  canvasDedupe: { collapsed: number; canvas: number; ok: boolean };
 }> {
   const apiKey = await getStitchKey(userId);
   if (!apiKey) throw new StitchNotConnectedError();
