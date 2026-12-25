@@ -364,12 +364,17 @@ async function collapseCanvasDuplicates(apiKey: string, stitchProjectId: string,
   const { titlesById } = pickCanonicalScreenIds({ instances, screens });
   const plan = planCanvasDedupe({ instances, titlesById });
   if (!plan.collapsed) return;
-  const res = await fetch(`${stitchRestBase()}/v1/projects/${stitchProjectId}?updateMask=screenInstances`, {
-    method: "PATCH",
-    headers: { "X-Goog-Api-Key": apiKey, "Content-Type": "application/json" },
-    body: JSON.stringify({ name: `projects/${stitchProjectId}`, screenInstances: plan.instances.map(compactScreenInstance) }),
-  }).catch(() => null);
-  console.info(`[stitch] canvas dedupe collapsed=${plan.collapsed} ok=${!!res?.ok}`);
+  let ok = false;
+  for (const body of [plan.instances, plan.instances.map(compactScreenInstance)]) {
+    const res = await fetch(`${stitchRestBase()}/v1/projects/${stitchProjectId}?updateMask=screenInstances`, {
+      method: "PATCH",
+      headers: { "X-Goog-Api-Key": apiKey, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: `projects/${stitchProjectId}`, screenInstances: body }),
+    }).catch(() => null);
+    console.info(`[stitch] canvas dedupe collapsed=${plan.collapsed} status=${res?.status} body=${res && !res.ok ? (await res.text().catch(() => "")).slice(0, 300) : ""}`);
+    if (res?.ok) { ok = true; break; }
+  }
+  return ok;
 }
 
 /**
