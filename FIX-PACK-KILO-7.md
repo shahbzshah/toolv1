@@ -31,7 +31,7 @@ Stitch canvas https://stitch.google.com/projects/10098253900633362637 : 8 screen
 Fix: import must fetch all canvas screens; duplicate collapse must keep newest revision per screen name in The Tool AND report duplicate in Stitch canvas; lint-fix edit must retarget same screen id, verify no new card minted, if minted then collapse on next sync.
 Acceptance: LinguaTeach Design shows 7 screens, 1 Paywall (updated), counter 7/7.
 
-## TASK 6 — START_HERE.md + REPORTS.md in every export pack (Megah approved 2026-12-25)
+## TASK 6 — START_HERE.md + REPORTS.md — DONE BY ZIGGY 1065ee8, deploy READY. Kilo: skip, do not redo.
 Export currently: AGENTS.md (master prompt+rules, some tools), README.txt contents list, docs/. No file tells the coder agent to read everything.
 Add to EVERY export pack (all tools, zip + GitHub push):
 1. START_HERE.md at root: "You are the builder agent. Before writing code, read every file in docs/ in this order" + index table (file, purpose, when to consult) covering all applicable docs + design uploads + skills. Then loop: build ONE phase from TASKS.md at a time → verify with evidence (tests/screenshots/logs) → append report to REPORTS.md → next phase. Locked decisions are law; features list is canonical, never drop/invent. If interrupted, resume from last REPORTS.md entry, never restart. Report blockers/skipped honestly, never claim done without evidence.
