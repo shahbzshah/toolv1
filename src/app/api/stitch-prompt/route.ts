@@ -352,13 +352,20 @@ Design direction: ${project.preferences || "none specified — choose a clean, m
 COLOUR PALETTE — use EXACTLY this palette. Do not substitute and do not invent another one — the background must be the exact colour below:
 ${paletteText}${designThemeBlock}
 
+DARK + LIGHT MODE — ALWAYS include BOTH modes in every design, no exceptions:
+- Primary/secondary/accent hexes stay IDENTICAL in both modes.
+- Dark mode: near-black tinted background + raised dark surfaces + off-white text.
+- Light (white) mode: white/off-white background + white cards + dark text.
+- Include a visible dark/light mode toggle in Settings (and top bar where it fits).
+- Design every screen so it works in both modes; show at least the home/dashboard screen in both dark and light variants.
+
 Requirements:
 - "screens": ${requiredScreens.length > 0 ? "7-10" : "5-7"} concrete screen names for this app (e.g. "Dashboard", "Settings"). Cover ALL features above across these screens.${requiredScreens.length > 0 ? " The \"screens\" array MUST include every REQUIRED SCREEN listed above." : ""}
 - "colorScheme": MUST be exactly: "${paletteText}".
 - "style": visual style direction (e.g. "minimal, clean, card-based layout with generous whitespace").
 ${designSelection ? '- Follow the DESIGN THEME material, layout, chart, component, and quality-floor guidance above. Do not invent a different theme or add generic AI-design tells.\n' : ''}
 - ${componentsHint}
-${platformRequirement}- "promptText": the full Stitch prompt as ONE detailed paragraph (120-250 words) that weaves together the app type, all screens, the color scheme, style, components, and platform. It must be ready to paste directly into Stitch and produce a consistent, beautiful multi-screen design. The paragraph MUST name the target audience, the monetisation model, and EVERY feature in the list above — do not drop any feature, including security/privacy features. It MUST name the colour palette by name and hex codes from the COLOUR PALETTE above. When an opportunity score is given above, the paragraph MUST state it.${requiredScreens.length > 0 ? " The paragraph MUST name every REQUIRED SCREEN." : ""}
+${platformRequirement}- "promptText": the full Stitch prompt as ONE detailed paragraph (120-250 words) that weaves together the app type, all screens, the color scheme, style, components, and platform. It must be ready to paste directly into Stitch and produce a consistent, beautiful multi-screen design. The paragraph MUST name the target audience, the monetisation model, and EVERY feature in the list above — do not drop any feature, including security/privacy features. It MUST name the colour palette by name and hex codes from the COLOUR PALETTE above. It MUST state that the app ships BOTH dark mode and light (white) mode with a mode toggle, same primary/accent colors in both, and home/dashboard shown in both variants. When an opportunity score is given above, the paragraph MUST state it.${requiredScreens.length > 0 ? " The paragraph MUST name every REQUIRED SCREEN." : ""}
 
 Respond with JSON:
 {"appType": string, "screens": string[], "colorScheme": string, "style": string, "components": string[], "platform": string, "promptText": string}`;
