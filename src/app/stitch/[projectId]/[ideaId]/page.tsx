@@ -2181,24 +2181,6 @@ export default function StitchPromptPage() {
                             Load pasted colors into preview
                           </button>
                         </div>
-                        <div className="mt-4 flex flex-wrap gap-2">
-                          <button type="button" disabled={generatingColors} onClick={() => void generateMoreColors(paletteMode)} className="btn-secondary min-h-[40px] flex-1 px-3 text-xs disabled:opacity-50">
-                            <span className="material-symbols text-[16px]">casino</span>
-                            {generatingColors ? "Generating…" : "Generate more colors"}
-                          </button>
-                          {(["all", "dark", "light"] as const).map((m) => (
-                            <button
-                              key={m}
-                              type="button"
-                              disabled={generatingColors}
-                              onClick={() => void generateMoreColors(m)}
-                              aria-pressed={paletteMode === m}
-                              className={`min-h-[40px] rounded-lg border px-3 text-xs capitalize ${paletteMode === m ? "border-primary bg-primary/10 text-foreground" : "border-border text-muted-foreground"}`}
-                            >
-                              {m === "all" ? "All" : m === "dark" ? "Dark mode" : "Light mode"}
-                            </button>
-                          ))}
-                        </div>
                         <button
                           type="button"
                           disabled={generating || (!customColors && preview.primary.toLowerCase() === palette.primary.toLowerCase())}
@@ -2210,6 +2192,24 @@ export default function StitchPromptPage() {
                       </div>
                       <div className="min-h-0 overflow-y-auto overscroll-contain p-4" style={{ backgroundColor: preview.background, color: preview.ink }}>
                         <div className="mx-auto max-w-xl">
+                        <div className="mb-4 flex flex-wrap items-center justify-end gap-2">
+                          <button type="button" disabled={generatingColors} onClick={() => void generateMoreColors(paletteMode)} className="min-h-[40px] rounded-lg px-3 text-xs font-medium disabled:opacity-50" style={{ backgroundColor: preview.surface, color: preview.ink }}>
+                            <span className="material-symbols text-[16px]">casino</span>
+                            {generatingColors ? "Generating…" : "Generate more colors"}
+                          </button>
+                          {(["all", "dark", "light"] as const).map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              disabled={generatingColors}
+                              onClick={() => void generateMoreColors(m)}
+                              aria-pressed={paletteMode === m}
+                              className="min-h-[40px] rounded-lg border px-3 text-xs capitalize" style={paletteMode === m ? { backgroundColor: preview.primary, color: preview.background, borderColor: preview.primary } : { backgroundColor: preview.surface, color: preview.ink, borderColor: preview.surface }}
+                            >
+                              {m === "all" ? "All" : m === "dark" ? "Dark mode" : "Light mode"}
+                            </button>
+                          ))}
+                        </div>
                           <div className="flex items-center justify-between rounded-full px-4 py-3" style={{ backgroundColor: preview.surface }}>
                             <strong>Your app</strong>
                             <span className="rounded-full px-3 py-1 text-xs font-semibold" style={{ backgroundColor: preview.primary, color: preview.background }}>Get started</span>
