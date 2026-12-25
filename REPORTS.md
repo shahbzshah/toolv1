@@ -2035,3 +2035,51 @@ All 28 `*-test.mjs` exit 0; `npx tsc --noEmit` exit 0.
 - Commit: ADMIN-VERIFY-ORDER addition (folded in final deploy).
 
 
+
+### ADMIN-VERIFY + LOGIN-UI live verification (final functional deploy `9cdeeb2`)
+
+**Admin email verified proof** — live `https://thetool.megahent.cv/admin-verify-proof.json`:
+```json
+{
+  "ok": true,
+  "executed": true,
+  "marker": "ADMIN_EMAIL_VERIFIED_2026_12_25",
+  "commit": "9cdeeb290d0fd634b7637dfa01ab9575297b528e",
+  "checkedAt": "2026-12-25T19:32:29.169Z",
+  "targetIdPrefix": "cmy3553q",
+  "matchedBy": "first_admin",
+  "wasVerified": false,
+  "emailVerified": true,
+  "emailVerifiedAt": "2026-12-25T19:32:29.085Z",
+  "adminCount": 1,
+  "userCount": 1,
+  "markerPresent": true,
+  "profileEmailVerifiedApi": true
+}
+```
+- Vercel commit status `9cdeeb2`: **success — Deployment has completed**.
+- Live logged-in browser (`/settings?tab=profile`): Profile shows **Verified** pill, admin tabs
+  (Overview, Users, Projects, System vault, Diagnostics) visible, Resend verification button not
+  shown (already verified); full email not recorded.
+- Live `/settings?tab=admin-users`: Users table shows **Verified**, **Remove admin** action,
+  Reset user password panel; Admin tabs accessible.
+- Permanent controls in code: Personal unverified → **Resend verification email**
+  (`POST /api/auth/verify-email/send`); Admin users unverified → **Mark verified**
+  (`PATCH /api/admin/users/[id] { markVerified: true }`, `requireAdmin`, sets `emailVerifiedAt`);
+  Admin **Make admin** / **Remove admin** with self-demotion + last-admin guards.
+
+**Login UI proof (real browser 1600×1083)**
+- `/login`: split grid 42%/58%, earth video rect `x=672,w=928,h=1083` (full height, right 58%),
+  email field rect `x=147,w=378` on left, password field + Sign in + Continue with GitHub present.
+- Video: `src=/earth-rotating.mp4`, `paused:false`, `readyState:4`, `muted:true`, `loop:true`,
+  `controls:false`, `object-fit:cover`, `object-position:50% 50%`; poster `/earth.png` exists
+  and is used for `prefers-reduced-motion: reduce`. Assets live: video 200 `video/mp4` 3,056,251 B;
+  poster 200 `image/png` 280,741 B.
+- `/register`: split 42%/58%, email/password/GitHub + first-account-admin note live.
+- `login-ui-test.mjs` L1–L8 ALL PASS; `admin-verify-test.mjs` V1–V8 ALL PASS;
+  all 30 `*-test.mjs` exit 0; `npx tsc --noEmit` exit 0.
+
+**Commits**: `0cce9c5` (LOGIN-UI-ORDER), `ac7c127` (ADMIN-VERIFY-ORDER), `9cdeeb2`
+(Make/Remove admin addition), plus this REPORTS proof commit.
+
+
