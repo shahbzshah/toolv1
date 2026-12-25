@@ -12,6 +12,7 @@ import { randomBytes } from "crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { hashPassword } from "@/lib/auth";
+import { isOwnerIdentity } from "@/lib/owner-identity";
 import type { GitHubProfile } from "@/lib/github";
 
 export type GitHubAccountUser = {
@@ -63,15 +64,22 @@ export async function findOrCreateGitHubUser(
     select: { id: true, email: true, name: true, isAdmin: true },
   });
   if (byGithub) {
-    await prisma.user.update({
+    // Owner guard: GitHub login never demotes an admin, and promotes the
+    // configured owner email/GitHub login if its DB flag was false.
+    const shouldBeAdmin =
+      byGithub.isAdmin ||
+      isOwnerIdentity({ email: byGithub.email, githubLogin });
+    const updated = await prisma.user.update({
       where: { id: byGithub.id },
       data: {
         githubLogin,
         avatarUrl,
         ...(byGithub.name ? {} : { name: githubLogin }),
+        ...(shouldBeAdmin && !byGithub.isAdmin ? { isAdmin: true } : {}),
       },
+      select: { id: true, email: true, name: true, isAdmin: true },
     });
-    return { user: byGithub, linkedExisting: false, created: false };
+    return { user: updated, linkedExisting: false, created: false };
   }
 
   const email = cleanEmail(profile.email);
@@ -93,6 +101,9 @@ export async function findOrCreateGitHubUser(
           "This email is already linked to a different GitHub account. Sign in with that GitHub account or contact the owner."
         );
       }
+      const shouldBeAdmin =
+        byEmail.isAdmin ||
+        isOwnerIdentity({ email: byEmail.email, githubLogin });
       const updated = await prisma.user.update({
         where: { id: byEmail.id },
         data: {
@@ -101,6 +112,7 @@ export async function findOrCreateGitHubUser(
           avatarUrl,
           ...(byEmail.name ? {} : { name: githubLogin }),
           ...(byEmail.emailVerifiedAt ? {} : { emailVerifiedAt: new Date() }),
+          ...(shouldBeAdmin && !byEmail.isAdmin ? { isAdmin: true } : {}),
         },
         select: { id: true, email: true, name: true, isAdmin: true },
       });
@@ -121,6 +133,8 @@ export async function findOrCreateGitHubUser(
         githubId,
         githubLogin,
         avatarUrl,
+        // Owner guard: first GitHub login for an owner identity keeps admin.
+        isAdmin: isOwnerIdentity({ email: finalEmail, githubLogin }),
         // GitHub OAuth proves control of the account; no separate email link.
         emailVerifiedAt: new Date(),
       },
@@ -144,12 +158,25 @@ export async function findOrCreateGitHubUser(
             "That GitHub account or email is already linked to another account."
           );
         }
+        const racedShouldBeAdmin =
+          raced.isAdmin ||
+          isOwnerIdentity({ email: raced.email, githubLogin });
         await prisma.user.update({
           where: { id: raced.id },
-          data: { githubId, githubLogin, avatarUrl },
+          data: {
+            githubId,
+            githubLogin,
+            avatarUrl,
+            ...(racedShouldBeAdmin && !raced.isAdmin ? { isAdmin: true } : {}),
+          },
         });
         return {
-          user: { id: raced.id, email: raced.email, name: raced.name, isAdmin: raced.isAdmin },
+          user: {
+            id: raced.id,
+            email: raced.email,
+            name: raced.name,
+            isAdmin: racedShouldBeAdmin,
+          },
           linkedExisting: true,
           created: false,
         };
@@ -189,6 +216,8 @@ export async function linkGitHubProfileToUser(
       `That GitHub account (@${githubLogin}) is already linked to another TheTool account (${owner.email}). Sign out and continue with GitHub instead.`
     );
   }
+  const shouldBeAdmin =
+    user.isAdmin || isOwnerIdentity({ email: user.email, githubLogin });
   return prisma.user.update({
     where: { id: userId },
     data: {
@@ -196,6 +225,7 @@ export async function linkGitHubProfileToUser(
       githubLogin,
       avatarUrl,
       ...(user.name ? {} : { name: githubLogin }),
+      ...(shouldBeAdmin && !user.isAdmin ? { isAdmin: true } : {}),
     },
     select: { id: true, email: true, name: true, isAdmin: true },
   });

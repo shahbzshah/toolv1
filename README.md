@@ -185,10 +185,15 @@ is no SQLite fallback.
 
 - **Vercel** project `app-green-ten-35`, auto-deploys from this repo's `main`.
 - Build command (`package.json`):
-  `prisma generate && node scripts/deploy-migrate.mjs && next build`
+  `prisma generate && node scripts/deploy-migrate.mjs && node scripts/ensure-owner-admin.mjs && next build`
 - `scripts/deploy-migrate.mjs` guards against UTF-8 BOM migration files, safely
   marks known additive/idempotent failed migrations rolled-back (Prisma P3009
   recovery, no data deletion), then runs `prisma migrate deploy`.
+- `scripts/ensure-owner-admin.mjs` ensures the owner account(s) have
+  `User.isAdmin=true` (no projects/data touched; promotes accounts matching
+  `ADMIN_EMAIL(S)`/`OWNER_EMAILS`/`OWNER_GITHUB_LOGINS` + known owner defaults,
+  else the account with the most projects). GitHub login also preserves/promotes
+  owner admin via `src/lib/owner-identity.ts`.
 - **Set `AUTH_SECRET` before deploying** — the production server refuses to
   start without it. Use the current `APP_SECRET` DB row value so existing
   sessions and encrypted settings keep working, then delete the `APP_SECRET`

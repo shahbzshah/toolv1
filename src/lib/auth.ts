@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { SignJWT, jwtVerify } from "jose";
 import { prisma } from "./db";
+import { isOwnerEmail as isOwnerEmailHint } from "./owner-identity";
 
 const COOKIE_NAME = "tt_session";
 
@@ -234,8 +235,7 @@ export async function requireUser(
  * Override with the ADMIN_EMAIL env var.
  */
 export function isOwnerEmail(email: string): boolean {
-  const owner = (process.env.ADMIN_EMAIL || "megahent8@gmail.com").toLowerCase();
-  return email.toLowerCase() === owner;
+  return isOwnerEmailHint(email);
 }
 
 /** True if the user is an admin: DB flag or owner email. */

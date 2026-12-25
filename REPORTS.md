@@ -1860,3 +1860,48 @@ the corrected migration only adds nullable columns + one unique index with IF NO
 migrate deploy; status to be confirmed READY via commit status API.
 
 
+
+---
+
+## Hotfix — Owner account admin + GitHub-login admin guard (2026-12-25)
+
+**Problem**
+- Megah's logged-in account had `User.isAdmin=false`, so Settings admin tabs (Admin → System vault,
+  where `GITHUB_OAUTH_CLIENT_ID` / `GITHUB_OAUTH_SECRET` live) were inaccessible. `isOwnerEmail`
+  only matched one hard-coded/`ADMIN_EMAIL` address, which did not match his logged-in account
+  (old `megahent8@gmail.com` account vs GitHub identity / GitHub noreply email).
+
+**Fix**
+- `src/lib/owner-identity.ts` (new, pure): owner identity hints — env
+  `ADMIN_EMAIL`/`ADMIN_EMAILS`/`OWNER_EMAILS` + defaults `megahent8@gmail.com`,
+  `shahbzshah@users.noreply.github.com`; env `OWNER_GITHUB_LOGINS` + default `shahbzshah`.
+  `isOwnerEmail`, `isOwnerGitHubLogin`, `isOwnerIdentity`.
+- `src/lib/auth.ts` — `isOwnerEmail` now uses shared owner hints; `isAdminUser` still checks DB
+  `isAdmin` flag first-class (so a promoted account is admin regardless of email).
+- `src/lib/github-login.ts` — admin guard through every GitHub login branch:
+  - existing by `githubId`: never demotes; if `isAdmin` or owner identity → keeps/sets `isAdmin=true`;
+  - existing by email (link): keeps `isAdmin`; owner identity sets `isAdmin=true`;
+  - new GitHub account: `isAdmin: isOwnerIdentity({ email, githubLogin })`;
+  - raced P2002 path + `linkGitHubProfileToUser` (Connect flow): same preserve/promote guard.
+  Never sets `isAdmin: false`; callback session TTL uses the updated `account.user.isAdmin`.
+- `scripts/ensure-owner-admin.mjs` (new, runs in build after `deploy-migrate` and before `next build`):
+  - selects owner accounts by hints (any account matching owner email or GitHub login, so both the
+    old email account and the logged-in GitHub account can be promoted), else the account with the
+    most projects (existing data owner), else single/oldest account;
+  - updates ONLY `User.isAdmin=true` — no deletes, no project/row moves;
+  - re-queries and verifies `allTargetsAdmin` AND project counts before/after equal
+    (`projectsPreserved`), writes non-PII proof to `public/owner-admin-proof.json` on Vercel;
+  - package build + `db:ensure-owner-admin` wired; README updated.
+- `scripts/owner-admin-test.mjs` (new) — O1–O11: owner hints/env, target selection (owner email +
+  GitHub login, ignores unrelated power user, most-projects fallback, oldest/single), build order,
+  no destructive ops, GitHub login admin guards, Settings admin/system-vault access path.
+
+**Data safety**: only `isAdmin` boolean changes on the owner's existing user row(s); projects/data
+are read for verification only and never modified.
+
+**Tests**: `npx tsc --noEmit` exit 0; `node scripts/owner-admin-test.mjs` ALL PASS (O1–O11).
+
+**Commit**: HGFIX-OWNER-ADMIN. **Deploy state**: pending Vercel deploy; proof fetched from
+`https://thetool.megahent.cv/owner-admin-proof.json` after READY.
+
+
