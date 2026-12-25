@@ -358,12 +358,12 @@ async function readCanvasInstances(
 }
 
 /** Collapse duplicate-title canvas screens (keep newest) on every sync. */
-async function collapseCanvasDuplicates(apiKey: string, stitchProjectId: string, screens: StitchScreenSummary[]) {
+async function collapseCanvasDuplicates(apiKey: string, stitchProjectId: string, screens: StitchScreenSummary[]): Promise<{ collapsed: number; canvas: number; ok: boolean }> {
   const instances = await readCanvasInstances(apiKey, stitchProjectId);
-  if (!instances?.length) return;
+  if (!instances?.length) return { collapsed: 0, canvas: instances?.length ?? -1, ok: false };
   const { titlesById } = pickCanonicalScreenIds({ instances, screens });
   const plan = planCanvasDedupe({ instances, titlesById });
-  if (!plan.collapsed) return;
+  if (!plan.collapsed) return { collapsed: 0, canvas: instances.length, ok: true };
   let ok = false;
   for (const body of [plan.instances, plan.instances.map(compactScreenInstance)]) {
     const res = await fetch(`${stitchRestBase()}/v1/projects/${stitchProjectId}?updateMask=screenInstances`, {
@@ -374,7 +374,7 @@ async function collapseCanvasDuplicates(apiKey: string, stitchProjectId: string,
     console.info(`[stitch] canvas dedupe collapsed=${plan.collapsed} status=${res?.status} body=${res && !res.ok ? (await res.text().catch(() => "")).slice(0, 300) : ""}`);
     if (res?.ok) { ok = true; break; }
   }
-  return ok;
+  return { collapsed: plan.collapsed, canvas: instances.length, ok };
 }
 
 /**
@@ -873,7 +873,7 @@ export async function importScreensFromStitch(
     if (screens.length === 0) {
       throw new Error("That Stitch project has no screens yet — generate the design there first, then import.");
     }
-    await collapseCanvasDuplicates(apiKey, stitchProjectId, screens.map((s) => {
+    const canvasDedupe = await collapseCanvasDuplicates(apiKey, stitchProjectId, screens.map((s) => {
       const data = (s as { data?: { id?: unknown; name?: unknown; title?: unknown } }).data;
       const raw = s as { screenId?: string; id?: string };
       return {
@@ -881,7 +881,7 @@ export async function importScreensFromStitch(
         name: typeof data?.name === "string" ? data.name : undefined,
         title: typeof data?.title === "string" ? data.title : undefined,
       };
-    })).catch(() => {});
+    })).catch(() => ({ collapsed: 0, canvas: -2, ok: false }));
 
     // Filenames are derived from the screen's title, which Stitch returns
     // in the list response — no HTML download needed to know the name.
@@ -982,6 +982,7 @@ export async function importScreensFromStitch(
       updated,
       kept,
       skipped: screens.length - created.length,
+      canvasDedupe,
       totalChars,
     };
   } finally {

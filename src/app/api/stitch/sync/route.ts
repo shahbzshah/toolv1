@@ -72,7 +72,7 @@ export async function POST(req: Request) {
   const generatingFresh = isGenerationFresh(prompt.generatingAt);
 
   try {
-    const { batchId, created, updated, kept, skipped } = await importScreensFromStitch(
+    const { batchId, created, updated, kept, skipped, canvasDedupe } = await importScreensFromStitch(
       auth.user.id,
       projectId,
       stitchProjectId,
@@ -110,6 +110,7 @@ export async function POST(req: Request) {
       updated,
       kept,
       skipped,
+      canvasDedupe,
       uploads: created,
       expected,
       importedTotal: importedNow,
