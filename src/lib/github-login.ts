@@ -11,8 +11,7 @@
 import { randomBytes } from "crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { hashPassword } from "@/lib/auth";
-import { isOwnerIdentity } from "@/lib/owner-identity";
+import { hashPassword, isOwnerEmail } from "@/lib/auth";
 import type { GitHubProfile } from "@/lib/github";
 
 export type GitHubAccountUser = {
@@ -64,11 +63,9 @@ export async function findOrCreateGitHubUser(
     select: { id: true, email: true, name: true, isAdmin: true },
   });
   if (byGithub) {
-    // Owner guard: GitHub login never demotes an admin, and promotes the
-    // configured owner email/GitHub login if its DB flag was false.
-    const shouldBeAdmin =
-      byGithub.isAdmin ||
-      isOwnerIdentity({ email: byGithub.email, githubLogin });
+    // Admin guard: GitHub login never demotes an admin; ADMIN_EMAIL env
+    // identity (if configured) is promoted, never a hardcoded email.
+    const shouldBeAdmin = byGithub.isAdmin || isOwnerEmail(byGithub.email);
     const updated = await prisma.user.update({
       where: { id: byGithub.id },
       data: {
@@ -101,9 +98,7 @@ export async function findOrCreateGitHubUser(
           "This email is already linked to a different GitHub account. Sign in with that GitHub account or contact the owner."
         );
       }
-      const shouldBeAdmin =
-        byEmail.isAdmin ||
-        isOwnerIdentity({ email: byEmail.email, githubLogin });
+      const shouldBeAdmin = byEmail.isAdmin || isOwnerEmail(byEmail.email);
       const updated = await prisma.user.update({
         where: { id: byEmail.id },
         data: {
@@ -133,8 +128,8 @@ export async function findOrCreateGitHubUser(
         githubId,
         githubLogin,
         avatarUrl,
-        // Owner guard: first GitHub login for an owner identity keeps admin.
-        isAdmin: isOwnerIdentity({ email: finalEmail, githubLogin }),
+        // Admin guard: DB isAdmin flag or ADMIN_EMAIL env only.
+        isAdmin: isOwnerEmail(finalEmail),
         // GitHub OAuth proves control of the account; no separate email link.
         emailVerifiedAt: new Date(),
       },
@@ -159,8 +154,7 @@ export async function findOrCreateGitHubUser(
           );
         }
         const racedShouldBeAdmin =
-          raced.isAdmin ||
-          isOwnerIdentity({ email: raced.email, githubLogin });
+          raced.isAdmin || isOwnerEmail(raced.email);
         await prisma.user.update({
           where: { id: raced.id },
           data: {
@@ -216,8 +210,7 @@ export async function linkGitHubProfileToUser(
       `That GitHub account (@${githubLogin}) is already linked to another TheTool account (${owner.email}). Sign out and continue with GitHub instead.`
     );
   }
-  const shouldBeAdmin =
-    user.isAdmin || isOwnerIdentity({ email: user.email, githubLogin });
+  const shouldBeAdmin = user.isAdmin || isOwnerEmail(user.email);
   return prisma.user.update({
     where: { id: userId },
     data: {

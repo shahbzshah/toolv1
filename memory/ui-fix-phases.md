@@ -69,9 +69,7 @@
 - Verified with a local mock OpenAI server: test endpoint listed models,
   hunter analyze returned provider=openai/model=mock from BYOK config.
   DB schema applied with `prisma db push` (build script does this too).
-  NOTE: the browser test session user is megahent@gmail.com (not owner
-  megahent8@gmail.com) â€” admin was temporarily granted in dev DB for
-  testing, then revoked.
+  NOTE: the browser test session user is a separate non-owner test account (not the owner) -> admin was temporarily granted in dev DB for testing, then revoked.
 - Hunter "What the AI does not know" card now answers "â€¦and where to get
   it": each standing unknown (retention, DAU/MAU, CAC/LTV, competitor
   revenue) renders topic + explanation + source chips (own analytics
@@ -151,7 +149,7 @@
   md:px-8, history was pt-10).
 - **Dock clearance**: <main> in layout.tsx carries lg:pb-24 so the
   floating steps dock never covers the last row. Do NOT put this padding on
-  the AppHeader content column — it lands after the footer and leaves a
+  the AppHeader content column ï¿½ it lands after the footer and leaves a
   dead strip under it.
 - **Theme plumbing**: color-scheme: light|dark on :root/.dark (native
   scrollbars, selects, autofill were staying light in dark mode). Radius
@@ -177,7 +175,7 @@ without decoration; cards fixed on hunter detail + export first.
 
 - **One family.** Red Hat Text removed; --font-serif now points at
   Instrument Sans in @theme inline, so all 98 ont-serif headings render
-  the UI sans with zero class churn. The var name is legacy — rename to
+  the UI sans with zero class churn. The var name is legacy ï¿½ rename to
   --font-display in a later pass.
 - **Light theme neutralised**: --background #fbf8ff -> #f7f7f8, and the
   lavender secondary/muted/accent/border tints -> neutral greys. The old
@@ -188,11 +186,11 @@ without decoration; cards fixed on hunter detail + export first.
   hero stays as the page's one card.
 - **Export tool picker**: 4-up icon grid -> radio-style list (icon, name,
   tagline, check). ole=radio was dropped for ria-pressed because roving
-  tabindex was not implemented — don't re-add radio roles without arrow keys.
+  tabindex was not implemented ï¿½ don't re-add radio roles without arrow keys.
 - **Arrows**: removed from inline links (dashboard, history, "How we score",
   table Inspect, radar meta, Open conversation). Kept on back links and the
   one terminal CTA per screen.
-- **Dots**: · now only in dense table/stat cells; prose/metadata rows use
+- **Dots**: ï¿½ now only in dense table/stat cells; prose/metadata rows use
   commas or spacing.
 - **Sparkles** (auto_awesome/auto_fix_high) -> sync/description/check/terminal.
 - **Pulsing dots** -> static, except a genuinely running scan chip.
@@ -217,8 +215,8 @@ generate.mjs (seeded PRNG, hue bands, 4 harmony schemes), score.mjs (rubric),
 index.mjs (candidates/shortlist), scripts/palette-lab.mjs (proof sheet),
 scripts/color-test.mjs (27 tests), scripts/calibrate.mjs (features/design-md).
 
-Why: the old 16-palette library was measured first — contrast was FINE (0/17
-defects). The real defects: 13 of 17 palettes had an accent within 8° of the
+Why: the old 16-palette library was measured first ï¿½ contrast was FINE (0/17
+defects). The real defects: 13 of 17 palettes had an accent within 8ï¿½ of the
 primary (roles collapse into one colour), and the 6-token model has no
 on-primary/muted/border, so whatever generates screens invents them badly.
 
@@ -226,13 +224,13 @@ Decisions: 16 tokens; math + proof sheet (no Playwright); calibrate against
 the 134 DESIGN.md files; human picks the winner from 5.
 
 Gotchas found while building:
-- Gamut: reduce chroma, never clamp RGB — clamping shifts hue.
+- Gamut: reduce chroma, never clamp RGB ï¿½ clamping shifts hue.
 - Harmony tolerances must compare SHORTEST hue distance (0..180), not the
-  signed offset: triadic +240° is 120° away, and comparing 120 against a
-  225–255 window failed every correct triadic palette.
+  signed offset: triadic +240ï¿½ is 120ï¿½ away, and comparing 120 against a
+  225ï¿½255 window failed every correct triadic palette.
 - Score checks must be bands, not pass/fail: pass/fail gave every generated
   candidate a flat 100.
-- Do NOT require primary to out-saturate the ACCENT — real design systems
+- Do NOT require primary to out-saturate the ACCENT ï¿½ real design systems
   routinely use a louder accent. Only secondary must sit below primary.
   (Calibration flagged this immediately.)
 - Dark palettes average ~1.7 pts above light, so bestPalettes balances
@@ -250,7 +248,7 @@ pm run palette:calibrate. Proof sheet: palette-proof.html at project
 root. It is NOT served by Next; a one-file static server on :4173 serves it
 (whitelisted to that filename so .env stays unreachable).
 
-## Palette engine v2 — built on the skills, not on taste (2026-12-14)
+## Palette engine v2 ï¿½ built on the skills, not on taste (2026-12-14)
 
 Researched the six skills in anti-ai-slop-design-map.md and rebuilt the engine
 around their rules instead of my own.
@@ -262,10 +260,10 @@ around their rules instead of my own.
   anchor. Two finance apps still differ; neither leaves the industry convention.
 - **Rubric recalibrated against the corpus.** Two of my rules were taste, not
   rules, and the corpus falsified them:
-  * "brand roles must be hue-distant" — 60 of 62 professional palettes use a
+  * "brand roles must be hue-distant" ï¿½ 60 of 62 professional palettes use a
     monochromatic brand scale (#2563EB / #3B82F6). Now scored by ?E
     (distinguishable), not hue degrees.
-  * "body text above 18:1 is harsh" — near-black on white is 19–21:1 and
+  * "body text above 18:1 is harsh" ï¿½ near-black on white is 19ï¿½21:1 and
     normal. Upper penalty removed from body and on-primary checks.
   Anchors now score min 78.7 / median 97.7 / max 100. A test asserts median
   =90 and no anchor below 70, so the rubric cannot silently drift.
@@ -310,7 +308,7 @@ around their rules instead of my own.
   calls; POST regenerated the prompt with the new palette and no #10B981.
 - Gotcha: existing StitchPrompt rows keep the palette they were generated with.
   A project shows the new palette badge next to an old prompt until Regenerate
-  is pressed. That is by design (prompt = snapshot), but it looks like a bug —
+  is pressed. That is by design (prompt = snapshot), but it looks like a bug ï¿½
   if it needs fixing, store paletteId on StitchPrompt and compare.
 - Gates: tsc clean, test:color 30/30, worker + detector ALL PASS, build green.
 

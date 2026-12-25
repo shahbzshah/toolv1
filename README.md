@@ -139,9 +139,11 @@ platform's framework.
 - Data is owner-scoped: an account only sees its own ideas, projects and
   packs. Share links are public read-only, expire after 30 days, record
   `lastViewedAt`, and can be revoked by the owner.
-- Admin is the owner email (`megahent8@gmail.com`, overridable with the
-  `ADMIN_EMAIL` env var). Only the admin can open Settings, reset passwords,
-  or manage watchlist keywords.
+- Admin access comes from the DB `User.isAdmin` flag: the first account created
+  on a fresh/wipe database becomes admin automatically. An optional
+  `ADMIN_EMAIL` env var grants owner-email admin too (no hardcoded default).
+  Admin Settings tabs (Overview, Users, Projects, System vault, Diagnostics)
+  are shown only to admins.
 - AI error replies name the provider HTTP status and the model tried, and
   are never saved to chat history.
 - Durable per-IP rate limits live in Postgres (`RateLimitBucket`): auth
@@ -171,7 +173,7 @@ npm install
 #   VISION_MODEL=...
 #   RESEND_API_KEY=...              # required to email verification/reset links
 #   NEXT_PUBLIC_APP_URL=...         # base URL for emailed links
-#   ADMIN_EMAIL=...                 # defaults to megahent8@gmail.com
+#   ADMIN_EMAIL=...                 # optional owner-email admin override (no default)
 npx prisma generate
 npx prisma migrate deploy
 npm run dev        # or `npm run dev:keep` (watchdog; restarts `next dev` on exit)
@@ -185,15 +187,14 @@ is no SQLite fallback.
 
 - **Vercel** project `app-green-ten-35`, auto-deploys from this repo's `main`.
 - Build command (`package.json`):
-  `prisma generate && node scripts/deploy-migrate.mjs && node scripts/ensure-owner-admin.mjs && next build`
+  `prisma generate && node scripts/deploy-migrate.mjs && next build`
 - `scripts/deploy-migrate.mjs` guards against UTF-8 BOM migration files, safely
   marks known additive/idempotent failed migrations rolled-back (Prisma P3009
   recovery, no data deletion), then runs `prisma migrate deploy`.
-- `scripts/ensure-owner-admin.mjs` ensures the owner account(s) have
-  `User.isAdmin=true` (no projects/data touched; promotes accounts matching
-  `ADMIN_EMAIL(S)`/`OWNER_EMAILS`/`OWNER_GITHUB_LOGINS` + known owner defaults,
-  else the account with the most projects). GitHub login also preserves/promotes
-  owner admin via `src/lib/owner-identity.ts`.
+- Admin access is the DB `User.isAdmin` flag plus the optional `ADMIN_EMAIL`
+  env var. The first account created on a fresh database becomes admin
+  automatically via `/api/auth/register`. GitHub login preserves/promotes admin
+  (DB flag or `ADMIN_EMAIL` only). No personal emails are hardcoded in code.
 - **Set `AUTH_SECRET` before deploying** — the production server refuses to
   start without it. Use the current `APP_SECRET` DB row value so existing
   sessions and encrypted settings keep working, then delete the `APP_SECRET`

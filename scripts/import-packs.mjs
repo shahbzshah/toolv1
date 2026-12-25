@@ -139,7 +139,12 @@ async function main() {
   const { PrismaClient } = await import("@prisma/client");
   const prisma = new PrismaClient();
   try {
-    const email = (argValue("--email") || process.env.PACK_OWNER_EMAIL || "megahent@gmail.com").trim().toLowerCase();
+    const email = (argValue("--email") || process.env.PACK_OWNER_EMAIL || "").trim().toLowerCase();
+    if (!email) {
+      console.error("Pass --email <the login email to own the imported projects> or set PACK_OWNER_EMAIL.");
+      process.exitCode = 1;
+      return;
+    }
     const user = await prisma.user.findUnique({
       where: { email },
       select: { id: true, email: true, name: true },

@@ -22,19 +22,21 @@ const check = (name, cond) => {
 const login = read("src/app/login/page.tsx");
 const register = read("src/app/register/page.tsx");
 check(
-  "1a login page is GitHub-only (Continue with GitHub, no password form, no /api/auth/login)",
+  "1a login page offers email+password AND Continue with GitHub",
   login.includes("Continue with GitHub") &&
     login.includes("/api/github/auth?mode=login") &&
-    !login.includes("type=\"password\"") &&
-    !login.includes("/api/auth/login") &&
-    !login.includes("Forgot password")
+    login.includes("type=\"email\"") &&
+    login.includes("type={showPassword ? \"text\" : \"password\"}") &&
+    login.includes("fetch(\"/api/auth/login\"")
 );
 check(
-  "1b register page is GitHub-only (Continue with GitHub, no password form, no /api/auth/register)",
+  "1b register page offers email+password AND Continue with GitHub",
   register.includes("Continue with GitHub") &&
     register.includes("/api/github/auth?mode=login") &&
-    !register.includes("type=\"password\"") &&
-    !register.includes("/api/auth/register")
+    register.includes("type=\"email\"") &&
+    register.includes("type={showPassword ? \"text\" : \"password\"}") &&
+    register.includes("fetch(\"/api/auth/register\"") &&
+    register.includes("validatePassword")
 );
 check(
   "1c email/password API routes kept server-side",

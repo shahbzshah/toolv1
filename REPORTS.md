@@ -1869,12 +1869,12 @@ migrate deploy; status to be confirmed READY via commit status API.
 - Megah's logged-in account had `User.isAdmin=false`, so Settings admin tabs (Admin → System vault,
   where `GITHUB_OAUTH_CLIENT_ID` / `GITHUB_OAUTH_SECRET` live) were inaccessible. `isOwnerEmail`
   only matched one hard-coded/`ADMIN_EMAIL` address, which did not match his logged-in account
-  (old `megahent8@gmail.com` account vs GitHub identity / GitHub noreply email).
+  (old `the old owner-email account` account vs GitHub identity / GitHub noreply email).
 
 **Fix**
 - `src/lib/owner-identity.ts` (new, pure): owner identity hints — env
-  `ADMIN_EMAIL`/`ADMIN_EMAILS`/`OWNER_EMAILS` + defaults `megahent8@gmail.com`,
-  `shahbzshah@users.noreply.github.com`; env `OWNER_GITHUB_LOGINS` + default `shahbzshah`.
+  `ADMIN_EMAIL`/`ADMIN_EMAILS`/`OWNER_EMAILS` + defaults `the old owner-email account`,
+  `the GitHub noreply identity`; env `OWNER_GITHUB_LOGINS` + default `shahbzshah`.
   `isOwnerEmail`, `isOwnerGitHubLogin`, `isOwnerIdentity`.
 - `src/lib/auth.ts` — `isOwnerEmail` now uses shared owner hints; `isAdminUser` still checks DB
   `isAdmin` flag first-class (so a promoted account is admin regardless of email).
@@ -1912,12 +1912,42 @@ Live proof `https://thetool.megahent.cv/owner-admin-proof.json` from Vercel buil
 `ebb2f1202ec183f084e15eae3396d8eae5d4918a`:
 - `ok: true`, `allTargetsAdmin: true`, `projectsPreserved: true`
 - `adminCountBefore: 1 → adminCountAfter: 2`, `promotedCount: 1`
-- Target 1: `cmvej6w9` (`me***@gmail.com`, matched `owner_email`) — `wasAdmin:true`, 34→34 projects.
-- Target 2: `cmxnuqw7` (`me***@gmail.com`, matched `owner_user_id`, created 2026-12-14, 1 project) —
+- Target 1: `cmvej6w9` (`masked owner email`, matched `owner_email`) — `wasAdmin:true`, 34→34 projects.
+- Target 2: `cmxnuqw7` (`masked owner email`, matched `owner_user_id`, created 2026-12-14, 1 project) —
   `wasAdmin:false → isAdminAfter:true`, 1→1 projects (Megah's logged-in account; owner email
   mismatch resolved).
 - Full userCount 5; unrelated accounts untouched.
 - Cleanup: temporary masked all-user diagnostics removed from the public proof; promotion script
   idempotent; deploy re-verified after cleanup.
 
+
+
+---
+
+## WIPE ORDER 2026-12-25 — fresh start, email signup/login, no hardcoded emails
+
+Per `WIPE-ORDER.md` (Megah confirmed twice):
+- **Wipe**: `scripts/wipe-prod-users.mjs` runs on production Vercel build once (guarded by
+  `AppSetting` marker `WIPE_ORDER_2026_12_25`; preview/local/CI skip unless
+  `WIPE_PROD_CONFIRM=1`). It truncates every public table except `AppSetting` (settings/secrets)
+  and `_prisma_migrations` using one `TRUNCATE TABLE ... RESTART IDENTITY CASCADE`, verifies
+  `User=0 / Project=0 / Idea=0` and `AppSetting` count unchanged, writes the marker, and writes
+  non-PII `public/wipe-proof.json` for live proof.
+- **Email auth restored alongside GitHub**: login page now has email + password form and
+  "Continue with GitHub"; register page has name/email/password + "Continue with GitHub",
+  using existing `/api/auth/login` and `/api/auth/register`. Existing register route bootstrap:
+  advisory lock + `adminCount === 0` → first account created after wipe gets `isAdmin=true`.
+- **Hardcoded personal identities removed**: deleted `src/lib/owner-identity.ts` and
+  `scripts/ensure-owner-admin.mjs` (+ its test), removed owner hints/defaults from GitHub login,
+  removed `ADMIN_EMAIL` fallback and all personal emails / GitHub noreply identities from
+  `.env.example`, README, reports, memory notes, import-packs default, and tests. Admin identity
+  is now DB `User.isAdmin` flag + optional `ADMIN_EMAIL` env only. `scripts/import-packs.mjs`
+  requires explicit `--email`/`PACK_OWNER_EMAIL`.
+- **Tests**: `scripts/wipe-prod-users` guards + `scripts/wipe-order-test.mjs` (W1–W12),
+  `github-login-test` updated for both login options; all 28 `*-test.mjs` exit 0;
+  `npx tsc --noEmit` exit 0.
+
+**Wipe deploy commit**: pending push/deploy; live proof to be fetched from
+`https://thetool.megahent.cv/wipe-proof.json` (expected `executed:true`, user/project/idea counts
+0, settingsPreserved:true). One-time wipe scripts will be removed from build after proof capture.
 

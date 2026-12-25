@@ -2,7 +2,6 @@ import { NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { SignJWT, jwtVerify } from "jose";
 import { prisma } from "./db";
-import { isOwnerEmail as isOwnerEmailHint } from "./owner-identity";
 
 const COOKIE_NAME = "tt_session";
 
@@ -180,7 +179,8 @@ export async function isDevNoAuthActive(): Promise<boolean> {
 
 /** The owner user row, or null. Used only by the dev bypass. */
 async function getOwnerUser(): Promise<SessionUser | null> {
-  const owner = (process.env.ADMIN_EMAIL || "megahent8@gmail.com").toLowerCase();
+  const owner = getOwnerEmail();
+  if (!owner) return null;
   const user = await prisma.user.findFirst({
     where: { email: owner },
     select: { id: true, email: true, name: true, emailVerifiedAt: true },
@@ -229,13 +229,20 @@ export async function requireUser(
   return { user: owner, viaBypass: true };
 }
 
+/** Configured admin email from the ADMIN_EMAIL env var only — no default. */
+export function getOwnerEmail(): string | null {
+  const owner = (process.env.ADMIN_EMAIL ?? "").trim().toLowerCase();
+  return owner || null;
+}
+
 /**
- * Owner email: always treated as admin, even if the isAdmin DB flag was
- * never set (e.g. accounts created before the admin column existed).
- * Override with the ADMIN_EMAIL env var.
+ * Owner email from ADMIN_EMAIL env only (no hardcoded personal email).
+ * Admin identity otherwise comes from the DB User.isAdmin flag.
  */
 export function isOwnerEmail(email: string): boolean {
-  return isOwnerEmailHint(email);
+  const owner = getOwnerEmail();
+  if (!owner) return false;
+  return email.trim().toLowerCase() === owner;
 }
 
 /** True if the user is an admin: DB flag or owner email. */
