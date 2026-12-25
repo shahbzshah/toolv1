@@ -15,6 +15,7 @@ import QuotaIndicator from "@/components/QuotaIndicator";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import ScoutMarkdown from "@/components/scout/ScoutMarkdown";
 import { timeAgo } from "@/lib/hunter/ui";
+import { MIN_BRIEF_FEATURES } from "@/lib/scout/review-brief";
 import { Card, EmptyState, Expander, Modal, Spinner, toast } from "@/components/ui";
 import { PIPELINE_STEPS } from "@/components/ui/stepper";
 
@@ -604,6 +605,11 @@ export default function RefinePage({
 
   /** Save the deterministic server-built brief (idea fields → REFINED_BRIEF). */
   async function saveDeterministicBrief() {
+    if ((idea?.features.length ?? 0) < MIN_BRIEF_FEATURES) {
+      throw new Error(
+        `Add at least ${MIN_BRIEF_FEATURES} concrete MVP features before saving the brief — use “Draft idea from analysis” or discuss them in chat.`
+      );
+    }
     const res = await apiFetch("/api/refine/save-brief", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -638,6 +644,12 @@ export default function RefinePage({
    */
   async function saveBrief() {
     if (!ideaId || briefSaving) return;
+    if ((idea?.features.length ?? 0) < MIN_BRIEF_FEATURES) {
+      setError(
+        `Add at least ${MIN_BRIEF_FEATURES} concrete MVP features before saving the brief — use “Draft idea from analysis” or discuss them in chat.`
+      );
+      return;
+    }
     setBriefSaving(true);
     setError("");
     try {
@@ -708,6 +720,12 @@ export default function RefinePage({
    * generates the Stitch prompt). No chat round-trip required. */
   async function saveBriefAndContinue() {
     if (!ideaId || saveContinueBusy) return;
+    if ((idea?.features.length ?? 0) < MIN_BRIEF_FEATURES) {
+      setError(
+        `Add at least ${MIN_BRIEF_FEATURES} concrete MVP features before saving the brief — use “Draft idea from analysis” or discuss them in chat.`
+      );
+      return;
+    }
     setSaveContinueBusy(true);
     setError("");
     try {
@@ -1398,12 +1416,12 @@ export default function RefinePage({
 
           {/* Draft from analysis — also shown when the feature list is empty
               or junk (<4), so a failed intake draft never blocks the user. */}
-          {idea && idea.features.length < 4 && analysisText && (
+          {idea && idea.features.length < MIN_BRIEF_FEATURES && analysisText && (
             <div>
               <button
                 onClick={draftFromAnalysis}
                 disabled={drafting}
-                className="btn-secondary w-full"
+                className="btn-primary w-full"
               >
                 <span className="material-symbols text-[18px]">description</span>
                 <span>{drafting ? "Drafting…" : "Draft idea from analysis"}</span>
@@ -1485,7 +1503,15 @@ export default function RefinePage({
               <button
                 type="button"
                 onClick={saveBrief}
-                disabled={briefSaving}
+                disabled={
+                  briefSaving ||
+                  (idea?.features.length ?? 0) < MIN_BRIEF_FEATURES
+                }
+                title={
+                  (idea?.features.length ?? 0) < MIN_BRIEF_FEATURES
+                    ? `Add at least ${MIN_BRIEF_FEATURES} concrete MVP features first`
+                    : undefined
+                }
                 className="font-mono text-[11px] text-primary hover:underline disabled:opacity-50"
               >
                 {briefSaving
@@ -1510,6 +1536,16 @@ export default function RefinePage({
             {briefUpdatedAt && (
               <p className="font-mono text-[11px] text-score-high">
                 Saved {new Date(briefUpdatedAt).toLocaleString()}
+              </p>
+            )}
+            {(idea?.features.length ?? 0) < MIN_BRIEF_FEATURES && (
+              <p
+                className="mt-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                role="status"
+              >
+                Brief save is blocked until there are at least {MIN_BRIEF_FEATURES} concrete MVP features
+                (currently {idea?.features.length ?? 0}). Use “Draft idea from analysis” above or discuss
+                the features in chat first.
               </p>
             )}
           </Card>
@@ -1625,10 +1661,24 @@ export default function RefinePage({
           {/* Proceed CTA */}
           {ideaId && (
             <div className="flex flex-col gap-2 pt-2">
+              {(idea?.features.length ?? 0) < MIN_BRIEF_FEATURES && (
+                <p
+                  className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                  role="status"
+                >
+                  Add at least {MIN_BRIEF_FEATURES} concrete MVP features before saving the brief — use
+                  “Draft idea from analysis” above or discuss them in chat.
+                </p>
+              )}
               <button
                 type="button"
                 onClick={() => void saveBriefAndContinue()}
-                disabled={saveContinueBusy || sending || briefSaving}
+                disabled={
+                  saveContinueBusy ||
+                  sending ||
+                  briefSaving ||
+                  (idea?.features.length ?? 0) < MIN_BRIEF_FEATURES
+                }
                 className="btn-primary w-full !flex-col !items-stretch !gap-0.5 !px-5 !py-4 text-left"
               >
                 <span className="flex items-center justify-between gap-2 font-serif text-lg font-medium leading-tight">

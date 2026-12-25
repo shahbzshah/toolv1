@@ -23,7 +23,7 @@ Output ONLY a fenced JSON block — no other text:
 {
   "features": ["6-10 concrete, specific MVP features — what the app DOES, not vague goals"],
   "pitch": "2-3 complete sentences: what it is, who it's for, why it wins",
-  "targetAudience": "specific audience derived from the source material — never 'General users'",
+  "targetAudience": "specific audience derived from the source material — describe who they are, their situation and what they already do. NEVER 'General users', 'Everyone', or 'People searching for X apps on the Play Store'",
   "monetization": "concrete monetization model derived from the source (e.g. freemium with a paid tier, subscription per month, one-time purchase, ad-supported) — never 'Undecided' unless the source truly gives no signal"
 }
 \`\`\`
@@ -33,6 +33,7 @@ Rules:
 - NEVER output bare tags, platforms, categories or source labels as features ("ai", "app", "mobile", "android", "google play", "web app", "productivity", "hackernews", "hacker news", "show hn", "github", "reddit", "product hunt", "news", "generic template text").
 - If the source contains a "TEAM REVIEW" section, that is the panel's revised plan and the founder's answers are authoritative facts: build features, pitch, audience and monetization from it, and ignore any earlier pitch/audience/scope that contradicts it.
 - Otherwise, base everything on the source material: target the weaknesses and gaps it found, keep the strengths.
+- For Play Store analysis, derive features from the complaint themes and gap, and the audience from WHO has those complaints (role, situation, country/market if stated) — not the raw scan keyword.
 - "pitch" must be complete sentences — never cut off mid-sentence.
 - "features" must be the COMPLETE list.`;
 
@@ -60,7 +61,7 @@ export async function draftIdeaFromSource(args: {
       ],
       {
         temperature: 0.6,
-        maxTokens: args.maxTokens ?? 2048,
+        maxTokens: args.maxTokens ?? 3000,
         timeoutMs: args.timeoutMs ?? 50_000,
         userId: args.userId,
       }

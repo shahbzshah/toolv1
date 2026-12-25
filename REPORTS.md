@@ -1439,3 +1439,58 @@ dead-generation + honest-message checks); `node scripts/stitch-merge-test.mjs` A
    onto the edited revision and reports; a later Sync also collapses any leftover duplicate.
 
 **Commit**: R7-T5.
+
+---
+
+## Fix Pack 7 — TASK 1: Refine auto-drafts Play Store features; brief saved only with >=4 (2026-12-25)
+
+**Root causes**
+- Play Store `send-to-builder` created the project/idea/PRD without drafting when the
+  scorecard analysis carried no `mvp_scope.must_have` features (fresh Play Store scans do not),
+  so Refine landed at 0 features and `prdMarkdown` wrote "features: n/a". Audience defaulted to
+  `People searching for "<keyword>" apps on the Play Store`.
+- `/api/refine/draft` re-implemented its own model call/parse instead of the shared
+  `refine-draft` helper, and only filled blank audience fields (generic placeholders survived).
+- Save brief (client buttons, deterministic save, chat ```brief save, save-brief route) accepted
+  0 features.
+
+**Fix**
+- `src/app/api/hunter/opportunities/send-to-builder/route.ts` — when cleaned features < 4,
+  calls shared `draftIdeaFromSource` on the full analysis + review brief; stores the drafted 6–10
+  features, derived audience (replacing generic/blank audience; no more "People searching for X"
+  default), monetization and PRD. `prdMarkdown` now receives features, audience, monetization and
+  platform `mobile`, so PRD.md carries the canonical feature list. Route maxDuration 120s.
+- `src/lib/refine-draft.ts` — prompt explicitly derives a specific audience from who has the
+  complaints/market (never "General users" / "People searching for X"), maxTokens 3000 for 6–10
+  features.
+- `src/lib/scout/review-brief.ts` — pure helpers: `MIN_BRIEF_FEATURES = 4`, `parseFeatureList`,
+  `needsFeatureDraft`, `isGenericAudience` (empty, General users, People searching for…, Users
+  interested in…, To be sharpened in Refine).
+- `src/app/api/refine/draft/route.ts` — uses shared `draftIdeaFromSource`; replaces generic
+  placeholders for audience while preserving real wired pitch/audience/monetization; returns a
+  real error when no usable 4+ feature draft comes back.
+- Brief save blocked until >=4 concrete features everywhere:
+  `src/app/api/refine/save-brief/route.ts` returns 400 with a clear message;
+  `src/app/api/refine/chat/route.ts` refuses ```brief saves below 4 and appends a visible
+  warning; `src/app/refine/[projectId]/[ideaId]/page.tsx` guards save/continue + deterministic
+  save, disables the Save brief controls, shows an inline blocking warning, and promotes the
+  Draft button to primary when features < 4.
+- `scripts/feature-sanitize-test.mjs` — tests for helpers + generic audience cases.
+
+**Files**: `src/app/api/hunter/opportunities/send-to-builder/route.ts`,
+`src/app/api/refine/draft/route.ts`, `src/app/api/refine/save-brief/route.ts`,
+`src/app/api/refine/chat/route.ts`, `src/lib/refine-draft.ts`,
+`src/lib/scout/review-brief.ts`, `src/app/refine/[projectId]/[ideaId]/page.tsx`,
+`scripts/feature-sanitize-test.mjs`, `REPORTS.md`.
+
+**Tests**: `npx tsc --noEmit` exit 0; `node scripts/feature-sanitize-test.mjs` ALL PASS (new 4a–4h
+helpers: MIN=4, needs draft <4/junk, JSON parsing, generic audiences rejected, real audience kept).
+
+**Live-test steps for Ziggy** (fresh Play Store item → Make PRD)
+1. Refine lands with 6–10 drafted concrete features and a specific audience (no "People searching
+   for X"), PRD.md lists the same features, coverage denominator equals feature count.
+2. If the AI draft fails, Draft idea from analysis is the primary button and Save brief is
+   disabled/warned until >=4 features.
+3. Save brief & continue works once >=4 features exist.
+
+**Commit**: R7-T1.

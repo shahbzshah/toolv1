@@ -5,6 +5,10 @@ import { aiErrorMessage, chat, getModel } from "@/lib/ai";
 import { checkAiAccess } from "@/lib/ai-quota";
 import { completeAiUsage, estimateTokens, logAiUsage } from "@/lib/usage";
 import { saveDocWithSnapshot } from "@/lib/docgen";
+import {
+  cleanFeatureList,
+  MIN_BRIEF_FEATURES,
+} from "@/lib/scout/review-brief";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -256,6 +260,7 @@ export async function POST(req: Request) {
   let cleaned = reply;
   let updatedIdea: any = null;
   let briefSaved = false;
+  let briefWarning = "";
   let savedBriefContent: string | null = null;
   // Server-side timestamp of the saved brief (DB value) — the client shows
   // this instead of its own clock so the "saved" time never drifts on reload.
@@ -278,12 +283,18 @@ export async function POST(req: Request) {
     reply.match(/~~~[ \t]*brief\b[^\r\n]*[\r\n]+([\s\S]*?)[\r\n]*~~~/i);
   if (briefMatch && briefMatch[1].trim().length > 50) {
     const briefContent = briefMatch[1].trim().slice(0, 20000);
-    // Snapshot the previous brief so updates stay revertible (atomic with
-    // the write — see saveDocWithSnapshot).
-    const saved = await saveDocWithSnapshot(idea.id, "REFINED_BRIEF", briefContent);
-    briefSaved = true;
-    savedBriefContent = briefContent;
-    briefUpdatedAt = saved.doc.updatedAt.toISOString();
+    const usableFeatures = cleanFeatureList(features, 12);
+    if (usableFeatures.length >= MIN_BRIEF_FEATURES) {
+      // Snapshot the previous brief so updates stay revertible (atomic with
+      // the write — see saveDocWithSnapshot).
+      const saved = await saveDocWithSnapshot(idea.id, "REFINED_BRIEF", briefContent);
+      briefSaved = true;
+      savedBriefContent = briefContent;
+      briefUpdatedAt = saved.doc.updatedAt.toISOString();
+    } else {
+      // Save brief is blocked until the idea has >=4 concrete MVP features.
+      briefWarning = `Brief not saved — add at least ${MIN_BRIEF_FEATURES} concrete MVP features first (currently ${usableFeatures.length}). Use “Draft idea from analysis” or describe the MVP features, then save the brief.`;
+    }
     cleaned = cleaned.replace(briefMatch[0], "").trim();
   }
 
@@ -448,6 +459,9 @@ export async function POST(req: Request) {
   if (scopeGuardNote) {
     cleaned = cleaned ? `${cleaned}\n\n${scopeGuardNote}` : scopeGuardNote;
   }
+  if (briefWarning) {
+    cleaned = cleaned ? `${cleaned}\n\n⚠️ ${briefWarning}` : `⚠️ ${briefWarning}`;
+  }
 
   // Persist the assistant side of the exchange (the user side was saved
   // before the AI call, so a mid-flight 500 doesn't lose it).
@@ -473,6 +487,7 @@ export async function POST(req: Request) {
   return NextResponse.json({
     reply: cleaned,
     briefSaved,
+    briefWarning,
     brief: savedBriefContent,
     briefUpdatedAt,
     appliedUpdates,

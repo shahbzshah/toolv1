@@ -1,8 +1,12 @@
 import {
   cleanFeatureList,
+  isGenericAudience,
   isSourceLabel,
   isTagLikeFeature,
+  MIN_BRIEF_FEATURES,
+  needsFeatureDraft,
   parseDraftReply,
+  parseFeatureList,
 } from "../src/lib/scout/review-brief.ts";
 
 let fails = 0;
@@ -63,6 +67,17 @@ check("3f bare JSON inside prose parses", bareParsed?.features.length === 2);
 
 check("3g unparsable reply → null", parseDraftReply("not json at all") === null);
 check("3h reply with only labels → null", parseDraftReply('{"features":["hackernews","show hn","ai app"]}') === null);
+
+// 4. Play Store brief guards: empty/junk feature list needs a draft, generic
+//    audiences are rejected, real wired audiences survive.
+check("4a MIN_BRIEF_FEATURES is 4", MIN_BRIEF_FEATURES === 4);
+check("4b empty feature list needs draft", needsFeatureDraft("[]") && needsFeatureDraft(null));
+check("4c 3 real features still needs draft", needsFeatureDraft(JSON.stringify(["Offline logging", "CSV export", "Budget alerts"])));
+check("4d 4 real features needs no draft", !needsFeatureDraft(JSON.stringify(["Offline logging", "CSV export", "Budget alerts", "Receipt capture"])));
+check("4e junk-only list needs draft", needsFeatureDraft(JSON.stringify(["hackernews", "ai app", "google play"])));
+check("4f parseFeatureList reads JSON strings/arrays and rejects junk", parseFeatureList('["a","b"]').length === 2 && parseFeatureList(["x"]).length === 1 && parseFeatureList("oops").length === 0);
+check("4g generic audiences flagged", ["", "General users", "People searching for \"expense tracker\" apps on the Play Store", "Users interested in \"Duka\"", "To be sharpened in Refine"].every(isGenericAudience));
+check("4h real audience kept", !isGenericAudience("Small shop owners in Nairobi who track daily cash sales"));
 
 console.log(fails === 0 ? "\nALL PASS" : `\n${fails} FAILED`);
 if (fails > 0) process.exit(1);

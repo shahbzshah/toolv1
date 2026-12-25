@@ -2,10 +2,9 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { checkAiAccess } from "@/lib/ai-quota";
 import { requireUser } from "@/lib/auth";
-import { aiErrorMessage, chat, parseJsonLoose } from "@/lib/ai";
 import { completeAiUsage, estimateTokens, logAiUsage } from "@/lib/usage";
-import { cleanFeatureList } from "@/lib/scout/review-brief";
-import { DRAFT_SYSTEM } from "@/lib/refine-draft";
+import { cleanFeatureList, isGenericAudience } from "@/lib/scout/review-brief";
+import { draftIdeaFromSource } from "@/lib/refine-draft";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -70,100 +69,50 @@ export async function POST(req: Request) {
     );
   }
 
-  const draftUserPrompt =
-    `App: ${idea.title}\n\nMarket analysis:\n${idea.project.preferences.slice(0, 12000)}`;
-
-  // F5: log the AiUsage row BEFORE the AI call — attempts count against the
-  // daily quota even if the call dies mid-flight. tokensOut is filled in
-  // after the call succeeds.
+  // Shared draft helper (same prompt/quality as Play Store intake + crawler):
+  // returns null on any failure instead of throwing into creation.
+  const draftUserPrompt = `App: ${idea.title}\n\nMarket analysis:\n${idea.project.preferences.slice(0, 12000)}`;
   const attemptId = await logAiUsage({
     userId: auth.user.id,
     projectId,
     kind: "refine",
-    tokensIn: estimateTokens(DRAFT_SYSTEM.length + draftUserPrompt.length),
+    tokensIn: estimateTokens(idea.title.length + draftUserPrompt.length),
   });
-
-  // The AI call is the failure point when the MegahAI key/model is dead:
-  // an uncaught throw used to 500 with an EMPTY body, so the client showed
-  // the raw "Unexpected end of JSON input" error. Return a real JSON error.
-  let reply: string;
-  try {
-    reply = await chat(
-      [
-        { role: "system", content: DRAFT_SYSTEM },
-        { role: "user", content: draftUserPrompt },
-      ],
-      { temperature: 0.6, maxTokens: 2048, userId: auth.user.id }
+  const draft = await draftIdeaFromSource({
+    title: idea.title,
+    sourceText: idea.project.preferences,
+    userId: auth.user.id,
+    timeoutMs: 50_000,
+    maxTokens: 3000,
+  });
+  if (!draft) {
+    await completeAiUsage(attemptId, 0);
+    return NextResponse.json(
+      { error: "The AI didn't return a usable draft (needs 4+ concrete MVP features). Try again." },
+      { status: 502 }
     );
-  } catch (err) {
-    console.error("[refine/draft] AI call failed:", err);
-    return NextResponse.json({ error: aiErrorMessage(err) }, { status: 502 });
   }
-
-  // Fill in the output-token estimate on the attempt row (F5).
-  await completeAiUsage(attemptId, estimateTokens(reply.length));
-
-  // The model is instructed to return a fenced ```update block, but it
-  // sometimes returns bare JSON or a ```json fence instead — parse tolerantly.
-  let upd: any = null;
-  const fence = reply.match(/```(?:update|json)?\s*([\s\S]*?)\s*```/i);
-  if (fence) {
-    try {
-      upd = JSON.parse(fence[1]);
-    } catch {
-      // fall through to loose parsing
-    }
-  }
-  if (!upd) {
-    try {
-      upd = parseJsonLoose<any>(reply);
-    } catch {
-      return NextResponse.json(
-        { error: "The AI didn't return a draft. Try again." },
-        { status: 500 }
-      );
-    }
-  }
+  await completeAiUsage(attemptId, estimateTokens(JSON.stringify(draft).length));
 
   // Preservation rule (the fix for the 2026-10-25 overwrite bug): the brief
   // fields wired by send-to-builder — Hunter thesis pitch, keyword audience,
   // evidence monetisation — must survive drafting. The draft fills the
-  // FEATURES list and may fill a brief field only when that field is
-  // currently empty. This route is the single layer where draft results are
-  // applied, so no code path can overwrite a wired value with draft text.
+  // FEATURES list and may fill a brief field only when that field is currently
+  // empty/placeholder. Real wired values are never overwritten; generic
+  // "People searching for X" / "General users" placeholders are replaced.
   const isBlank = (v: unknown) =>
     v == null || (typeof v === "string" && !v.trim());
-  const data: any = {};
-  if (Array.isArray(upd.features)) {
-    // Drop tag/platform noise ("google play", "ai app", "mobile") the model
-    // sometimes slips into the list — same guard as the review → spec bridge.
-    const cleaned = cleanFeatureList(upd.features, 12);
-    if (cleaned.length > 0) data.features = JSON.stringify(cleaned);
+  const data: Record<string, string> = {};
+  data.features = JSON.stringify(draft.features);
+  if (draft.pitch && isBlank(idea.pitch)) data.pitch = draft.pitch.trim();
+  if (
+    draft.targetAudience &&
+    (isBlank(idea.targetAudience) || isGenericAudience(idea.targetAudience))
+  ) {
+    data.targetAudience = draft.targetAudience.trim();
   }
-  if (
-    typeof upd.pitch === "string" &&
-    upd.pitch.trim() &&
-    isBlank(idea.pitch)
-  )
-    data.pitch = upd.pitch.trim();
-  if (
-    typeof upd.targetAudience === "string" &&
-    upd.targetAudience.trim() &&
-    isBlank(idea.targetAudience)
-  )
-    data.targetAudience = upd.targetAudience.trim();
-  if (
-    typeof upd.monetization === "string" &&
-    upd.monetization.trim() &&
-    isBlank(idea.monetization)
-  )
-    data.monetization = upd.monetization.trim();
-
-  if (!data.features) {
-    return NextResponse.json(
-      { error: "The AI didn't return features. Try again." },
-      { status: 500 }
-    );
+  if (draft.monetization && isBlank(idea.monetization)) {
+    data.monetization = draft.monetization.trim();
   }
 
   const updated = await prisma.idea.update({

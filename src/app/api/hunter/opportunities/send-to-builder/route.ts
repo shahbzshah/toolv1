@@ -2,11 +2,19 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
 import { prdMarkdown } from "@/lib/scout/project";
+import { draftIdeaFromSource } from "@/lib/refine-draft";
 import {
   cleanFeatureList,
+  isGenericAudience,
+  MIN_BRIEF_FEATURES,
   parseIdeaReview,
   reviewToSpec,
 } from "@/lib/scout/review-brief";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+// First send may draft 6–10 MVP features from the market analysis (AI).
+export const maxDuration = 120;
 
 /**
  * POST /api/hunter/opportunities/send-to-builder — push a scanned Play Store
@@ -168,7 +176,7 @@ export async function POST(req: Request) {
     opp.scanJob?.keyword ||
     null;
   const hunterAudience = hunterKeyword
-    ? `People searching for "${hunterKeyword}" apps on the Play Store`
+    ? `${hunterKeyword} app users`
     : "";
 
   // Monetisation: grounded scorecard line first, then the legacy analysis'
@@ -213,7 +221,7 @@ export async function POST(req: Request) {
           (x: unknown): x is string => typeof x === "string" && x.trim().length > 0
         ).map((x: string) => x.trim())
       : [];
-  const hunterFeatures = reviewSpec ? reviewSpec.features : cleanFeatureList(legacyMustHaves, 8);
+  let hunterFeatures = reviewSpec ? reviewSpec.features : cleanFeatureList(legacyMustHaves, 8);
 
   // Pitch: the Hunter thesis (opportunity summary) where it exists — the
   // scored why-it-scores narrative — not a generated generic summary.
@@ -226,7 +234,7 @@ export async function POST(req: Request) {
   const baseIdeaPitch = isIntake
     ? `${opp.title} — ${opp.summary ?? "Researched app idea"}. Opportunity score ${opp.score}/100 from ${sourceLabel} research.`
     : hunterPitch;
-  const ideaPitch = reviewSpec?.pitch || baseIdeaPitch;
+  let ideaPitch = reviewSpec?.pitch || baseIdeaPitch;
 
   // Audience + monetization from the founder's review answers when the panel
   // produced them; otherwise the sourced Hunter/intake values above.
@@ -235,22 +243,67 @@ export async function POST(req: Request) {
       ? intakeDraft.audience
       : `Users interested in "${opp.title}"`
     : hunterAudience;
-  const targetAudience = (reviewSpec?.targetAudience || baseAudience || "General users")
+  let targetAudience = (reviewSpec?.targetAudience || baseAudience || "")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 500);
-  const monetization =
+  let monetization =
     reviewSpec?.monetization?.slice(0, 500) || (isIntake ? null : hunterMonetization);
+
+  // Play Store Make PRD must land with drafted MVP features like the crawler
+  // does (shared refine-draft). A fresh scorecard opportunity carries no
+  // feature list, and a review can answer only part of the MVP: draft 6–10
+  // concrete features from the full analysis/brief instead of landing Refine
+  // with 0 features and a generic "People searching for X" audience. If the
+  // draft fails, features stay empty so the prominent Draft button drives it
+  // and Save brief stays blocked until >=4 real features exist.
+  if (cleanFeatureList(hunterFeatures, 12).length < MIN_BRIEF_FEATURES) {
+    const draft = await draftIdeaFromSource({
+      title: opp.title,
+      sourceText: [
+        opp.title,
+        opp.summary ?? "",
+        reviewSpec?.brief ?? "",
+        typeof reviewSpec?.pitch === "string" ? reviewSpec.pitch : "",
+        ...(Array.isArray(reviewSpec?.features) ? reviewSpec.features : []),
+        analysisText,
+      ]
+        .filter((s) => typeof s === "string" && s.trim())
+        .join("\n\n"),
+      userId: auth.user.id,
+    });
+    if (draft) {
+      hunterFeatures = draft.features;
+      if (draft.targetAudience && (!targetAudience || isGenericAudience(targetAudience))) {
+        targetAudience = draft.targetAudience.replace(/\s+/g, " ").trim().slice(0, 500);
+      }
+      if (!monetization && draft.monetization) {
+        monetization = draft.monetization.trim().slice(0, 500);
+      }
+      if (!reviewSpec?.pitch && draft.pitch && !baseIdeaPitch.trim()) {
+        ideaPitch = draft.pitch.trim();
+      }
+    }
+  }
+  if (!targetAudience || isGenericAudience(targetAudience)) {
+    targetAudience = "To be sharpened in Refine";
+  }
 
   // Same funnel as every other idea: the PRD lives in Docs as PRD.md from
   // the start, so the idea walks 1 Ideas → 2 Refine → 3 Design → 4 Docs →
-  // 5 Export with its document already in place.
+  // 5 Export with its document already in place. The PRD carries the same
+  // canonical drafted features/audience/monetization so PRD.md is never
+  // "features: n/a".
   const prdContent = prdMarkdown({
     idea: `${opp.title}\n\n${ideaPitch}`,
     name: opp.title,
     context: [reviewSpec?.brief, analysisText].filter(Boolean).join("\n\n") || undefined,
     sourceUrl: opp.url || undefined,
     ownerName: auth.user.name?.trim() || undefined,
+    features: hunterFeatures,
+    targetAudience,
+    monetization: monetization ?? undefined,
+    platform: "mobile",
   });
 
   const project = await prisma.project.create({
@@ -282,7 +335,7 @@ export async function POST(req: Request) {
         create: {
           title: opp.title,
           pitch: ideaPitch,
-          features: JSON.stringify(isIntake && !reviewSpec ? [] : hunterFeatures),
+          features: JSON.stringify(hunterFeatures),
           targetAudience,
           monetization,
           status: "approved",

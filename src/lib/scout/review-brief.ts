@@ -110,6 +110,58 @@ export function cleanFeatureList(list: unknown, max = 8): string[] {
   return out;
 }
 
+/** Minimum concrete MVP features a Refined Brief needs before it can be saved. */
+export const MIN_BRIEF_FEATURES = 4;
+
+/** Parse features stored as a JSON string or already-parsed array. */
+export function parseFeatureList(raw: unknown): string[] {
+  if (Array.isArray(raw)) return raw.map((x) => String(x ?? "")).filter((x) => x.trim());
+  if (typeof raw === "string" && raw.trim()) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.map((x) => String(x ?? "")).filter((x) => x.trim())
+        : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+/** True when the stored feature list is missing or junk (<4 concrete features). */
+export function needsFeatureDraft(raw: unknown, max = 12): boolean {
+  return cleanFeatureList(parseFeatureList(raw), max).length < MIN_BRIEF_FEATURES;
+}
+
+/**
+ * True for placeholder audiences that must never ship: empty, "General
+ * users", "People searching for X apps on the Play Store", "Users interested
+ * in X", "To be sharpened in Refine". A real wired audience (from a review or
+ * founder answer) is false and is preserved.
+ */
+export function isGenericAudience(value: unknown): boolean {
+  const t = String(value ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+  if (!t) return true;
+  if (
+    /^(?:general users?|general audience|everyone|anyone|all users?|users?|target audience|unknown|n\/?a|not set(?: yet)?|to be sharpened(?: in refine)?)$/.test(
+      t
+    )
+  ) {
+    return true;
+  }
+  if (
+    /^(?:people|users|consumers|customers)\s+(?:searching|looking)\s+for\b/.test(t) ||
+    /^users?\s+interested\s+in\b/.test(t)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 const cleanDraftText = (v: unknown): string | undefined => {
   if (typeof v !== "string") return undefined;
   const t = v.replace(/\s+/g, " ").trim();

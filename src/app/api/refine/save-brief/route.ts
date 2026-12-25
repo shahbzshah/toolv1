@@ -3,6 +3,10 @@ import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
 import { saveDocWithSnapshot } from "@/lib/docgen";
 import { trackEvent } from "@/lib/analytics";
+import {
+  cleanFeatureList,
+  MIN_BRIEF_FEATURES,
+} from "@/lib/scout/review-brief";
 import { deriveStackLock, inferAppPlatform, type AppPlatform } from "@/lib/platforms";
 import {
   deriveDecisions,
@@ -55,6 +59,16 @@ export async function POST(req: Request) {
     if (Array.isArray(parsed)) features = parsed.map(String).filter((f) => f.trim());
   } catch {
     features = [];
+  }
+  if (cleanFeatureList(features, 12).length < MIN_BRIEF_FEATURES) {
+    return NextResponse.json(
+      {
+        error: `Add at least ${MIN_BRIEF_FEATURES} concrete MVP features before saving the brief — use “Draft idea from analysis” or discuss them in chat.`,
+        featuresNeeded: MIN_BRIEF_FEATURES,
+        features: cleanFeatureList(features, 12).length,
+      },
+      { status: 400 }
+    );
   }
   // Platform chosen in Refine/Design must persist to the project at write time:
   // use the explicit project platform, else detect it from the brief text.
