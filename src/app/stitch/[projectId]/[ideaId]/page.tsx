@@ -1077,9 +1077,9 @@ export default function StitchPromptPage() {
       const imported = json.imported ?? 0;
       const updated = json.updated ?? 0;
       const kept = json.kept ?? 0;
-      const dedupeNote = json.canvasDedupe
-        ? ` Canvas: ${json.canvasDedupe.canvas} instances, collapsed ${json.canvasDedupe.collapsed}, ok=${json.canvasDedupe.ok}.`
-        : " Canvas: no dedupe data.";
+      const dedupeNote = json.canvasDedupe?.collapsed
+        ? ` Collapsed ${json.canvasDedupe.collapsed} duplicate canvas screens in Stitch.`
+        : "";
       const keptNote =
         kept > 0
           ? ` Kept ${kept} improved local screen${kept === 1 ? "" : "s"} — Stitch still has the older version${kept === 1 ? "" : "s"}.`
