@@ -127,7 +127,10 @@ export async function GET(req: Request) {
         features,
       })
     : null;
-  const palette = picked?.palette ?? null;
+  const manualFromPrompt = picked?.candidates.find((c) =>
+    String(prompt?.colorScheme ?? "").toLowerCase().includes(c.palette.primary.toLowerCase())
+  );
+  const palette = manualFromPrompt?.palette ?? picked?.palette ?? null;
   const themeSnapshot = parseDesignThemeSnapshot(prompt?.designThemeSnapshot);
   // The Design page's platform switch needs the project's current
   // platform, stack lock and locked decisions to flip them together.
@@ -148,6 +151,7 @@ export async function GET(req: Request) {
     paletteAnchor: picked?.anchor ?? null,
     paletteScore: picked?.score ?? null,
     paletteTokens: picked?.tokens ?? null,
+    paletteCandidates: picked?.candidates ?? [],
     platform: project?.platform ?? null,
     // The prompt's own platform is the display fallback for the selector when
     // the project has none yet (write-time persistence happens on save).
@@ -173,6 +177,7 @@ export async function POST(req: Request) {
     const projectId = String(body?.projectId ?? "").trim();
     const shuffleTheme = body?.shuffleTheme === true;
     const manualThemeId = typeof body?.themeId === "string" ? body.themeId.trim() : null;
+    const manualPrimary = typeof body?.palettePrimary === "string" ? body.palettePrimary.trim() : null;
     if (!projectId) {
       return NextResponse.json(
         { error: "projectId is required." },
@@ -239,6 +244,7 @@ export async function POST(req: Request) {
       title: approvedIdea.title,
       pitch: approvedIdea.pitch,
       features,
+      manualPrimary,
     });
     const palette = picked.palette;
     const paletteText = designSelection
@@ -562,6 +568,8 @@ Respond with JSON:
       designCandidates: designSelection?.candidates ?? [],
       designDirectionReason: designSelection?.reason ?? null,
       designDirectionSource: designSelection?.source ?? null,
+      palette,
+      paletteCandidates: picked.candidates,
     });
   } catch (err) {
     if (err instanceof AIConfigError) {

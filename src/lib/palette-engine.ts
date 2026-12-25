@@ -38,6 +38,7 @@ export type EngineResult = {
   issues: string[];
   /** True when the engine could not run and the old library answered. */
   fallback: boolean;
+  candidates: Array<{ palette: Palette; tokens: Record<string, string>; score: number }>;
 };
 
 /**
@@ -99,7 +100,19 @@ export function pickPaletteEngine(input: PaletteInput): EngineResult {
     for (let i = 0; i < input.projectId.length; i++) {
       hash = ((hash << 5) + hash + input.projectId.charCodeAt(i)) >>> 0;
     }
-    const best = near.length > 0 ? near[hash % near.length] : shortlist[0];
+    const manual = input.manualPrimary
+      ? shortlist.find(
+          (p) =>
+            String((p.tokens as Record<string, string> | undefined)?.primary ?? "").toLowerCase() ===
+            input.manualPrimary!.toLowerCase()
+        )
+      : undefined;
+    const best = manual ?? (near.length > 0 ? near[hash % near.length] : shortlist[0]);
+    const candidates = near.slice(0, 6).map((p) => ({
+      palette: { ...(toLegacyPalette(p) as Palette), fits: [] },
+      tokens: p.tokens as Record<string, string>,
+      score: p.score as number,
+    }));
     if (best) {
       const legacy = toLegacyPalette(best) as Palette;
       return {
@@ -109,6 +122,7 @@ export function pickPaletteEngine(input: PaletteInput): EngineResult {
         anchor: (best.variantOf as string | undefined) ?? null,
         issues: (best.issues as string[] | undefined) ?? [],
         fallback: false,
+        candidates,
       };
     }
   } catch (err) {
@@ -124,6 +138,7 @@ export function pickPaletteEngine(input: PaletteInput): EngineResult {
     anchor: null,
     issues: [],
     fallback: true,
+    candidates: [],
   };
 }
 

@@ -251,6 +251,7 @@ function hashString(s: string): number {
 
 export type PaletteInput = {
   projectId: string;
+  manualPrimary?: string | null;
   title: string;
   pitch: string;
   features: string[];

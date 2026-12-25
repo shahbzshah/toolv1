@@ -242,6 +242,7 @@ export default function StitchPromptPage() {
   // "From Refine" card and baked into the prompt only when no pilot
   // designTheme is active.
   const [palette, setPalette] = useState<Palette | null>(null);
+  const [paletteCandidates, setPaletteCandidates] = useState<Array<{ palette: Palette; score: number }>>([]);
   // Pilot design direction (sample-derived material theme, chosen by random
   // deal + AI + user memory). Null when the pilot flag is off/legacy prompt.
   const [designTheme, setDesignTheme] = useState<DesignTheme | null>(null);
@@ -381,6 +382,7 @@ export default function StitchPromptPage() {
       setFeatures(Array.isArray(data.features) ? data.features : []);
       setIdea(data.idea ?? null);
       setPalette(data.palette ?? null);
+      setPaletteCandidates(Array.isArray(data.paletteCandidates) ? data.paletteCandidates : []);
       setDesignTheme(data.designTheme ?? null);
       setDesignCandidates(Array.isArray(data.designCandidates) ? data.designCandidates : []);
       setDesignReason(data.designDirectionReason ?? null);
@@ -463,7 +465,7 @@ export default function StitchPromptPage() {
       });
   }, [load, loadUploads, projectId]);
 
-  async function generate(shuffleTheme = false, themeId?: string) {
+  async function generate(shuffleTheme = false, themeId?: string, palettePrimary?: string) {
     setGenerating(true);
     setThemeShuffling(shuffleTheme);
     setError(null);
@@ -471,7 +473,7 @@ export default function StitchPromptPage() {
       const res = await apiFetch("/api/stitch-prompt", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ projectId, ...(shuffleTheme ? { shuffleTheme: true } : {}), ...(themeId ? { themeId } : {}) }),
+        body: JSON.stringify({ projectId, ...(shuffleTheme ? { shuffleTheme: true } : {}), ...(themeId ? { themeId } : {}), ...(palettePrimary ? { palettePrimary } : {}) }),
       });
       const data = await readJson<{
         prompt: StitchPrompt;
@@ -480,6 +482,8 @@ export default function StitchPromptPage() {
         designCandidates?: DesignThemeCandidate[];
         designDirectionReason?: string | null;
         designDirectionSource?: string | null;
+        palette?: Palette | null;
+        paletteCandidates?: Array<{ palette: Palette; score: number }>;
       }>(res, "Generation timed out — try again.");
       if (!res.ok) throw new Error(data.error || "Generation failed.");
       setPrompt(data.prompt);
@@ -487,13 +491,15 @@ export default function StitchPromptPage() {
       setDesignCandidates(Array.isArray(data.designCandidates) ? data.designCandidates : []);
       setDesignReason(data.designDirectionReason ?? null);
       setDesignSource(data.designDirectionSource ?? null);
+      if (data.palette) setPalette(data.palette);
+      if (Array.isArray(data.paletteCandidates)) setPaletteCandidates(data.paletteCandidates);
       if (shuffleTheme) {
         setThemeFeedback(null);
         toast("Design theme shuffled — prompt regenerated.", "success");
       }
-      if (themeId) {
+      if (themeId || palettePrimary) {
         setThemeFeedback(null);
-        toast("Theme locked — prompt regenerated with your pick.", "success");
+        toast("Colors locked — prompt regenerated with your pick.", "success");
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong.");
@@ -2018,19 +2024,46 @@ export default function StitchPromptPage() {
                   </div>
                 </div>
               ) : palette && (
-                <p className="mb-3 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-                  <span className="flex items-center gap-1">
-                    {[palette.background, palette.surface, palette.primary, palette.secondary, palette.accent].map((hex) => (
-                      <span
-                        key={hex}
-                        title={hex}
-                        className="inline-block h-4 w-4 rounded-full border border-border"
-                        style={{ backgroundColor: hex }}
-                      />
-                    ))}
-                  </span>
-                  {palette.name} ({palette.mode})
-                </p>
+                <div className="mb-3 rounded-md border border-border bg-background p-3">
+                  <p className="label-caps text-[10px] text-primary">Pick your colors — engine candidates</p>
+                  <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+                    <span className="flex items-center gap-1">
+                      {[palette.background, palette.surface, palette.primary, palette.secondary, palette.accent].map((hex) => (
+                        <span key={hex} title={hex} className="inline-block h-4 w-4 rounded-full border border-border" style={{ backgroundColor: hex }} />
+                      ))}
+                    </span>
+                    In use: {palette.name} ({palette.mode})
+                  </p>
+                  {paletteCandidates.length > 0 && (
+                    <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                      {paletteCandidates.map((c) => {
+                        const selected = c.palette.primary.toLowerCase() === palette.primary.toLowerCase();
+                        return (
+                          <button
+                            key={c.palette.primary + c.palette.name}
+                            type="button"
+                            disabled={generating || selected}
+                            onClick={() => void generate(false, undefined, c.palette.primary)}
+                            className={`rounded-lg border p-3 text-left transition-colors ${selected ? "border-primary bg-primary/10" : "border-border bg-background hover:border-primary/60"}`}
+                            title={selected ? "Current colors" : `Use ${c.palette.name}`}
+                          >
+                            <span className="flex items-center gap-1" aria-hidden="true">
+                              {[c.palette.background, c.palette.surface, c.palette.primary, c.palette.secondary, c.palette.accent].map((hex) => (
+                                <span key={hex} className="inline-block h-5 w-5 rounded-full border border-border" style={{ backgroundColor: hex }} />
+                              ))}
+                            </span>
+                            <span className="mt-2 block text-sm font-medium text-foreground">
+                              {c.palette.name} ({c.palette.mode}){selected ? " — in use" : ""}
+                            </span>
+                            <span className="mt-0.5 block font-mono text-[11px] text-muted-foreground">
+                              primary {c.palette.primary} · score {Math.round(c.score)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               )}
               {prompt.stitchProjectId && (
                 <div className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px] text-muted-foreground">
