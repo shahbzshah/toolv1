@@ -1,20 +1,13 @@
-"use client";
+﻿"use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Button, Card } from "@/components/ui";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { absorbLegacyNext, consumeLoginNext } from "@/lib/client-state";
-import { validatePassword } from "@/lib/password-policy";
 
 export default function RegisterPage() {
-  const router = useRouter();
   usePageTitle("Create account");
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const errorRef = useRef<HTMLParagraphElement>(null);
@@ -24,41 +17,23 @@ export default function RegisterPage() {
   }, [error]);
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("github") === "error") {
+      setError(params.get("msg") || "GitHub sign-up did not complete — try again.");
+    }
     absorbLegacyNext("/register");
   }, []);
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
-    const policyError = validatePassword(password, { email, name });
-    if (policyError) {
-      setError(policyError);
-      return;
-    }
+  function continueWithGitHub() {
+    if (busy) return;
     setError("");
     setBusy(true);
-    try {
-      const res = await fetch("/api/auth/register", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password, name }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error ?? "Registration failed.");
-        return;
-      }
-      // Duplicate-email path returns 200 with a message but no session —
-      // show it instead of redirecting into a login wall.
-      if (data.message && !data.user) {
-        setError(data.message);
-        return;
-      }
-      const savedTarget = consumeLoginNext();
-      router.push(savedTarget && savedTarget !== "/register" ? savedTarget : "/");
-      router.refresh();
-    } finally {
-      setBusy(false);
-    }
+    const savedTarget = consumeLoginNext();
+    const next =
+      savedTarget && !/^\/(?:login|register)(?:[/?#]|$)/.test(savedTarget)
+        ? savedTarget
+        : "/";
+    window.location.href = `/api/github/auth?mode=login&returnTo=${encodeURIComponent(next)}`;
   }
 
   return (
@@ -82,7 +57,7 @@ export default function RegisterPage() {
         </div>
         <h1 className="mt-5 font-serif text-2xl">Create your account</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Your scans, bookmarks and history live here.
+          Sign up with GitHub — your account and repo connection are set up in one step.
         </p>
         {error && (
           <p
@@ -96,83 +71,22 @@ export default function RegisterPage() {
             {error}
           </p>
         )}
-        <form onSubmit={submit} className="mt-6 space-y-4">
-          <div>
-            <label
-              htmlFor="register-name"
-              className="label-caps mb-1.5 block text-muted-foreground"
-            >
-              Name <span className="font-normal normal-case tracking-normal">(optional)</span>
-            </label>
-            <input
-              id="register-name"
-              autoComplete="name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="input-paper"
-            />
-          </div>
-          <div>
-            <label
-              htmlFor="register-email"
-              className="label-caps mb-1.5 block text-muted-foreground"
-            >
-              Email
-            </label>
-            <input
-              id="register-email"
-              type="email"
-              required
-              autoComplete="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              aria-invalid={error ? true : undefined}
-              aria-describedby={error ? "register-error" : undefined}
-              className="input-paper"
-            />
-          </div>
-          <div>
-            <label
-              htmlFor="register-password"
-              className="label-caps mb-1.5 block text-muted-foreground"
-            >
-              Password
-            </label>
-            <div className="relative">
-              <input
-                id="register-password"
-                type={showPassword ? "text" : "password"}
-                required
-                minLength={10}
-                autoComplete="new-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                aria-invalid={error ? true : undefined}
-                aria-describedby={error ? "register-error" : undefined}
-                className="input-paper pr-11"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword((v) => !v)}
-                aria-label={showPassword ? "Hide password" : "Show password"}
-                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground"
-              >
-                <span className="material-symbols text-[20px]">
-                  {showPassword ? "visibility_off" : "visibility"}
-                </span>
-              </button>
-            </div>
-          </div>
-          <Button type="submit" loading={busy} className="w-full">
-            Create account
-          </Button>
-        </form>
+        <Button
+          type="button"
+          loading={busy}
+          onClick={continueWithGitHub}
+          className="mt-6 w-full"
+        >
+          <span className="material-symbols text-[20px]">code</span>
+          Continue with GitHub
+        </Button>
+        <p className="mt-4 text-xs leading-relaxed text-muted-foreground">
+          GitHub confirms who you are and lets TheTool create your project repo
+          when you export. No password to remember or reset.
+        </p>
         <p className="mt-4 text-center text-sm text-muted-foreground">
-          Already have one?{" "}
-          <Link
-            href="/login"
-            className="font-medium text-primary hover:underline"
-          >
+          Already have an account?{" "}
+          <Link href="/login" className="font-medium text-primary hover:underline">
             Sign in
           </Link>
         </p>

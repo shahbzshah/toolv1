@@ -1,58 +1,42 @@
-"use client";
+﻿"use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Button, Card } from "@/components/ui";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { absorbLegacyNext, consumeLoginNext } from "@/lib/client-state";
 
 export default function LoginPage() {
-  const router = useRouter();
   usePageTitle("Sign in");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const errorRef = useRef<HTMLParagraphElement>(null);
 
-  // Move focus to the error summary so a screen-reader user hears it.
   useEffect(() => {
     if (error) errorRef.current?.focus();
   }, [error]);
 
-  // Legacy /loginnext=... links: move the target into sessionStorage and
-  // clean the address bar. New redirects go straight to /login.
   useEffect(() => {
+    // Capture an OAuth error from the callback before cleaning the URL.
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("github") === "error") {
+      setError(params.get("msg") || "GitHub sign-in did not complete — try again.");
+    }
+    // Legacy /loginnext=... links: move the target into sessionStorage and
+    // clean the address bar. New redirects go straight to /login.
     absorbLegacyNext("/login");
   }, []);
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
+  function continueWithGitHub() {
+    if (busy) return;
     setError("");
     setBusy(true);
-    try {
-      const res = await fetch("/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error ?? "Sign in failed.");
-        return;
-      }
-      // apiFetch saved any in-progress state under the location key when the
-      // session expired; the destination page restores it via consumeSavedState().
-      // Read + validate + clear the saved same-origin return path; fallback /.
-      const savedTarget = consumeLoginNext();
-      const next = savedTarget && savedTarget !== "/login" ? savedTarget : "/";
-      router.push(next);
-      router.refresh();
-    } finally {
-      setBusy(false);
-    }
+    const savedTarget = consumeLoginNext();
+    const next =
+      savedTarget && !/^\/(?:login|register)(?:[/?#]|$)/.test(savedTarget)
+        ? savedTarget
+        : "/";
+    window.location.href = `/api/github/auth?mode=login&returnTo=${encodeURIComponent(next)}`;
   }
 
   return (
@@ -76,7 +60,7 @@ export default function LoginPage() {
         </div>
         <h1 className="mt-5 font-serif text-2xl">Welcome back</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Sign in to your TheTool.
+          Sign in with GitHub to open your projects.
         </p>
         {error && (
           <p
@@ -90,76 +74,24 @@ export default function LoginPage() {
             {error}
           </p>
         )}
-        <form onSubmit={submit} className="mt-6 space-y-4">
-          <div>
-            <label
-              htmlFor="login-email"
-              className="label-caps mb-1.5 block text-muted-foreground"
-            >
-              Email
-            </label>
-            <input
-              id="login-email"
-              type="email"
-              required
-              autoComplete="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              aria-invalid={error ? true : undefined}
-              aria-describedby={error ? "login-error" : undefined}
-              className="input-paper"
-            />
-          </div>
-          <div>
-            <label
-              htmlFor="login-password"
-              className="label-caps mb-1.5 block text-muted-foreground"
-            >
-              Password
-            </label>
-            <div className="relative">
-              <input
-                id="login-password"
-                type={showPassword ? "text" : "password"}
-                required
-                autoComplete="current-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                aria-invalid={error ? true : undefined}
-                aria-describedby={error ? "login-error" : undefined}
-                className="input-paper pr-11"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword((v) => !v)}
-                aria-label={showPassword ? "Hide password" : "Show password"}
-                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground"
-              >
-                <span className="material-symbols text-[20px]">
-                  {showPassword ? "visibility_off" : "visibility"}
-                </span>
-              </button>
-            </div>
-          </div>
-          <Button type="submit" loading={busy} className="w-full">
-            Sign in
-          </Button>
-        </form>
+        <Button
+          type="button"
+          loading={busy}
+          onClick={continueWithGitHub}
+          className="mt-6 w-full"
+        >
+          <span className="material-symbols text-[20px]">code</span>
+          Continue with GitHub
+        </Button>
+        <p className="mt-4 text-xs leading-relaxed text-muted-foreground">
+          One GitHub sign-in covers both login and repo export. We ask for your
+          public profile, email and repo access so exporting creates your repo
+          without another prompt.
+        </p>
         <p className="mt-4 text-center text-sm text-muted-foreground">
           No account?{" "}
-          <Link
-            href="/register"
-            className="font-medium text-primary hover:underline"
-          >
-            Create one
-          </Link>
-        </p>
-        <p className="mt-2 text-center text-sm text-muted-foreground">
-          <Link
-            href="/forgot-password"
-            className="hover:text-foreground hover:underline"
-          >
-            Forgot password?
+          <Link href="/register" className="font-medium text-primary hover:underline">
+            Create one with GitHub
           </Link>
         </p>
         <p className="mt-6 border-t border-border pt-4 text-center text-xs text-muted-foreground">

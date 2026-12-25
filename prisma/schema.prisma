@@ -24,6 +24,10 @@ model User {
   /// Set when the user clicks the link in their verification email. AI routes
   /// return 403 until this is set (new accounts are unverified).
   emailVerifiedAt DateTime?
+  /// GitHub identity (set when the user signs in with GitHub or connects it).
+  githubId    String?   @unique
+  githubLogin String?
+  avatarUrl   String?
   aiConfig     UserAiConfig?
   githubConnection GitHubConnection?
   resetTokens  PasswordResetToken[]

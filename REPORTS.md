@@ -1606,3 +1606,62 @@ through failures and names every pending doc, 8y banner counts all non-ready doc
    failures and resumes from the saved per-doc status.
 
 **Commit**: R7-T4.
+
+---
+
+## BUILD-PLAN (Cline GitHub) — Task 1: GitHub-only login (2026-12-25)
+
+**Starting state**
+- Login/register pages exposed email + password forms; GitHub OAuth existed only for connecting a
+  signed-in account to push exports. `/api/github/auth` required a session and requested only
+  `repo`; callback only updated `GitHubConnection`.
+
+**Fix**
+- `prisma/schema.prisma` + `prisma/migrations/20261225160000_github_login/migration.sql` — User
+  gains `githubId String? @unique`, `githubLogin String?`, `avatarUrl String?` (additive
+  migration; existing rows untouched).
+- `src/lib/github.ts` — `getGitHubProfile(token)` reads `/user` (id, login, avatar_url, email)
+  and `/user/emails`, preferring the primary verified email; never returns/logs the token.
+  `getGitHubLogin` kept for existing callers.
+- `src/lib/github-login.ts` — `findOrCreateGitHubUser(profile)`:
+  1. lookup by `githubId` (stable identity; renames update login/avatar),
+  2. else lookup by lowercased GitHub email and LINK that existing user row (same id → all
+     projects kept, never a duplicate account),
+  3. else create user with GitHub email (or deterministic GitHub noreply address), random
+     unusable password hash, verified timestamp. Conflict if email/GitHub id already belongs to
+     a different account instead of hijacking. `linkGitHubProfileToUser()` for signed-in
+     connect flow with the same conflict checks.
+- `src/app/api/github/auth/route.ts` — `mode=login` starts OAuth without a session; default
+  `mode=connect` still requires a session. State cookie binds `<nonce>.<mode>.<userId>`.
+  Scopes requested once: `read:user user:email repo` (`allow_signup=true`), return-to validated
+  and never bounced back to /login or /register. Missing OAuth config redirects to
+  `/login?github=error` for login mode.
+- `src/app/api/github/callback/route.ts` — login exchange resolves GitHub profile, finds
+  links/creates the user, saves the token via existing `saveGitHubConnection` (encrypted),
+  creates the normal session cookie (`createSessionToken` + `sessionCookie`, admin/non-admin TTL)
+  and redirects to the return path. Connect mode requires the same session user id, links
+  profile fields, saves token, redirects with `github=connected`. Error paths redirect to
+  `/login?github=error&msg=…` (never leak token).
+- `src/app/login/page.tsx` + `src/app/register/page.tsx` — only auth path is
+  **Continue with GitHub** (`/api/github/auth?mode=login&returnTo=…`); email/password forms and
+  forgot-password link removed; callback errors shown; legacy next/loginNext handling preserved.
+  Email/password API routes remain intact server-side for admin/recovery.
+- `scripts/github-login-test.mjs` — source guards for all of the above.
+
+**Files**: `prisma/schema.prisma`, `prisma/migrations/20261225160000_github_login/migration.sql`,
+`src/lib/github.ts`, `src/lib/github-login.ts`, `src/app/api/github/auth/route.ts`,
+`src/app/api/github/callback/route.ts`, `src/app/login/page.tsx`,
+`src/app/register/page.tsx`, `scripts/github-login-test.mjs`, `REPORTS.md`.
+
+**Tests**: `npx prisma generate` OK; `npx tsc --noEmit` exit 0;
+`node scripts/github-login-test.mjs` ALL PASS (1a–1m).
+
+**Deploy / live test (Ziggy)**
+- Deploy runs `prisma migrate deploy` (adds the three User columns + unique index).
+- Fresh browser → /login → only Continue with GitHub → authorize (read:user user:email repo) →
+  lands in app with own projects. Logout → login again → same user/projects.
+- Existing Megah email/password account → Continue with GitHub using same email → same user id,
+  all projects intact, GitHub connection stored. Export page should show GitHub connected (no
+  second connect prompt).
+
+**Commit**: BPC-T1.

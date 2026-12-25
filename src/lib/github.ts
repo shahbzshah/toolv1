@@ -49,6 +49,66 @@ export function githubCallbackUrl(req: Request): string {
   return `${new URL(req.url).origin}/api/github/callback`;
 }
 
+export type GitHubProfile = {
+  id: string;
+  login: string;
+  avatarUrl: string | null;
+  email: string | null;
+  emailVerified: boolean;
+};
+
+/**
+ * Full GitHub identity for login/connect: numeric id (stable across renames),
+ * login, avatar and the best email GitHub exposes. Prefers the primary
+ * VERIFIED email from /user/emails; falls back to the public profile email.
+ * Never returns or logs the token.
+ */
+export async function getGitHubProfile(token: string): Promise<GitHubProfile> {
+  const me = (await gh(token, "/user")) as {
+    id?: number | string;
+    login?: string;
+    avatar_url?: string | null;
+    email?: string | null;
+  };
+  if (me.id === undefined || me.id === null || !String(me.id).trim() || !me.login) {
+    throw new GitHubError("Could not read the GitHub user.", 401);
+  }
+  let email =
+    typeof me.email === "string" && me.email.trim()
+      ? me.email.trim().toLowerCase()
+      : null;
+  let emailVerified = !!email;
+  try {
+    const rows = (await gh(token, "/user/emails")) as unknown;
+    if (Array.isArray(rows)) {
+      const list = rows.filter(
+        (r): r is { email: string; primary?: boolean; verified?: boolean } =>
+          !!r &&
+          typeof r === "object" &&
+          typeof (r as { email?: unknown }).email === "string" &&
+          !!(r as { email: string }).email.trim()
+      );
+      const verifiedPrimary = list.find((r) => r.primary && r.verified);
+      const verifiedAny = list.find((r) => r.verified);
+      const primaryAny = list.find((r) => r.primary);
+      const chosen = verifiedPrimary ?? verifiedAny ?? primaryAny ?? list[0] ?? null;
+      if (chosen) {
+        email = chosen.email.trim().toLowerCase();
+        emailVerified = !!chosen.verified;
+      }
+    }
+  } catch {
+    // Missing user:email scope or API hiccup — keep public profile email.
+  }
+  return {
+    id: String(me.id),
+    login: me.login,
+    avatarUrl: typeof me.avatar_url === "string" && me.avatar_url.trim() ? me.avatar_url.trim() : null,
+    email,
+    emailVerified,
+  };
+}
+
 /** Who the token belongs to — used to confirm the connection + as the repo owner. */
 export async function getGitHubLogin(token: string): Promise<string> {
   const me = (await gh(token, "/user")) as { login?: string };
