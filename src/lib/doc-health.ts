@@ -15,6 +15,10 @@ export const LONG_SPLIT_KINDS = new Set([
   "API_SPEC",
   "TASKS",
   "SYNC_SPEC",
+  // Audited by observed output length (2026-12-24): BUILD_GUIDE produced
+  // 6,940 words and hit finish_reason=length; its instructions are 5.3k
+  // chars vs <= 2.6k for every other kind.
+  "BUILD_GUIDE",
 ]);
 
 /**
@@ -527,6 +531,11 @@ const SPLIT_PARTS: Record<string, string[]> = {
   SYNC_SPEC: [
     "local database choice + local schema, the outbox/pending-sync queue protocol (enqueue, retry with backoff, ordering, deduplication), and conflict resolution rules with worked examples",
     "tombstone handling for deletes, at-rest encryption, cache scope + eviction, background sync limits, offline UX states, and the airplane-mode test plan",
+  ],
+  BUILD_GUIDE: [
+    "sections 1–6: The Complete Workflow, Define What to Build, Research Before Coding, Choose Your AI Coding Tool, Environment Setup, and Project Scaffolding — concise and concrete to this project, ~900–1,200 words",
+    "sections 7–11: Documentation Set (tailored outlines for this app), Minimum Viable Docs, Giving AI Context, Build Loop, and Vertical Slices & Small Tasks — ~900–1,200 words",
+    "sections 12–16 plus any remaining launch sections: Structured Prompting Template, Testing, Review & Debug With AI, Git Discipline, Deploy Pipeline, monitoring/iteration — ~900–1,200 words",
   ],
 };
 

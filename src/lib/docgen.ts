@@ -286,7 +286,12 @@ ${
     ? `FORBIDDEN AS A CHOICE — the audit flagged these names; never name them as the project's stack, recommendation, or default:\n${forbiddenLines.join("\n")}`
     : "FORBIDDEN AS A CHOICE — never name any technology outside the locked stack as the project's stack, recommendation, or default."
 }
-Rules: use ONLY the locked choices above. A non-locked technology may appear ONLY inside a section titled "Rejected alternatives" (one line each: name — why it was rejected), never as the choice, recommendation, or comparison anywhere else.${
+Rules: use ONLY the locked choices above. A non-locked technology may appear ONLY inside a section titled "Rejected alternatives" (one line each: name — why it was rejected), never as the choice, recommendation, or comparison anywhere else.
+LENGTH CAP (MANDATORY): ${
+      kind === "BUILD_GUIDE"
+        ? "2,500–3,500 words total (about 900–1,200 words per part when generated in parts)"
+        : "target 1,800–3,000 words total (about 600–1,000 words per part when generated in parts)"
+    }. Complete every required section — complete sections over exhaustive detail; do not stop mid-section.${
       repairFeedback
         ? `\nPREVIOUS ATTEMPT REJECTED — fix every violation below and do not repeat it:\n${repairFeedback}`
         : ""

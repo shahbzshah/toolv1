@@ -1205,3 +1205,47 @@ rejection). Full battery re-run (incl. new `test:repair`) — all ALL PASS.
   ARCHITECTURE + BUILD_GUIDE complete, no new errors appear, audit 0 errors + ≤1 grouped info,
   docs stay 18/18.
 
+---
+
+## Round 6 — TASK 1: BUILD_GUIDE is a long kind: split + word cap (2026-12-24)
+
+**Root cause**
+- Round 5 live: BUILD_GUIDE regenerated as a **whole-document** repair request and produced 6,940
+  words (`content=46052`, `reasoning=16119`), hitting `finish_reason=length` and failing the stub
+  guard twice. Its instructions are 5,288 chars — twice the next-largest kind (RULES 2,662) — and
+  the repair prompt had no output length cap, so the model wrote an exhaustive ~7k-word guide.
+
+**Fix**
+- `src/lib/doc-health.ts`
+  - `LONG_SPLIT_KINDS` now includes **BUILD_GUIDE** (audit of instruction size + observed output:
+    BUILD_GUIDE 5.3k instr chars / 6,940-word failure; every other kind ≤ 2.7k instr chars and
+    MASTER_PROMPT/ARCHITECTURE completed cleanly in rounds 4–5; DATABASE_SCHEMA/API_SPEC/TASKS/
+    SYNC_SPEC were already long kinds).
+  - `SPLIT_PARTS.BUILD_GUIDE`: 3 sections — part 1 sections 1–6 (Workflow, Define, Research, AI Tool
+    Choice, Environment Setup, Project Scaffolding); part 2 sections 7–11 (Documentation Set,
+    Minimum Viable Docs, Giving AI Context, Build Loop, Vertical Slices); part 3 sections 12–16+
+    (Structured Prompting, Testing, Review & Debug, Git Discipline, Deploy Pipeline, launch) with
+    explicit ~900–1,200 words per part.
+  - Repair plans now split BUILD_GUIDE on every rung (3 × 16,384 tokens × 90s = 270s ≤ 285s repair
+    budget).
+- `src/lib/docgen.ts` — the audit repair prompt carries a **LENGTH CAP (MANDATORY)**: BUILD_GUIDE
+  `2,500–3,500 words total (about 900–1,200 words per part)`, other kinds `1,800–3,000 words total`
+  — "complete every required section — complete sections over exhaustive detail; do not stop
+  mid-section."
+
+**Files**: `src/lib/doc-health.ts`, `src/lib/docgen.ts`, `scripts/docgen-recovery-test.mjs`,
+`REPORTS.md`.
+
+**Tests**: `npx tsc --noEmit` exit 0. `docgen-recovery-test` ALL PASS (new: BUILD_GUIDE in
+LONG_SPLIT_KINDS, 3 split parts with PART 1/3..3/3 instructions, repair splits every plan at 16k,
+3-part timing fits the 285s budget, repair prompt length-cap source guard). Full battery re-run —
+all ALL PASS.
+
+**Live-test steps for Ziggy**
+1. Duka Docs → **Fix now**: BUILD_GUIDE is now generated in 3 concise parts (sections 1–6 / 7–11 /
+   12–16) with a 2,500–3,500 word cap, so it finishes inside the output limit.
+2. Audit: BUILD_GUIDE's SQLite-vs-PostgreSQL error clears (lock + validation enforced), leaving
+   0 errors + the 1 grouped endpoint info; docs stay 18/18.
+
+**Commit**: see git log (R6-T1).
+

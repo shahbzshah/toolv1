@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import {
+  LONG_SPLIT_KINDS,
   MAX_REPLY_TOKENS,
   MIN_DOC_WORDS,
   MIN_PART_WORDS,
@@ -138,6 +139,14 @@ const repairLadder = await runRecoveryLadder(
   { title: "Database Schema" }
 );
 check("3x repair ladder: failed split rung escalates to the next rung and stitches", repairLadder.content !== null && repairCalls.join(",") === "1:0,2:0,2:1,2:2");
+
+// R6-T1: BUILD_GUIDE is a long kind — split in repair + word-capped prompt.
+check("3y2 BUILD_GUIDE is a long split kind", LONG_SPLIT_KINDS.has("BUILD_GUIDE"));
+const bgParts = splitPartsFor("BUILD_GUIDE");
+check("3y3 BUILD_GUIDE has 3 split parts covering the whole guide", Array.isArray(bgParts) && bgParts.length === 3 && splitInstruction("BUILD_GUIDE", 0).includes("PART 1 of 3") && splitInstruction("BUILD_GUIDE", 2).includes("PART 3 of 3"));
+const bgRepair = attemptPlan("BUILD_GUIDE", { hasFallbackModel: false, repair: true });
+check("3y4 BUILD_GUIDE repair splits every plan at 16k (no 7k-word whole-doc request)", bgRepair.every((p) => p.split && p.compact && p.maxTokens === MAX_REPLY_TOKENS));
+check("3y5 BUILD_GUIDE repair 3-part plan fits the 285s budget", bgRepair[0].timeoutMs * 3 <= REPAIR_DEADLINE_MS);
 
 // 4. Sentence-safe cut — never ends mid-sentence / mid-word.
 const pitch = "Zero is an offline-first expense tracker for Android. It logs expenses in two taps and builds a monthly report. No account is required.";
@@ -287,6 +296,7 @@ check("8n repair prompt has the hard lock block + forbidden-as-choice list", doc
 check("8o repair candidate is validated before saving and retried once with feedback", docgenSrc.includes("checkRepairCandidate({") && docgenSrc.includes("repairFeedback: why") && docgenSrc.includes("Repair rejected for ${kind} (not saved — previous version kept)") && docgenSrc.indexOf("checkRepairCandidate({") < docgenSrc.indexOf("saveDocWithSnapshot(ideaId, kind, result.content)"));
 check("8p repair loads forbidden choices from the audit issues", docgenSrc.includes("loadRepairContext") && docgenSrc.includes("repairForbiddenChoices({") && docgenSrc.includes("forbidden: repairCtx?.forbidden"));
 check("8q failure telemetry is appended to errors + repeated failures marked", docgenSrc.includes("const telemetry = ` [attempts: ${summary}]`") && docgenSrc.includes("Repeated failure across Fix runs"));
+check("8s BUILD_GUIDE repair prompt caps the target length (2,500–3,500 words)", docgenSrc.includes("2,500–3,500 words total") && docgenSrc.includes("complete sections over exhaustive detail"));
 check("8r attemptSummary keeps the per-attempt telemetry fields", attemptSummary([{ plan: 1, model: "m", maxTokens: 16384, finishReason: "length", promptTokens: 100, completionTokens: 200, contentLen: 0, reasoningLen: 512, outcome: "empty" }]).includes("finish=length usage=100/200 content=0 reasoning=512"));
 const packSrc = readFileSync(new URL("../src/lib/doc-pack.ts", import.meta.url), "utf8");
 check("8d finish pack never re-runs a saved 100+ word doc", packSrc.includes("docIsReady") && packSrc.includes("isUnfinishedStub") && !packSrc.includes("isStubDoc(content)"));
