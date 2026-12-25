@@ -1076,6 +1076,9 @@ export default function StitchPromptPage() {
       const imported = json.imported ?? 0;
       const updated = json.updated ?? 0;
       const kept = json.kept ?? 0;
+      const dedupeNote = json.canvasDedupe?.collapsed
+        ? ` Collapsed ${json.canvasDedupe.collapsed} duplicate canvas screen${json.canvasDedupe.collapsed === 1 ? "" : "s"} in Stitch.`
+        : "";
       const keptNote =
         kept > 0
           ? ` Kept ${kept} improved local screen${kept === 1 ? "" : "s"} — Stitch still has the older version${kept === 1 ? "" : "s"}.`
@@ -1107,7 +1110,7 @@ export default function StitchPromptPage() {
               ? "Stitch has no screens listed yet and no generation is running — click “Send to Stitch (auto)” to generate the first design."
               : kept > 0
                 ? `Stitch's screens are older than ${kept} improved local screen${kept === 1 ? "" : "s"} — kept the local copies, nothing was overwritten.`
-                : "Everything is already up to date.",
+                : `Everything is already up to date.${dedupeNote}`,
           "success"
         );
       }
@@ -1459,6 +1462,9 @@ export default function StitchPromptPage() {
     const report = await loadLint();
     if (report) {
       const kept = sync?.kept ?? 0;
+      const dedupeNote = json.canvasDedupe?.collapsed
+        ? ` Collapsed ${json.canvasDedupe.collapsed} duplicate canvas screen${json.canvasDedupe.collapsed === 1 ? "" : "s"} in Stitch.`
+        : "";
       const keptNote =
         kept > 0
           ? ` Kept ${kept} improved local screen${kept === 1 ? "" : "s"} — Stitch still has the older version${kept === 1 ? "" : "s"}, so nothing was overwritten.`
