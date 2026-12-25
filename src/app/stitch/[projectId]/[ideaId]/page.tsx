@@ -2253,6 +2253,21 @@ export default function StitchPromptPage() {
                             <button type="button" className="mt-5 rounded-full px-5 py-2.5 text-sm font-semibold" style={{ backgroundColor: preview.primary, color: preview.background }}>Primary action</button>
                             <button type="button" className="ml-2 rounded-full px-5 py-2.5 text-sm font-semibold" style={{ backgroundColor: preview.secondary, color: preview.background }}>Secondary</button>
                           </div>
+                          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                            {([
+                              { label: "Dark mode", bg: "#0b0e14", surface: "#161b26", ink: "#f5f7fa" },
+                              { label: "Light mode", bg: "#ffffff", surface: "#f2f5f9", ink: "#101418" },
+                            ]).map((m) => (
+                              <div key={m.label} className="rounded-2xl p-4" style={{ backgroundColor: m.bg, color: m.ink }}>
+                                <p className="text-xs font-semibold uppercase tracking-widest opacity-70">{m.label}</p>
+                                <p className="mt-2 text-lg font-bold">Same colors, {m.label.toLowerCase()}</p>
+                                <div className="mt-3 rounded-xl p-3" style={{ backgroundColor: m.surface }}>
+                                  <span className="block h-2 w-2/3 rounded-full" style={{ backgroundColor: preview.accent }} />
+                                  <button type="button" className="mt-3 rounded-full px-4 py-2 text-xs font-semibold" style={{ backgroundColor: preview.primary, color: m.bg }}>Primary action</button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
                         </div>
                       </div>
                     </div>
