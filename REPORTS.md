@@ -1712,3 +1712,58 @@ through failures and names every pending doc, 8y banner counts all non-ready doc
   (no second repo) and updates the project's stored repo fields.
 
 **Commit**: BPC-T2.
+
+---
+
+## BUILD-PLAN (Cline GitHub) — Task 3: Build progress in The Tool (2026-12-25)
+
+**Starting state**
+- No build-progress view or endpoint existed; projects list only showed the pipeline stage.
+
+**Fix**
+- `src/lib/build-progress.ts` (new, pure + cache):
+  - `parseTasksProgress(md)` counts `- [ ]`/`- [x]` checkboxes and `## Phase N` sections →
+    `progressPct = checked/total`, `phasesDone/phasesTotal` (phase done only when it has ≥1
+    task and every task is checked). 3/10 → 30%.
+  - `parseReportsProgress(md)` counts `## ` entries and extracts the LAST entry's heading,
+    Status, and Built summary.
+  - `summarizeBuildProgress(...)` combines tasks + reports + latest commit; `waiting` when
+    no TASKS/REPORTS exist.
+  - 60s per-process cache helpers (`readBuildProgressCache`, `readStaleBuildProgressCache`,
+    `writeBuildProgressCache`, `clearBuildProgressCache`); stale entries kept for outage notes.
+- `src/lib/github.ts` — `getGitHubFile(token, repoFullName, path)` via Contents API (base64
+  decode; 404 → null) and `getLatestGitHubCommit(token, repoFullName)` via commits?per_page=1
+  (empty-repo 409 → null; 404 propagates). Both use the requesting user's decrypted token.
+- `src/app/api/projects/[id]/build-progress/route.ts` (new) — auth via
+  `requireUser(..., {allowBypass:false})`; project lookup owner-scoped (`id + userId`); returns
+  `{linked:false}` if no repo. Disconnected GitHub → 200 `{needsReconnect:true, error}` (never
+  hides disconnect behind cache). Reads `docs/TASKS.md` (fallback `TASKS.md`), `REPORTS.md`,
+  latest commit in parallel; success cached 60s. `?force=1` bypasses the cache (used by the
+  card's Refresh). GitHub unreachable/token rejected → returns last-known cached state plus
+  `ok:false`, `error`, `stale:true` (and `needsReconnect` on 401); never crashes the page/500.
+- `src/components/BuildProgressCard.tsx` (new) — client card calls ONLY the server endpoint
+  (never GitHub directly). Shows progress bar + %, checked/total tasks, phases done/total
+  when parseable, latest commit message + time + sha, latest REPORTS.md entry summary, repo
+  full URL link, Refresh button (`?force=1`), reconnect prompt on `needsReconnect`, waiting
+  copy "Waiting for builder — clone the repo and tell your agent to read START_HERE.md", and
+  the one-line contract "Progress only moves when your builder commits and pushes to this repo."
+- `src/app/projects/page.tsx` — project card renders BuildProgressCard only when the project
+  has `repoFullName` + `repoUrl` (persisted at export in Task 2); API already returns scalars.
+- `src/app/api/github/push/route.ts` — clears the project's progress cache after a new export.
+- `scripts/build-progress-test.mjs` (new) — parser/cache unit tests + source guards 3a–3p.
+
+**Files**: `src/lib/build-progress.ts`, `src/lib/github.ts`,
+`src/app/api/projects/[id]/build-progress/route.ts`, `src/components/BuildProgressCard.tsx`,
+`src/app/projects/page.tsx`, `src/app/api/github/push/route.ts`,
+`scripts/build-progress-test.mjs`, `REPORTS.md`.
+
+**Tests**: `npx tsc --noEmit` exit 0; `node scripts/build-progress-test.mjs` ALL PASS
+(3/10 tasks → 30%, phases 1/2, REPORTS latest entry, 60s cache hit/expiry/stale, guards 3l–3p).
+
+**Deploy / live test (Ziggy)**
+- Export a test project → /projects card shows Build Progress. Repo with TASKS.md + REPORTS.md →
+  card shows % (3/10 → 30%), phases, last commit, latest REPORTS entry, full repo URL. Tick more
+  tasks + push → Refresh (or after 60s) shows the new %. Missing TASKS/REPORTS → waiting copy.
+  GitHub outage / disconnected → card keeps last known values + error note; no crash.
+
+**Commit**: BPC-T3.

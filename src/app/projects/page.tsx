@@ -14,6 +14,7 @@ import { usePageTitle } from "@/lib/usePageTitle";
 // This block is the foundation's addition; the rename/duplicate/archive/
 // delete/notes worker should build below it, not inside it.
 import PipelineSteps from "@/components/PipelineSteps";
+import BuildProgressCard from "@/components/BuildProgressCard";
 import {
   formatTokens,
   getPipelineProgress,
@@ -50,6 +51,10 @@ type HistoryProject = {
   notes: string | null;
   archivedAt: string | null;
   // --- end Worker F addition ---
+  // --- BUILD-PLAN Task 3: linked GitHub repo (Build Progress card) ---
+  repoFullName?: string | null;
+  repoUrl?: string | null;
+  repoPushedAt?: string | null;
 };
 
 function scoreClass(avg: number): string {
@@ -272,6 +277,15 @@ function ProjectCard({
         <PipelineSteps steps={progress.steps} size="compact" />
       </div>
       {/* --- end foundation addition --- */}
+
+      {/* --- BUILD-PLAN Task 3: Build Progress only when a repo is linked --- */}
+      {project.repoFullName && project.repoUrl && (
+        <BuildProgressCard
+          projectId={project.id}
+          repoFullName={project.repoFullName}
+          repoUrl={project.repoUrl}
+        />
+      )}
 
       {cardError && (
         <p

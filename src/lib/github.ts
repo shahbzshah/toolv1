@@ -127,6 +127,80 @@ export function isValidRepoName(name: string): boolean {
   );
 }
 
+export type GitHubCommitSummary = {
+  sha: string;
+  message: string;
+  date: string | null;
+  url: string | null;
+};
+
+/**
+ * Read a text file from a repo's default branch via the Contents API.
+ * Returns null when the file doesn't exist (404); auth/rate errors propagate
+ * so callers can tell "not pushed yet" apart from "GitHub unreachable".
+ */
+export async function getGitHubFile(
+  token: string,
+  repoFullName: string,
+  path: string
+): Promise<string | null> {
+  const encodedPath = String(path ?? "")
+    .split("/")
+    .filter(Boolean)
+    .map((p) => encodeURIComponent(p))
+    .join("/");
+  try {
+    const data = (await gh(
+      token,
+      `/repos/${repoFullName}/contents/${encodedPath}`
+    )) as { content?: unknown; encoding?: unknown };
+    if (typeof data?.content !== "string") return null;
+    if (data.encoding === "base64") {
+      return Buffer.from(data.content.replace(/\s+/g, ""), "base64").toString("utf8");
+    }
+    return data.content;
+  } catch (err) {
+    if (err instanceof GitHubError && err.status === 404) return null;
+    throw err;
+  }
+}
+
+/** Latest commit on the repo's default branch (null for an empty repo). */
+export async function getLatestGitHubCommit(
+  token: string,
+  repoFullName: string
+): Promise<GitHubCommitSummary | null> {
+  try {
+    const rows = (await gh(
+      token,
+      `/repos/${repoFullName}/commits?per_page=1`
+    )) as Array<{
+      sha?: string;
+      html_url?: string;
+      commit?: {
+        message?: string;
+        author?: { date?: string };
+        committer?: { date?: string };
+      };
+    }>;
+    const first = Array.isArray(rows) ? rows[0] : null;
+    if (!first?.sha) return null;
+    return {
+      sha: first.sha,
+      message: String(first.commit?.message ?? "").split(/\r?\n/)[0]?.slice(0, 240) ?? "",
+      date: first.commit?.committer?.date ?? first.commit?.author?.date ?? null,
+      url: first.html_url ?? null,
+    };
+  } catch (err) {
+    // Empty repo → GitHub answers 409 "Git Repository is empty."
+    if (err instanceof GitHubError && (err.status === 409 || err.status === 404)) {
+      if (err.status === 404) throw err;
+      return null;
+    }
+    throw err;
+  }
+}
+
 export type PushResult = {
   repoUrl: string;
   /** owner/repo — stored on the project for Build Progress. */

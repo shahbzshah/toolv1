@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
 import { getGitHubConnection } from "@/lib/github-connection";
 import { buildExportPack } from "@/lib/export-pack";
+import { clearBuildProgressCache } from "@/lib/build-progress";
 import {
   pushPackToGitHub,
   isValidRepoName,
@@ -104,6 +105,7 @@ export async function POST(req: Request) {
           status: "export",
         },
       });
+      clearBuildProgressCache(ideaRow.projectId);
     }
     return NextResponse.json({
       ...result,
