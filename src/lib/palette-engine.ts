@@ -59,7 +59,7 @@ export function pickPaletteEngine(input: PaletteInput): EngineResult {
         features: input.features,
         anchorRows: ANCHOR_ROWS,
       },
-      { n: 160, top: 12 }
+      { n: 240, top: 24 }
     );
 
     // Spread: same-category projects scored the same top anchor and got
@@ -95,7 +95,7 @@ export function pickPaletteEngine(input: PaletteInput): EngineResult {
       return true;
     });
     const topScore = distinct[0]?.score ?? 0;
-    const near = distinct.filter((p) => (p.score as number) >= topScore - 4);
+    const near = distinct.filter((p) => (p.score as number) >= topScore - 6);
     let hash = 5381;
     for (let i = 0; i < input.projectId.length; i++) {
       hash = ((hash << 5) + hash + input.projectId.charCodeAt(i)) >>> 0;
