@@ -18,6 +18,7 @@ import {
 import {
   isCanvasRetargetApplied,
   pickCanonicalScreenIds,
+  planCanvasDedupe,
   planCanvasRetarget,
   type CanvasInstance,
   type StitchScreenSummary,
@@ -354,6 +355,21 @@ async function readCanvasInstances(
     console.warn("[stitch] canvas read error:", err);
     return null;
   }
+}
+
+/** Collapse duplicate-title canvas screens (keep newest) on every sync. */
+async function collapseCanvasDuplicates(apiKey: string, stitchProjectId: string, screens: StitchScreenSummary[]) {
+  const instances = await readCanvasInstances(apiKey, stitchProjectId);
+  if (!instances?.length) return;
+  const { titlesById } = pickCanonicalScreenIds({ instances, screens });
+  const plan = planCanvasDedupe({ instances, titlesById });
+  if (!plan.collapsed) return;
+  const res = await fetch(`${stitchRestBase()}/v1/projects/${stitchProjectId}?updateMask=screenInstances`, {
+    method: "PATCH",
+    headers: { "X-Goog-Api-Key": apiKey, "Content-Type": "application/json" },
+    body: JSON.stringify({ name: `projects/${stitchProjectId}`, screenInstances: plan.instances.map(compactScreenInstance) }),
+  }).catch(() => null);
+  console.info(`[stitch] canvas dedupe collapsed=${plan.collapsed} ok=${!!res?.ok}`);
 }
 
 /**
@@ -852,6 +868,7 @@ export async function importScreensFromStitch(
     if (screens.length === 0) {
       throw new Error("That Stitch project has no screens yet — generate the design there first, then import.");
     }
+    await collapseCanvasDuplicates(apiKey, stitchProjectId, screens as never).catch(() => {});
 
     // Filenames are derived from the screen's title, which Stitch returns
     // in the list response — no HTML download needed to know the name.
@@ -882,8 +899,11 @@ export async function importScreensFromStitch(
         .map((u) => u.filename)
     );
 
+    const lastByTitle = new Map<string, number>();
+    screens.forEach((s, i) => lastByTitle.set(screenTitle(s, "", i) || `idx-${i}`, i));
     const pending = screens
       .map((s, i) => ({ s, i }))
+      .filter(({ s, i }) => lastByTitle.get(screenTitle(s, "", i) || `idx-${i}`) === i)
       .filter(({ s, i }) => {
         if (opts.force) return true;
         const guess = screenTitle(s, "", i);

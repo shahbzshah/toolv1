@@ -246,3 +246,22 @@ export function isCanvasRetargetApplied(args: {
   }
   return hit === args.retargeted;
 }
+
+/** Collapse duplicate-title canvas instances keeping the LAST (newest revision). */
+export function planCanvasDedupe(args: {
+  instances: CanvasInstance[];
+  titlesById: Map<string, string>;
+}): { instances: CanvasInstance[]; collapsed: number } {
+  const lastIndex = new Map<string, number>();
+  args.instances.forEach((inst, i) => {
+    const sid = screenRefId(inst.sourceScreen);
+    if (!sid) return;
+    lastIndex.set(canvasGroupKey(sid, instLabel(inst), args.titlesById), i);
+  });
+  const keep = new Set(lastIndex.values());
+  const instances = args.instances.filter((inst, i) => {
+    const sid = screenRefId(inst.sourceScreen);
+    return !sid || keep.has(i);
+  });
+  return { instances, collapsed: args.instances.length - instances.length };
+}
