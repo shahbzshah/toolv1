@@ -243,6 +243,8 @@ export default function StitchPromptPage() {
   // designTheme is active.
   const [palette, setPalette] = useState<Palette | null>(null);
   const [paletteCandidates, setPaletteCandidates] = useState<Array<{ palette: Palette; score: number }>>([]);
+  const [colorPickerOpen, setColorPickerOpen] = useState(false);
+  const [previewPrimary, setPreviewPrimary] = useState<string | null>(null);
   // Pilot design direction (sample-derived material theme, chosen by random
   // deal + AI + user memory). Null when the pilot flag is off/legacy prompt.
   const [designTheme, setDesignTheme] = useState<DesignTheme | null>(null);
@@ -2024,47 +2026,100 @@ export default function StitchPromptPage() {
                   </div>
                 </div>
               ) : palette && (
-                <div className="mb-3 rounded-md border border-border bg-background p-3">
-                  <p className="label-caps text-[10px] text-primary">Pick your colors — engine candidates</p>
-                  <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-                    <span className="flex items-center gap-1">
-                      {[palette.background, palette.surface, palette.primary, palette.secondary, palette.accent].map((hex) => (
-                        <span key={hex} title={hex} className="inline-block h-4 w-4 rounded-full border border-border" style={{ backgroundColor: hex }} />
-                      ))}
-                    </span>
-                    In use: {palette.name} ({palette.mode})
-                  </p>
-                  {paletteCandidates.length > 0 && (
-                    <div className="mt-2 grid gap-2 sm:grid-cols-3">
-                      {paletteCandidates.map((c) => {
-                        const selected = c.palette.primary.toLowerCase() === palette.primary.toLowerCase();
-                        return (
-                          <button
-                            key={c.palette.primary + c.palette.name}
-                            type="button"
-                            disabled={generating || selected}
-                            onClick={() => void generate(false, undefined, c.palette.primary)}
-                            className={`rounded-lg border p-3 text-left transition-colors ${selected ? "border-primary bg-primary/10" : "border-border bg-background hover:border-primary/60"}`}
-                            title={selected ? "Current colors" : `Use ${c.palette.name}`}
-                          >
-                            <span className="flex items-center gap-1" aria-hidden="true">
-                              {[c.palette.background, c.palette.surface, c.palette.primary, c.palette.secondary, c.palette.accent].map((hex) => (
-                                <span key={hex} className="inline-block h-5 w-5 rounded-full border border-border" style={{ backgroundColor: hex }} />
-                              ))}
-                            </span>
-                            <span className="mt-2 block text-sm font-medium text-foreground">
-                              {c.palette.name} ({c.palette.mode}){selected ? " — in use" : ""}
-                            </span>
-                            <span className="mt-0.5 block font-mono text-[11px] text-muted-foreground">
-                              primary {c.palette.primary} · score {Math.round(c.score)}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
+                <div className="mb-3 flex flex-wrap items-center gap-3 rounded-md border border-border bg-background p-3">
+                  <span className="flex items-center gap-1" aria-hidden="true">
+                    {[palette.background, palette.surface, palette.primary, palette.secondary, palette.accent].map((hex) => (
+                      <span key={hex} title={hex} className="inline-block h-5 w-5 rounded-full border border-border" style={{ backgroundColor: hex }} />
+                    ))}
+                  </span>
+                  <span className="text-sm text-muted-foreground">In use: <span className="text-foreground">{palette.name} ({palette.mode})</span></span>
+                  <button
+                    type="button"
+                    className="btn-secondary min-h-[34px] px-3 text-xs"
+                    onClick={() => { setPreviewPrimary(palette.primary); setColorPickerOpen(true); }}
+                  >
+                    <span className="material-symbols text-[16px]">palette</span>
+                    Pick colors
+                  </button>
                 </div>
               )}
+              {colorPickerOpen && palette && (() => {
+                const preview = paletteCandidates.find((c) => c.palette.primary.toLowerCase() === (previewPrimary ?? palette.primary).toLowerCase())?.palette ?? palette;
+                return (
+                  <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3" role="dialog" aria-modal="true" aria-label="Pick your colors">
+                    <div className="grid max-h-[92vh] w-full max-w-5xl overflow-hidden rounded-2xl border border-border bg-background md:grid-cols-[320px_1fr]">
+                      <div className="overflow-y-auto border-b border-border p-4 md:border-b-0 md:border-r">
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <p className="label-caps text-[10px] text-primary">Engine candidates</p>
+                            <h3 className="font-serif text-xl text-foreground">Pick your colors</h3>
+                            <p className="mt-1 text-xs text-muted-foreground">Colors come from the engine. Preview right, apply when it suits.</p>
+                          </div>
+                          <button type="button" className="btn-ghost min-h-[34px] px-2 text-xs" onClick={() => setColorPickerOpen(false)}>Close</button>
+                        </div>
+                        <div className="mt-4 space-y-2">
+                          {paletteCandidates.map((c) => {
+                            const selected = c.palette.primary.toLowerCase() === preview.primary.toLowerCase();
+                            const inUse = c.palette.primary.toLowerCase() === palette.primary.toLowerCase();
+                            return (
+                              <button
+                                key={c.palette.primary + c.palette.name}
+                                type="button"
+                                onClick={() => setPreviewPrimary(c.palette.primary)}
+                                className={`w-full rounded-xl border p-3 text-left transition-colors ${selected ? "border-primary bg-primary/10" : "border-border hover:border-primary/60"}`}
+                              >
+                                <span className="flex items-center gap-1" aria-hidden="true">
+                                  {[c.palette.background, c.palette.surface, c.palette.primary, c.palette.secondary, c.palette.accent].map((hex) => (
+                                    <span key={hex} className="inline-block h-5 w-5 rounded-full border border-border" style={{ backgroundColor: hex }} />
+                                  ))}
+                                </span>
+                                <span className="mt-2 block text-sm font-medium text-foreground">{c.palette.name} ({c.palette.mode}){inUse ? " — in use" : ""}</span>
+                                <span className="mt-0.5 block font-mono text-[11px] text-muted-foreground">primary {c.palette.primary} · score {Math.round(c.score)}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={generating || preview.primary.toLowerCase() === palette.primary.toLowerCase()}
+                          className="btn-primary mt-4 w-full min-h-[44px] text-sm disabled:opacity-50"
+                          onClick={() => { setColorPickerOpen(false); void generate(false, undefined, preview.primary); }}
+                        >
+                          {preview.primary.toLowerCase() === palette.primary.toLowerCase() ? "These colors are in use" : `Apply ${preview.name}`}
+                        </button>
+                      </div>
+                      <div className="overflow-y-auto p-4" style={{ backgroundColor: preview.background, color: preview.ink }}>
+                        <div className="mx-auto max-w-xl">
+                          <div className="flex items-center justify-between rounded-full px-4 py-3" style={{ backgroundColor: preview.surface }}>
+                            <strong>Your app</strong>
+                            <span className="rounded-full px-3 py-1 text-xs font-semibold" style={{ backgroundColor: preview.primary, color: preview.background }}>Get started</span>
+                          </div>
+                          <h4 className="mt-10 text-4xl font-bold leading-tight">A homepage in <span style={{ color: preview.primary }}>{preview.name}</span></h4>
+                          <p className="mt-3 text-sm opacity-80">Live preview like Color Test — background, cards, text, accent and buttons update as you choose on the left.</p>
+                          <div className="mt-6 grid gap-3 sm:grid-cols-3">
+                            {["Primary", "Secondary", "Accent"].map((label, i) => (
+                              <div key={label} className="rounded-2xl p-4" style={{ backgroundColor: preview.surface }}>
+                                <span className="block h-8 w-8 rounded-full" style={{ backgroundColor: [preview.primary, preview.secondary, preview.accent][i] }} />
+                                <strong className="mt-3 block">{label}</strong>
+                                <span className="font-mono text-xs opacity-70">{[preview.primary, preview.secondary, preview.accent][i]}</span>
+                              </div>
+                            ))}
+                          </div>
+                          <div className="mt-4 rounded-2xl p-5" style={{ backgroundColor: preview.surface }}>
+                            <p className="text-xs uppercase tracking-widest opacity-60">Balance</p>
+                            <p className="mt-1 text-4xl font-bold">12,480</p>
+                            <div className="mt-4 h-2 rounded-full" style={{ backgroundColor: preview.background }}>
+                              <div className="h-2 w-2/3 rounded-full" style={{ backgroundColor: preview.accent }} />
+                            </div>
+                            <button type="button" className="mt-5 rounded-full px-5 py-2.5 text-sm font-semibold" style={{ backgroundColor: preview.primary, color: preview.background }}>Primary action</button>
+                            <button type="button" className="ml-2 rounded-full px-5 py-2.5 text-sm font-semibold" style={{ backgroundColor: preview.secondary, color: preview.background }}>Secondary</button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
               {prompt.stitchProjectId && (
                 <div className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px] text-muted-foreground">
                   <span>
