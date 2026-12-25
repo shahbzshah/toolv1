@@ -2106,8 +2106,8 @@ export default function StitchPromptPage() {
                 const preview = customColors ?? enginePreview;
                 return (
                   <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3" role="dialog" aria-modal="true" aria-label="Pick your colors">
-                    <div className="grid max-h-[92vh] w-full max-w-5xl overflow-hidden rounded-2xl border border-border bg-background md:grid-cols-[320px_1fr]">
-                      <div className="overflow-y-auto border-b border-border p-4 md:border-b-0 md:border-r">
+                    <div className="grid h-[92vh] w-full max-w-5xl overflow-hidden rounded-2xl border border-border bg-background md:grid-cols-[340px_1fr]">
+                      <div className="min-h-0 overflow-y-auto overscroll-contain border-b border-border p-4 md:border-b-0 md:border-r">
                         <div className="flex items-start justify-between gap-3">
                           <div>
                             <p className="label-caps text-[10px] text-primary">Engine candidates</p>
@@ -2208,7 +2208,7 @@ export default function StitchPromptPage() {
                           {!customColors && preview.primary.toLowerCase() === palette.primary.toLowerCase() ? "These colors are in use" : `Apply ${preview.name}`}
                         </button>
                       </div>
-                      <div className="overflow-y-auto p-4" style={{ backgroundColor: preview.background, color: preview.ink }}>
+                      <div className="min-h-0 overflow-y-auto overscroll-contain p-4" style={{ backgroundColor: preview.background, color: preview.ink }}>
                         <div className="mx-auto max-w-xl">
                           <div className="flex items-center justify-between rounded-full px-4 py-3" style={{ backgroundColor: preview.surface }}>
                             <strong>Your app</strong>
