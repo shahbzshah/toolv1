@@ -1530,7 +1530,8 @@ export default function StitchPromptPage() {
   }
 
   async function sendLintFixesToStitch() {
-    const before = (lintReport?.findings ?? []).filter(
+    const initialReport = lintReport;
+    const before = (initialReport?.findings ?? []).filter(
       (f) => f.ruleId === "button-without-name"
     );
     const block = buildLintFixPrompt();
@@ -1550,9 +1551,9 @@ export default function StitchPromptPage() {
     }
     // Verify applied by re-linting the imported screens; if unnamed buttons
     // are still there, retry ONCE naming only the remaining buttons.
-    const afterReport = await loadLint();
-    if (!afterReport) return;
-    const remaining = afterReport.findings.filter(
+    let finalReport = await loadLint();
+    if (!finalReport) return;
+    const remaining = finalReport.findings.filter(
       (f) => f.ruleId === "button-without-name"
     );
     if (before.length > 0 && remaining.length >= before.length) {
@@ -1568,7 +1569,34 @@ export default function StitchPromptPage() {
           setError(msg);
           toast(msg, "error");
         }
-        await loadLint();
+        const afterRetry = await loadLint();
+        if (afterRetry) finalReport = afterRetry;
+      }
+    }
+    if (finalReport) {
+      const stillUnnamed = finalReport.findings.filter(
+        (f) => f.ruleId === "button-without-name"
+      ).length;
+      const beforeTotal = initialReport?.findings.length ?? 0;
+      const afterTotal = finalReport.findings.length;
+      const unchanged = beforeTotal > 0 && afterTotal >= beforeTotal;
+      if (stillUnnamed > 0 || unchanged) {
+        const msg = `Lint fix did not apply — ${finalReport.score}/100 with ${afterTotal} finding${
+          afterTotal === 1 ? "" : "s"
+        } remaining${
+          stillUnnamed > 0
+            ? ` (${stillUnnamed} unnamed button${stillUnnamed === 1 ? "" : "s"} still missing aria-label)`
+            : ""
+        }. Stitch returned screens that still fail the same lint checks; the canvas/retarget result is reported above.`;
+        setError(msg);
+        toast(msg, "error");
+      } else {
+        toast(
+          `Lint fixes applied — re-lint verified ${finalReport.score}/100, ${
+            beforeTotal - afterTotal
+          } finding${beforeTotal - afterTotal === 1 ? "" : "s"} resolved.`,
+          "success"
+        );
       }
     }
   }
