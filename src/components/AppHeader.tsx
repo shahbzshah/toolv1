@@ -20,6 +20,7 @@ import PipelineStepper, {
   pipelineStepFromPath,
 } from "@/components/ui/stepper";
 import { SlideOver } from "@/components/ui/modal";
+import { dockStepTitle } from "@/lib/pipeline-dock";
 
 const DOCK_HIDE_DELAY_MS = 2500;
 const HEADER_HIDE_DELAY_MS = 3000;
@@ -697,7 +698,7 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
         onKeyDown={(e) => {
           if (e.key === "Escape") hideDockNow();
         }}
-        className={`pointer-events-auto flex items-center gap-1 rounded-full border border-border bg-card-elevated p-1.5 shadow-lg motion-safe:transition-all motion-safe:duration-200 ${
+        className={`pointer-events-auto flex max-w-[calc(100vw-2rem)] items-center gap-1 overflow-x-auto rounded-full border border-border bg-card-elevated p-1.5 shadow-lg motion-safe:transition-all motion-safe:duration-200 ${
           dockVisible ? "translate-y-0 opacity-100" : "pointer-events-none translate-y-24 opacity-0"
         }`}
       >
@@ -705,7 +706,13 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
           const isActive = i === current;
           const isDone = i < current;
           const href = isDone ? stepLinks[i] : null;
-          const fullLabel = `${String(i + 1).padStart(2, "0")} ${label}`;
+          const waitingOn = PIPELINE_STEPS[current] ?? "the previous step";
+          const title = dockStepTitle({
+            index: i,
+            label,
+            state: isActive ? "current" : isDone ? "done" : "todo",
+            waitingOn,
+          });
           const icon = (
             <span className="relative inline-flex shrink-0">
               <span aria-hidden className="material-symbols text-[20px] leading-none">
@@ -723,7 +730,7 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
               )}
             </span>
           );
-          const cls = `relative flex h-11 items-center justify-center gap-1.5 rounded-full px-3 text-sm transition-colors ${
+          const cls = `relative flex h-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3 text-sm transition-colors ${
             isActive
               ? "bg-white/[0.07] font-semibold text-foreground"
               : isDone
@@ -732,20 +739,44 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
           }`;
           if (isActive) {
             return (
-              <span key={label} className={cls} aria-current="step" title={fullLabel}>
+              <span
+                key={label}
+                className={cls}
+                aria-current="step"
+                aria-label={`${label} — current step`}
+                title={title}
+                data-step={label}
+              >
                 {icon}
-                <span className="whitespace-nowrap">{label}</span>
+                <span>{label}</span>
               </span>
             );
           }
           return href ? (
-            <Link key={label} href={href} className={cls} aria-label={fullLabel} title={fullLabel}>
+            <Link
+              key={label}
+              href={href}
+              className={cls}
+              aria-label={title}
+              title={title}
+              data-step={label}
+            >
               {icon}
+              <span>{label}</span>
             </Link>
           ) : (
-            <span key={label} className={cls} title={fullLabel}>
+            <span
+              key={label}
+              className={cls}
+              aria-disabled="true"
+              aria-label={title}
+              title={title}
+              data-step={label}
+              data-locked="true"
+              data-lock-reason={title}
+            >
               {icon}
-              <span className="sr-only">{fullLabel}</span>
+              <span>{label}</span>
             </span>
           );
         })}

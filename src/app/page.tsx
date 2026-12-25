@@ -12,6 +12,10 @@ import ScIcon from "@/components/scout/ScIcon";
 import ResearchAgents from "@/components/scout/ResearchAgents";
 import type { ResearchAgent, SourceRef } from "@/lib/scout/types";
 import { sanitizeRefineLinks } from "@/lib/scout/links";
+import {
+  isApprovalIntent,
+  looksLikeResearchAnswer,
+} from "@/lib/scout/refine-handoff";
 
 type HomeResult = { projectId: string; ideaId: string; title: string; refineUrl: string; docsUrl: string; exportUrl: string };
 
@@ -73,6 +77,8 @@ export default function HomePage() {
   const [streamAgents, setStreamAgents] = useState<ResearchAgent[]>([]);
   const [streaming, setStreaming] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [refineBusy, setRefineBusy] = useState(false);
+  const [handoffError, setHandoffError] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -225,6 +231,55 @@ export default function HomePage() {
     document.querySelector<HTMLTextAreaElement>(".sc-composer-area")?.focus();
   }
 
+  /** One click from research findings/approval → Refine with features prefilled. */
+  async function refineFromChat() {
+    if (refineBusy) return;
+    setHandoffError("");
+    setRefineBusy(true);
+    try {
+      const thread = msgs.flatMap((m) => {
+        if (m.role === "notice") return [];
+        return [
+          {
+            role: m.role,
+            content: m.text,
+            ...(m.role === "assistant" && m.sources?.length
+              ? {
+                  sources: m.sources.map((s) => ({
+                    id: s.id,
+                    title: s.title,
+                    url: s.url,
+                    domain: s.domain,
+                  })),
+                }
+              : {}),
+          },
+        ];
+      });
+      const res = await apiFetch("/api/scout/refine", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messages: thread }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        refineUrl?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.refineUrl) {
+        throw new Error(data.error || "Could not prepare Refine from this chat.");
+      }
+      router.push(data.refineUrl);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Could not prepare Refine from this chat.";
+      setHandoffError(msg);
+      toast(msg, "error");
+    } finally {
+      setRefineBusy(false);
+    }
+  }
+
+
   // "Find ideas" in the composer: hand the keyword to Ideas, which scans the Play Store for it.
   function findIdeas(keyword: string) {
     router.push(`/ideas?probe=${encodeURIComponent(keyword)}`);
@@ -237,6 +292,25 @@ export default function HomePage() {
       ? `${meta.candidates} candidates · ${meta.shown}/10 shown · run ${meta.run || meta.day}`
       : "Today's digest isn't ready yet — run a crawl to see fresh ideas"
     : "AI chat · ideas from the morning crawl land in Ideas";
+
+  const assistantMsgs = msgs.filter(
+    (m): m is Extract<ThreadMsg, { role: "assistant" }> => m.role === "assistant"
+  );
+  const lastAssistant = assistantMsgs.length
+    ? assistantMsgs[assistantMsgs.length - 1]
+    : null;
+  const hasResearchFindings = assistantMsgs.some((m) =>
+    looksLikeResearchAnswer(m.text, !!m.sources?.length, !!m.agents?.length)
+  );
+  const hasApprovalIntent = msgs.some(
+    (m) => m.role === "user" && isApprovalIntent(m.text)
+  );
+  const readyForRefine =
+    !streaming &&
+    !!lastAssistant &&
+    !lastAssistant.result &&
+    (hasResearchFindings || hasApprovalIntent);
+  const refineAnchorId = readyForRefine && lastAssistant ? lastAssistant.id : null;
 
   const empty = msgs.length === 0 && !streaming;
 
@@ -342,6 +416,35 @@ export default function HomePage() {
                       />
                       <ResearchAgents agents={m.agents} />
                       <SourcesBlock sources={m.sources} />
+                      {m.id === refineAnchorId && !result ? (
+                        <div className="sc-ready-bar sc-refine-bar" style={{ marginTop: 10 }}>
+                          <b>
+                            {hasResearchFindings
+                              ? "Research findings ready — refine this into a buildable idea?"
+                              : "Ready to turn this into your refined idea?"}
+                          </b>
+                          <div className="sc-ready-row">
+                            <button
+                              type="button"
+                              className="sc-primary"
+                              onClick={() => void refineFromChat()}
+                              disabled={refineBusy}
+                            >
+                              <ScIcon name="compass" small />
+                              {refineBusy ? "Preparing Refine…" : "Refine this idea →"}
+                            </button>
+                            <button
+                              type="button"
+                              className="sc-btn"
+                              onClick={focusComposer}
+                              disabled={refineBusy}
+                            >
+                              <ScIcon name="chat" small />
+                              Keep researching
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
                       {result ? (
                         <div className="sc-ready-bar" style={{ marginTop: 10 }}>
                           <b>{result.title} — in your pipeline now</b>
@@ -392,6 +495,31 @@ export default function HomePage() {
               <div ref={endRef} />
             </div>
             <div className="w-full" style={{ marginTop: 18 }}>
+              {readyForRefine ? (
+                <div className="sc-next-bar" role="region" aria-label="Next step: Refine">
+                  <div className="sc-next-text">
+                    <span className="sc-next-label">Next: Refine</span>
+                    <span>
+                      Research findings stay with this chat — one click prefills the idea,
+                      features and audience in Refine.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="sc-primary"
+                    onClick={() => void refineFromChat()}
+                    disabled={refineBusy}
+                  >
+                    <ScIcon name="compass" small />
+                    {refineBusy ? "Preparing Refine…" : "Next: Refine"}
+                  </button>
+                </div>
+              ) : null}
+              {handoffError ? (
+                <p className="sc-notice" role="alert" style={{ marginBottom: 8 }}>
+                  {handoffError}
+                </p>
+              ) : null}
               <ScoutComposer
                 onSend={onSend}
                 busy={busy}

@@ -2083,3 +2083,54 @@ All 28 `*-test.mjs` exit 0; `npx tsc --noEmit` exit 0.
 (Make/Remove admin addition), plus this REPORTS proof commit.
 
 
+
+---
+
+## FIX 2026-12-26 — Research chat → Refine CTA with context + labeled dock
+
+**Problem**: Research answers never emit the `{title, idea}` PRD JSON block (by design), so Home
+had no result bar/CTA after findings or after the user approves ("am okay with this"). The bottom
+dock also rendered done/locked steps as unlabeled icons, so users could not see the next step.
+
+**Fix**
+- `src/lib/scout/refine-handoff.ts` (pure):
+  - `isApprovalIntent()` catches "am okay with this", "sounds good", "let's build it", etc.
+  - `looksLikeResearchAnswer()` detects research answers (sources/agents or findings markdown).
+  - `buildRefineHandoff()` extracts title from the research request, idea pitch from the latest
+    findings, audience (`Who it's for`/audience/aimed-at lines), monetization/pricing signals,
+    feature bullets from feature/MVP sections (skips competitor/gap bullets), and full transcript
+    + source titles/URLs as Refine context.
+  - `mergeRefineHandoff()` merges the optional AI draft (preferred when it has 6+ features) with
+    extraction and guarantees **6–10 concrete MVP features** and a non-generic derived audience.
+- `src/app/api/scout/refine/route.ts` (new): auth-gated `POST /api/scout/refine` accepts the chat
+  thread, drafts with `draftIdeaFromSource` (AI; falls back deterministically), merges handoff,
+  creates Project + **approved** Idea + PRD via `createPrdProject` with features/audience/
+  monetization/research context, returns `refineUrl` (+ features/audience). Refine opens prefilled
+  and Save brief works (approved idea, ≥4—actually 6–10—features).
+- `src/app/page.tsx`:
+  - Under the anchored research/approval answer: primary **`Refine this idea →`** button + secondary
+    **`Keep researching`** (focuses composer). Hidden on small talk and on already-created results.
+  - Persistent **`Next: Refine`** bar (`sc-next-bar`) directly above the composer whenever research
+    findings/approval exist; sends full thread incl. sources to `/api/scout/refine`, routes to
+    `refineUrl`, shows inline error on failure.
+- `src/lib/pipeline-dock.ts` + `src/components/AppHeader.tsx`: dock step labels are now visible for
+  active, done and locked states (Ideas, Refine, Design, Docs, Export); locked steps expose title +
+  aria-label + `data-lock-reason` explaining **why** locked and **what unlocks** them (e.g. Design
+  unlocks after Refine by saving the refined brief; Docs after Design; Export after Docs); dock is
+  `overflow-x-auto max-w-[calc(100vw-2rem)]` so labels never overflow.
+- `src/app/globals.css`: `sc-next-bar` / refine CTA styles + mobile (≤640px) full-width button
+  wrapping so no overflow.
+- `scripts/research-refine-test.mjs` (R1–R12): approval/research detection, deterministic title/
+  audience/monetization/context extraction, 6–10 features guarantee, draft merge/cap 10, dock
+  labels + lock reasons/unlock hints, under-answer CTA + Keep researching, persistent Next: Refine
+  bar above composer, endpoint handoff wiring, approved idea + Save brief readiness, dock visible
+  labels/data attrs, mobile CSS guards.
+
+**Tests**: `npx tsc --noEmit` exit 0; all 31 `scripts/*-test.mjs` exit 0 (incl.
+`research-refine-test` ALL PASS).
+
+**Deploy / live proof**: one commit pushed; Vercel READY + live screenshot/DOM proof captured after
+deploy (fresh research chat → approval CTA → one click Refine with 6–10 prefilled features /
+derived audience → Save brief; dock labels + lock tooltips).
+
+
