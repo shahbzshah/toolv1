@@ -868,7 +868,15 @@ export async function importScreensFromStitch(
     if (screens.length === 0) {
       throw new Error("That Stitch project has no screens yet — generate the design there first, then import.");
     }
-    await collapseCanvasDuplicates(apiKey, stitchProjectId, screens as never).catch(() => {});
+    await collapseCanvasDuplicates(apiKey, stitchProjectId, screens.map((s) => {
+      const data = (s as { data?: { id?: unknown; name?: unknown; title?: unknown } }).data;
+      const raw = s as { screenId?: string; id?: string };
+      return {
+        id: raw.screenId || raw.id || (typeof data?.id === "string" ? data.id : "") || (typeof data?.name === "string" ? data.name : ""),
+        name: typeof data?.name === "string" ? data.name : undefined,
+        title: typeof data?.title === "string" ? data.title : undefined,
+      };
+    })).catch(() => {});
 
     // Filenames are derived from the screen's title, which Stitch returns
     // in the list response — no HTML download needed to know the name.
