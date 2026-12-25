@@ -1665,3 +1665,50 @@ through failures and names every pending doc, 8y banner counts all non-ready doc
   second connect prompt).
 
 **Commit**: BPC-T1.
+
+---
+
+## BUILD-PLAN (Cline GitHub) — Task 2: Export creates repo, copy + clone (2026-12-25)
+
+**Starting state**
+- Push flow existed (`/api/github/push` → `pushPackToGitHub`) but did not store the repo on the
+  project for progress, and the result UI showed an input + generic "Copy" only. START_HERE did
+  not tell the builder to tick TASKS checkboxes or commit+push each phase.
+
+**Fix**
+- `prisma/schema.prisma` + `prisma/migrations/20261225170000_project_repo/migration.sql` — Project
+  gains `repoFullName`, `repoUrl`, `repoPushedAt` (additive, persisted at export).
+- `src/lib/github.ts` — `PushResult` adds `repoFullName`; existing-repo lookup and new-repo create
+  responses supply canonical `full_name`/`html_url`; repo creation only happens on 404, otherwise
+  the same repo's default branch gets a new commit (never a duplicate repo).
+- `src/app/api/github/push/route.ts` — derives the repo slug from project name when `repo` is
+  omitted, pushes, then persists `repoFullName/repoUrl/repoPushedAt` (and status export) on the
+  project as the idea owner. Uses the Token stored by GitHub login (Task 1), so no second connect
+  step is needed for GitHub-login users.
+- `src/app/export/[ideaId]/page.tsx` — section is **Export to GitHub** with one primary
+  "Export to GitHub" button (private checked by default; toggle Public before push; repo name
+  defaulted from project slug and prefilled from the project's saved repo on reload). Result shows
+  the repo full URL as plain selectable text, **Copy repo link** button, the clone command
+  `git clone <repoUrl>.git` in a code block with **Copy clone command** button, and Open on GitHub.
+- `src/app/api/projects/[id]/route.ts` — GET returns repo fields (for prefill + later progress).
+- `src/lib/start-here.ts` — builder contract now explicitly says: tick `docs/TASKS.md` checkboxes
+  as tasks finish, append `REPORTS.md` after every phase, and commit + push after every phase
+  (with exact `git add -A` / `git commit` / `git push` steps and note that unpushed work shows no
+  Build Progress).
+- `scripts/github-export-test.mjs` — source guards 2a–2g.
+
+**Files**: `prisma/schema.prisma`, `prisma/migrations/20261225170000_project_repo/migration.sql`,
+`src/lib/github.ts`, `src/app/api/github/push/route.ts`, `src/app/api/projects/[id]/route.ts`,
+`src/app/export/[ideaId]/page.tsx`, `src/lib/start-here.ts`, `scripts/github-export-test.mjs`,
+`REPORTS.md`.
+
+**Tests**: `npx prisma generate` OK; `npx tsc --noEmit` exit 0;
+`node scripts/github-export-test.mjs` ALL PASS; `node scripts/start-here-test.mjs` PASS.
+
+**Deploy / live test (Ziggy)**
+- After deploy/migration: Export page → Export to GitHub creates repo on the signed-in user's
+  GitHub with full pack (START_HERE, REPORTS, TASKS, docs, design files); Copy repo link and
+  Copy clone command work; `git clone` works. Re-export pushes a new commit to the SAME repo
+  (no second repo) and updates the project's stored repo fields.
+
+**Commit**: BPC-T2.

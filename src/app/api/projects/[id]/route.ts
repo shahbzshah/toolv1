@@ -21,6 +21,9 @@ async function ownedProject(userId: string, id: string) {
       coverageAi: true,
       shippedAt: true,
       shippedUrl: true,
+      repoFullName: true,
+      repoUrl: true,
+      repoPushedAt: true,
     },
   });
 }

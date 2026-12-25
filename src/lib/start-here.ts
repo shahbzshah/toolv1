@@ -100,7 +100,8 @@ feature count, and the phase you will build first. Then build.
 Build ONLY the next unfinished phase from \`docs/TASKS.md\`, end to end,
 so the app runs after every phase. Do not jump ahead, do not build
 features outside the locked list, do not add your own extras — pitch
-extras to the owner in one line and wait for a yes.
+extras to the owner in one line and wait for a yes. As soon as a task
+is finished, tick its checkbox in \`docs/TASKS.md\` (\`- [ ]\` → \`- [x]\`).
 
 ## Step 3 — Verify with evidence
 
@@ -115,7 +116,22 @@ file): status, what was built, files changed, evidence, skipped items
 with reasons, blockers, next phase. Never claim done without evidence.
 Report skipped/failed items honestly — a named gap beats a silent one.
 
-## Step 5 — Resume, never restart
+## Step 5 — Commit and push after every phase
+
+Commit the phase's code, the ticked \`docs/TASKS.md\`, and the new
+\`REPORTS.md\` entry, then push to the repo's main branch:
+
+\`\`\`bash
+git add -A
+git commit -m "Phase <n>: <name>"
+git push
+\`\`\`
+
+The owner's TheTool Build Progress reads the pushed repo (checked tasks in
+TASKS.md, latest REPORTS.md entry, latest commit). Unpushed work shows no
+progress. Never force-push and never rewrite pushed history.
+
+## Step 6 — Resume, never restart
 
 If you are interrupted or a new session starts: read the last entry in
 \`REPORTS.md\`, then continue from the next phase. Never restart from
@@ -125,7 +141,7 @@ zero, never redo finished phases.
 
 - Locked decisions (DECISIONS.md) are law.
 - Secrets/keys never go in code, docs, or reports — use .env.example names only.
-- One phase, one report. No silent scope changes.
+- One phase, one report. Tick TASKS.md checkboxes. Commit + push after every phase.
 - If docs contradict each other, follow DECISIONS.md + PRD.md, and note
   the contradiction in REPORTS.md.
 `;

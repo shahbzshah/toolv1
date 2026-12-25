@@ -129,6 +129,8 @@ export function isValidRepoName(name: string): boolean {
 
 export type PushResult = {
   repoUrl: string;
+  /** owner/repo — stored on the project for Build Progress. */
+  repoFullName: string;
   commitSha: string;
   branch: string;
   filesPushed: number;
@@ -157,11 +159,17 @@ export async function pushPackToGitHub(opts: {
   let defaultBranch = "main";
   let headSha: string | null = null;
   let baseTreeSha: string | null = null;
+  let repoFullName = `${owner}/${repo}`;
+  let repoUrl = `https://github.com/${owner}/${repo}`;
   try {
     const existing = (await gh(token, `/repos/${owner}/${repo}`)) as {
       default_branch?: string;
+      full_name?: string;
+      html_url?: string;
     };
     defaultBranch = existing.default_branch ?? "main";
+    if (existing.full_name) repoFullName = existing.full_name;
+    if (existing.html_url) repoUrl = existing.html_url;
   } catch (err) {
     if (!(err instanceof GitHubError) || err.status !== 404) throw err;
     const createdRepo = (await gh(token, "/user/repos", {
@@ -172,8 +180,10 @@ export async function pushPackToGitHub(opts: {
         description: description ?? "",
         auto_init: false,
       }),
-    })) as { default_branch?: string };
+    })) as { default_branch?: string; full_name?: string; html_url?: string };
     defaultBranch = createdRepo.default_branch ?? "main";
+    if (createdRepo.full_name) repoFullName = createdRepo.full_name;
+    if (createdRepo.html_url) repoUrl = createdRepo.html_url;
     created = true;
   }
 
@@ -255,7 +265,8 @@ export async function pushPackToGitHub(opts: {
   }
 
   return {
-    repoUrl: `https://github.com/${owner}/${repo}`,
+    repoUrl,
+    repoFullName,
     commitSha: commit.sha,
     branch: defaultBranch,
     filesPushed: paths.length,

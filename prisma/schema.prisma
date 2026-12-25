@@ -199,6 +199,10 @@ model Project {
   archivedAt   DateTime?      // set when the project is archived
   shippedAt    DateTime?      // marked shipped by its owner
   shippedUrl   String?        // optional live URL
+  /// Last GitHub export target for this project (Build Progress reads it).
+  repoFullName String?        // "owner/repo"
+  repoUrl      String?        // https://github.com/owner/repo
+  repoPushedAt DateTime?
   notes        String?        @db.Text
   decisions    String?        // JSON array of applied refine decisions — persists the decisions log
   coverageOverrides String?   // JSON object { "<versionKey>": { "<feature>": boolean } } — Stitch coverage audit ticks

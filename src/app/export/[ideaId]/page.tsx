@@ -435,6 +435,7 @@ export default function ExportPage() {
   const [revokeConfirm, setRevokeConfirm] = useState(false);
   const [disconnectConfirm, setDisconnectConfirm] = useState(false);
   const [ghCopied, setGhCopied] = useState(false);
+  const [ghCloneCopied, setGhCloneCopied] = useState(false);
   // GitHub upload — push the finished pack as a repo (one commit).
   type GhStatus = {
     connected: boolean;
@@ -453,6 +454,7 @@ export default function ExportPage() {
   const [ghError, setGhError] = useState<string | null>(null);
   const [ghResult, setGhResult] = useState<{
     repoUrl: string;
+    repoFullName?: string;
     commitSha: string;
     filesPushed: number;
     created: boolean;
@@ -532,9 +534,20 @@ export default function ExportPage() {
       if (ideaRes.ok && ideaData.idea?.projectId) {
         apiFetch(`/api/projects/${ideaData.idea.projectId}`, undefined, { redirectOn401: false })
           .then((r) => (r.ok ? r.json() : null))
-          .then((d: { project?: { shippedAt?: string | null } } | null) => {
-            if (d?.project) setShippedAt(d.project.shippedAt ?? null);
-          })
+          .then(
+            (d: {
+              project?: {
+                shippedAt?: string | null;
+                repoFullName?: string | null;
+              };
+            } | null) => {
+              if (d?.project) {
+                setShippedAt(d.project.shippedAt ?? null);
+                const existingRepo = d.project.repoFullName?.split("/").pop();
+                if (existingRepo) setGhRepo(existingRepo);
+              }
+            }
+          )
           .catch(() => {});
       }
       if (ideaRes.ok && ideaData.idea?.title) {
@@ -732,6 +745,17 @@ export default function ExportPage() {
       setTimeout(() => setGhCopied(false), 2000);
     } catch {
       setGhError("Copy failed — select the link and copy it manually.");
+    }
+  }
+
+  async function copyGhCloneCommand() {
+    if (!ghResult) return;
+    try {
+      await navigator.clipboard.writeText(`git clone ${ghResult.repoUrl}.git`);
+      setGhCloneCopied(true);
+      setTimeout(() => setGhCloneCopied(false), 2000);
+    } catch {
+      setGhError("Copy failed — select the command and copy it manually.");
     }
   }
 
@@ -1181,7 +1205,7 @@ export default function ExportPage() {
 
         {(ghStatus || ghNeedsSignIn) && (
           <Card
-            label={stepLabel(5, "Upload to GitHub")}
+            label={stepLabel(5, "Export to GitHub")}
             actions={
               ghStatus?.connected && ghStatus.login ? (
                 <span className="pill border border-score-high/30 bg-score-high/10 text-score-high">
@@ -1193,17 +1217,16 @@ export default function ExportPage() {
             className="mt-6"
           >
             <p className="mb-4 text-sm text-muted-foreground">
-              Push this pack to GitHub as a repository — the same files as
-              the zip, in one commit, so you can clone it straight into{" "}
-              {tool.name}. Upload again later and it pushes a new commit
-              updating the same repo.
+              Export this pack to your GitHub as a repository — the same files
+              as the zip (START_HERE.md, REPORTS.md, TASKS and all docs), in
+              one commit. Repo name defaults to the project slug and private;
+              toggle Public if you want it visible. Export again later to push
+              a new commit to the same repo (never a duplicate).
             </p>
             {!ghStatus ? (
               <div className="space-y-3">
                 <p className="rounded-md border border-score-medium/40 bg-score-medium/10 px-3 py-2 text-sm text-foreground">
-                  Sign in to connect GitHub and upload this pack — the
-                  connection is shared, so once it is connected it works
-                  from every account.
+                  Sign in with GitHub to export this pack to your own repo.
                 </p>
                 <Link
                   href="/login"
@@ -1217,7 +1240,7 @@ export default function ExportPage() {
                   className="btn-primary inline-flex min-h-[48px] items-center"
                 >
                   <span className="material-symbols text-[20px]">login</span>
-                  Sign in
+                  Sign in with GitHub
                 </Link>
               </div>
             ) : !ghStatus.connected && !ghStatus.oauthConfigured ? (
@@ -1247,14 +1270,14 @@ export default function ExportPage() {
                 className="btn-primary min-h-[48px]"
               >
                 <span className="material-symbols text-[20px]">link</span>
-                Connect GitHub
+                Reconnect GitHub
               </button>
             ) : (
               <div className="space-y-3">
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
                   <label className="flex-1">
                     <span className="label-caps text-muted-foreground">
-                      Repository name
+                      Repository name (project slug)
                     </span>
                     <input
                       value={ghRepo}
@@ -1280,7 +1303,7 @@ export default function ExportPage() {
                     className="btn-primary min-h-[48px]"
                   >
                     <span className="material-symbols text-[20px]">upload</span>
-                    {ghPushing ? "Pushing to GitHub…" : "Upload to GitHub"}
+                    {ghPushing ? "Exporting to GitHub…" : "Export to GitHub"}
                   </button>
                   {ghStatus.isAdmin && (
                     <button
@@ -1293,48 +1316,70 @@ export default function ExportPage() {
                   )}
                 </div>
                 {ghResult && (
-                  <div className="space-y-2 rounded-md border border-score-high/30 bg-score-high/10 px-3 py-2">
+                  <div className="space-y-3 rounded-md border border-score-high/30 bg-score-high/10 px-3 py-3">
                     <p className="flex flex-wrap items-center gap-1.5 text-sm text-score-high">
                       <span className="material-symbols text-[18px]">
                         check_circle
                       </span>
                       <span>
-                        Pushed {ghResult.filesPushed} files{" "}
-                        {ghResult.created
-                          ? "to a new repo"
-                          : "as a new commit"}{" "}
-                        — commit{" "}
+                        {ghResult.created ? "Created repo" : "Updated repo"} —{" "}
+                        {ghResult.filesPushed} files pushed — commit{" "}
                         <span className="font-mono text-xs">
                           {ghResult.commitSha.slice(0, 7)}
                         </span>
                       </span>
                     </p>
-                    <div className="flex flex-col gap-2 sm:flex-row">
-                      <input
-                        readOnly
-                        value={ghResult.repoUrl}
-                        onFocus={(e) => e.target.select()}
-                        className="input-paper flex-1 font-mono text-xs"
-                        aria-label="GitHub repository URL"
-                      />
-                      <div className="flex gap-2">
+                    <div className="space-y-1.5">
+                      <p className="label-caps text-muted-foreground">
+                        Repository URL
+                      </p>
+                      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                        <p
+                          className="flex-1 select-all break-all font-mono text-xs text-foreground"
+                          aria-label="GitHub repository URL"
+                        >
+                          {ghResult.repoUrl}
+                        </p>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={copyGhRepoUrl}
+                            className="btn-secondary min-h-[44px] flex-1 px-4 sm:flex-none"
+                          >
+                            <span className="material-symbols text-[18px]">
+                              {ghCopied ? "check" : "content_copy"}
+                            </span>
+                            {ghCopied ? "Copied" : "Copy repo link"}
+                          </button>
+                          <a
+                            href={ghResult.repoUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn-ghost min-h-[44px] flex-1 px-4 sm:flex-none"
+                          >
+                            Open on GitHub
+                          </a>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="space-y-1.5">
+                      <p className="label-caps text-muted-foreground">
+                        Clone command
+                      </p>
+                      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                        <code className="flex-1 select-all break-all rounded-md border border-border bg-background px-3 py-2 font-mono text-xs text-foreground">
+                          {`git clone ${ghResult.repoUrl}.git`}
+                        </code>
                         <button
-                          onClick={copyGhRepoUrl}
+                          type="button"
+                          onClick={copyGhCloneCommand}
                           className="btn-secondary min-h-[44px] flex-1 px-4 sm:flex-none"
                         >
                           <span className="material-symbols text-[18px]">
-                            {ghCopied ? "check" : "content_copy"}
+                            {ghCloneCopied ? "check" : "content_copy"}
                           </span>
-                          {ghCopied ? "Copied" : "Copy"}
+                          {ghCloneCopied ? "Copied" : "Copy clone command"}
                         </button>
-                        <a
-                          href={ghResult.repoUrl}
-                          target="_blank"
-                          rel="noopener"
-                          className="btn-ghost min-h-[44px] flex-1 px-4 sm:flex-none"
-                        >
-                          Open on GitHub
-                        </a>
                       </div>
                     </div>
                   </div>
