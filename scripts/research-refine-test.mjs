@@ -79,6 +79,20 @@ check(
     base.context.includes("Tutoring app reviews") &&
     base.context.includes("am okay with this")
 );
+const gapOnly = buildRefineHandoff([
+  { role: "user", content: "research habit tracking apps for busy parents" },
+  {
+    role: "assistant",
+    content:
+      "### Gaps and complaints\n- **Not built for chaotic schedules:** Generic trackers assume a predictable routine, failing to account for unpredictable parenting disruptions.\n- **All-or-nothing guilt:** Streaks break on chaotic days.",
+  },
+]);
+check(
+  "R3b audience never taken from a negative gap bullet; derived from request title",
+  !/chaotic schedules/i.test(gapOnly.targetAudience) &&
+    /busy parents/i.test(gapOnly.targetAudience) &&
+    /habit tracking apps/i.test(gapOnly.targetAudience)
+);
 const merged = mergeRefineHandoff(base, null);
 check(
   "R4 merged handoff guarantees 6–10 concrete MVP features",

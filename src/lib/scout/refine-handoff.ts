@@ -163,7 +163,7 @@ function extractFeatureBullets(messages: HandoffMessage[]): string[] {
   return cleanFeatureList(out, 20);
 }
 
-function extractAudience(messages: HandoffMessage[]): string {
+function extractAudience(messages: HandoffMessage[], title: string): string {
   const all = messages
     .filter((m) => m.role === "assistant" || m.role === "user")
     .map((m) => String(m.content ?? ""))
@@ -182,12 +182,26 @@ function extractAudience(messages: HandoffMessage[]): string {
     .filter((m) => m.role === "assistant")
     .map((m) => stripMarkdown(m.content))
     .join(" ");
-  const aimed = prose.match(
-    /\b(?:aimed\s+at|built\s+for|designed\s+for|targets?|helps?)\s+([^.;]{8,120})/i
-  );
-  if (aimed) {
-    const val = aimed[1].trim().slice(0, 200);
-    if (!isGenericAudience(val)) return val;
+  const aimedRe =
+    /\b(?:aimed\s+at|built\s+for|designed\s+for|made\s+for|ideal\s+for)\s+([^.;]{8,120})/gi;
+  let aimed: RegExpExecArray | null;
+  while ((aimed = aimedRe.exec(prose))) {
+    const before = prose.slice(Math.max(0, aimed.index - 14), aimed.index);
+    // Skip negative gap bullets ("Not built for chaotic schedules").
+    if (/\b(?:not|isn't|aren't|never|no longer)\s*$/i.test(before)) continue;
+    const val = aimed[1]
+      .replace(/\s+(?:because|so|which|that|but|and they)\b.*$/i, "")
+      .trim()
+      .slice(0, 200);
+    if (val.length >= 8 && !isGenericAudience(val)) return val;
+  }
+  // Derive from the research request/title: "Habit Tracking Apps for Busy Parents"
+  // → "Busy Parents who need habit tracking apps".
+  const forMatch = title.match(/^(.{3,64}?)\s+for\s+([^,.;]{3,60})$/i);
+  if (forMatch) {
+    const topic = forMatch[1].trim().toLowerCase();
+    const who = titleCase(forMatch[2].trim());
+    return `${who} who need ${topic}`;
   }
   return "";
 }
@@ -261,7 +275,7 @@ export function buildRefineHandoff(messages: HandoffMessage[]): RefineHandoff {
   const title = deriveTitle(clean);
   const extractedFeatures = extractFeatureBullets(clean);
   const audience =
-    extractAudience(clean) ||
+    extractAudience(clean, title) ||
     `People researching ${title} who face the gaps identified in this research`;
   const monetization = extractMonetization(clean);
   const salientUser = [...clean]

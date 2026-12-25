@@ -2134,3 +2134,15 @@ deploy (fresh research chat → approval CTA → one click Refine with 6–10 pr
 derived audience → Save brief; dock labels + lock tooltips).
 
 
+
+### Follow-up quality fix — deterministic audience fallback
+
+Live test of the fresh research flow (Habit Tracking Apps for Busy Parents) created 7 features +
+approved idea + Save brief, but with AI drafting unavailable the deterministic audience fallback
+matched the gap bullet "Not built for chaotic schedules". Fixed: positive audience patterns skip
+"not built for…" clauses, and when no audience heading exists the audience derives from the
+research request/title (`Habit Tracking Apps for Busy Parents` → "Busy Parents who need habit
+tracking apps"). Regression test R3b added; `research-refine-test` ALL PASS; `npx tsc --noEmit`
+exit 0. Commit: follow-up on top of `1ab2b64`.
+
+
