@@ -85,7 +85,7 @@ export type ChooseThemeResult = {
   theme: DesignTheme;
   candidates: DesignThemeCandidate[];
   reason: string;
-  source: "ai" | "random-fallback" | "saved" | "shuffled";
+  source: "ai" | "random-fallback" | "saved" | "shuffled" | "manual";
   reused: boolean;
   snapshot: DesignThemeSnapshot;
 };
@@ -109,8 +109,27 @@ export async function chooseDesignTheme(input: {
   projectId: string;
   idea: { title: string; pitch: string; targetAudience?: string; features: string[]; platform?: string | null };
   shuffle?: boolean;
+  manualThemeId?: string | null;
   existingPrompt?: ExistingPromptTheme | null;
 }): Promise<ChooseThemeResult> {
+  const manual = getDesignTheme(input.manualThemeId);
+  if (manual) {
+    const existingSnap0 = parseDesignThemeSnapshot(input.existingPrompt?.designThemeSnapshot);
+    const candidates = existingSnap0?.candidates?.length
+      ? existingSnap0.candidates
+      : themeCandidatesList(dealThemeCandidates({ count: 3 }));
+    const withManual = candidates.some((c) => c.id === manual.id)
+      ? candidates
+      : [...themeCandidatesList([manual]), ...candidates].slice(0, 3);
+    return {
+      theme: manual,
+      candidates: withManual,
+      reason: "Picked manually from engine candidates.",
+      source: "manual",
+      reused: false,
+      snapshot: { theme: manual, candidates: withManual },
+    };
+  }
   const existingSnap = parseDesignThemeSnapshot(input.existingPrompt?.designThemeSnapshot);
   if (!input.shuffle && existingSnap && input.existingPrompt?.designThemeId === existingSnap.theme.id) {
     const prevSource = input.existingPrompt.designDirectionSource;

@@ -303,8 +303,21 @@ export function getDesignTheme(id: string | null | undefined): DesignTheme | nul
   return DESIGN_THEME_MAP[id] ?? null;
 }
 
-export function themeCandidatesList(themes: DesignTheme[]): Array<{ id: string; name: string }> {
-  return themes.map((t) => ({ id: t.id, name: t.name }));
+export function themeCandidatesList(themes: DesignTheme[]): DesignThemeCandidate[] {
+  return themes.map((t) => ({
+    id: t.id,
+    name: t.name,
+    mode: t.mode,
+    tagline: t.tagline,
+    tokens: {
+      bg: t.tokens.bg,
+      surface: t.tokens.surface,
+      primary: t.tokens.primary,
+      secondary: t.tokens.secondary,
+      accent: t.tokens.accent,
+      ink: t.tokens.ink,
+    },
+  }));
 }
 
 /** Exact token line used in prompts and stored colorScheme; mirrors palette engine format. */
@@ -345,7 +358,13 @@ QUALITY FLOOR — every screen must satisfy:
 - State real actions clearly (empty/loading/error states where relevant) rather than decorative controls that do nothing.`;
 }
 
-export type DesignThemeCandidate = { id: string; name: string };
+export type DesignThemeCandidate = {
+  id: string;
+  name: string;
+  mode?: DesignThemeMode;
+  tagline?: string;
+  tokens?: { bg: string; surface: string; primary: string; secondary: string; accent: string; ink: string };
+};
 
 export type DesignThemeSnapshot = {
   theme: DesignTheme;

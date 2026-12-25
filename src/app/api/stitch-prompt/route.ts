@@ -13,7 +13,9 @@ import { pickPaletteEngine, describePaletteEngine } from "@/lib/palette-engine";
 import { parseTechDecisions, techDecisionsBlock } from "@/lib/decisions";
 import {
   describeDesignTheme,
+  getDesignTheme,
   parseDesignThemeSnapshot,
+  themeCandidatesList,
   themePromptBlock,
 } from "@/lib/design-themes";
 import {
@@ -135,7 +137,10 @@ export async function GET(req: Request) {
     idea,
     palette,
     designTheme: themeSnapshot?.theme ?? null,
-    designCandidates: themeSnapshot?.candidates ?? [],
+    designCandidates: (themeSnapshot?.candidates ?? []).map((c) => {
+      const full = getDesignTheme(c.id);
+      return full ? themeCandidatesList([full])[0] : c;
+    }),
     designDirectionReason: prompt?.designDirectionReason ?? null,
     designDirectionSource: prompt?.designDirectionSource ?? null,
     // Provenance for the Design page: which catalogue anchor the palette was
@@ -167,6 +172,7 @@ export async function POST(req: Request) {
     const body = await req.json();
     const projectId = String(body?.projectId ?? "").trim();
     const shuffleTheme = body?.shuffleTheme === true;
+    const manualThemeId = typeof body?.themeId === "string" ? body.themeId.trim() : null;
     if (!projectId) {
       return NextResponse.json(
         { error: "projectId is required." },
@@ -223,6 +229,7 @@ export async function POST(req: Request) {
             platform: project.platform,
           },
           shuffle: shuffleTheme,
+          manualThemeId,
           existingPrompt,
         })
       : null;

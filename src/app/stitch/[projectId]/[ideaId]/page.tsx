@@ -463,7 +463,7 @@ export default function StitchPromptPage() {
       });
   }, [load, loadUploads, projectId]);
 
-  async function generate(shuffleTheme = false) {
+  async function generate(shuffleTheme = false, themeId?: string) {
     setGenerating(true);
     setThemeShuffling(shuffleTheme);
     setError(null);
@@ -471,7 +471,7 @@ export default function StitchPromptPage() {
       const res = await apiFetch("/api/stitch-prompt", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ projectId, ...(shuffleTheme ? { shuffleTheme: true } : {}) }),
+        body: JSON.stringify({ projectId, ...(shuffleTheme ? { shuffleTheme: true } : {}), ...(themeId ? { themeId } : {}) }),
       });
       const data = await readJson<{
         prompt: StitchPrompt;
@@ -490,6 +490,10 @@ export default function StitchPromptPage() {
       if (shuffleTheme) {
         setThemeFeedback(null);
         toast("Design theme shuffled — prompt regenerated.", "success");
+      }
+      if (themeId) {
+        setThemeFeedback(null);
+        toast("Theme locked — prompt regenerated with your pick.", "success");
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong.");
@@ -1947,10 +1951,40 @@ export default function StitchPromptPage() {
                     </p>
                   )}
                   {designCandidates.length > 0 && (
-                    <p className="mt-1 font-mono text-[10px] text-muted-foreground">
-                      Random deal: {designCandidates.map((c) => c.name).join(" · ")}
-                      {designSource === "random-fallback" ? " · AI unavailable, random pick kept" : ""}
-                    </p>
+                    <div className="mt-3">
+                      <p className="label-caps text-[10px] text-muted-foreground">Pick your colors — engine candidates</p>
+                      <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                        {designCandidates.map((c) => {
+                          const selected = designTheme.id === c.id;
+                          const swatches = c.tokens
+                            ? [c.tokens.bg, c.tokens.surface, c.tokens.primary, c.tokens.secondary, c.tokens.accent]
+                            : [];
+                          return (
+                            <button
+                              key={c.id}
+                              type="button"
+                              disabled={generating || selected}
+                              onClick={() => void generate(false, c.id)}
+                              className={`rounded-lg border p-3 text-left transition-colors ${selected ? "border-primary bg-primary/10" : "border-border bg-background hover:border-primary/60"}`}
+                              title={selected ? "Current theme" : `Use ${c.name}`}
+                            >
+                              <span className="flex items-center gap-1" aria-hidden="true">
+                                {swatches.map((hex) => (
+                                  <span key={hex} className="inline-block h-5 w-5 rounded-full border border-border" style={{ backgroundColor: hex }} />
+                                ))}
+                              </span>
+                              <span className="mt-2 block text-sm font-medium text-foreground">
+                                {c.name}{c.mode ? ` (${c.mode})` : ""}{selected ? " — in use" : ""}
+                              </span>
+                              {c.tagline && <span className="mt-0.5 block text-xs text-muted-foreground">{c.tagline}</span>}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {designSource === "random-fallback" && (
+                        <p className="mt-1 font-mono text-[10px] text-muted-foreground">AI unavailable, random pick kept — tap a card to choose yourself.</p>
+                      )}
+                    </div>
                   )}
                   <div className="mt-2 flex flex-wrap items-center gap-2">
                     <button
