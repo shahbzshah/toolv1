@@ -16,6 +16,8 @@ export const DEFAULT_OWNER_EMAILS = [
   "shahbzshah@users.noreply.github.com",
 ];
 export const DEFAULT_OWNER_GITHUB_LOGINS = ["shahbzshah"];
+/** Megah's logged-in account in prod (me***@gmail.com, 1 project) identified 2026-12-25. */
+export const DEFAULT_OWNER_USER_ID_PREFIXES = ["cmxnuqw7"];
 
 function splitList(...values) {
   return values
@@ -35,6 +37,10 @@ export function getOwnerHints(env = process.env) {
       ...splitList(env.OWNER_GITHUB_LOGINS),
       ...DEFAULT_OWNER_GITHUB_LOGINS,
     ]),
+    userIdPrefixes: [
+      ...splitList(env.OWNER_USER_IDS),
+      ...DEFAULT_OWNER_USER_ID_PREFIXES.map((p) => p.toLowerCase()),
+    ],
   };
 }
 
@@ -61,6 +67,14 @@ export function chooseOwnerTargets(users, env = process.env) {
       hints.githubLogins.has(String(user.githubLogin).trim().toLowerCase())
     ) {
       matched.push("owner_github_login");
+    }
+    if (
+      user.id &&
+      hints.userIdPrefixes.some((prefix) =>
+        String(user.id).toLowerCase().startsWith(prefix)
+      )
+    ) {
+      matched.push("owner_user_id");
     }
     if (matched.length > 0) {
       map.set(user.id, { user, matchedBy: matched.join("+") });
@@ -177,6 +191,7 @@ async function main() {
         const afterProjects = after ? projectCount(after) : 0;
         return {
           idPrefix: t.user.id.slice(0, 8),
+          emailMask: maskEmail(t.user.email),
           matchedBy: t.matchedBy,
           wasAdmin: t.user.isAdmin,
           isAdminAfter: !!after?.isAdmin,

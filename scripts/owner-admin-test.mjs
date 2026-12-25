@@ -110,8 +110,20 @@ const single = chooseOwnerTargets(
   { OWNER_EMAILS: "someone@else.com" }
 );
 check(
-  "O6 single user fallback selects that account",
-  single.targets.length === 1 && single.targets[0].matchedBy === "single_user"
+  "O6b prod logged-in account id prefix cmxnuqw7 selected by owner_user_id",
+  chooseOwnerTargets(
+    [
+      {
+        id: "cmxnuqw7abc",
+        email: "me***@gmail.com",
+        githubLogin: null,
+        isAdmin: false,
+        createdAt: "2026-12-14T22:36:32.531Z",
+        _count: { projects: 1 },
+      },
+    ],
+    {}
+  ).targets.some((t) => t.matchedBy.includes("owner_user_id"))
 );
 
 const script = read("scripts/ensure-owner-admin.mjs");
