@@ -79,7 +79,7 @@ export async function POST(req: Request) {
       { force: !!force }
     );
     const importedNow = batchId
-      ? await prisma.upload.count({ where: { projectId, batchId } })
+      ? await prisma.upload.count({ where: { projectId, batchId, type: "html" } })
       : created.length;
     const progress = buildStitchProgress({
       linked: true,
@@ -87,20 +87,29 @@ export async function POST(req: Request) {
       imported: importedNow,
       generating: generatingFresh,
     });
-    if (created.length > 0 || updated > 0) {
-      await prisma.stitchPrompt
-        .update({
-          where: { id: prompt.id },
-          data: {
-            generatedBatchId: batchId,
-            generatedAt: new Date(),
-            // Still developing: keep/refresh the in-flight claim so the page
-            // waits for the remaining screens. Complete: release it so the
-            // UI stops showing "Generating since…".
-            generatingAt: progress.developing ? new Date() : null,
-          },
-        })
-        .catch(() => {});
+    const deadGeneration =
+      progress.expected > 0 && !progress.developing && progress.imported < progress.expected;
+    // Persist the canonical batch + honest in-flight claim: counter reads this
+    // row, so sync must keep generatedBatchId set even when it only discovered
+    // already-imported screens, refresh the claim while developing, and clear
+    // it once complete/dead (no phantom "still generating" after Stitch stops).
+    if (batchId) {
+      const promptPatch: {
+        generatedBatchId?: string;
+        generatedAt?: Date;
+        generatingAt?: Date | null;
+      } = {};
+      if (prompt.generatedBatchId !== batchId) promptPatch.generatedBatchId = batchId;
+      if (created.length > 0 || updated > 0) promptPatch.generatedAt = new Date();
+      if (progress.developing) promptPatch.generatingAt = new Date();
+      else if (progress.imported >= progress.expected || progress.expected > 0) {
+        promptPatch.generatingAt = null;
+      }
+      if (Object.keys(promptPatch).length > 0) {
+        await prisma.stitchPrompt
+          .update({ where: { id: prompt.id }, data: promptPatch })
+          .catch(() => {});
+      }
     }
     return NextResponse.json({
       ok: true,
@@ -115,6 +124,8 @@ export async function POST(req: Request) {
       expected,
       importedTotal: importedNow,
       developing: progress.developing,
+      deadGeneration,
+      missing: progress.remaining,
       progress,
     });
   } catch (err) {
@@ -147,14 +158,19 @@ export async function POST(req: Request) {
           progress,
         });
       }
-      // Linked project with no generation in flight — genuinely nothing listed.
+      // Linked project with no listed screens: honest state — a prompt that
+      // expected screens and no live generation is a dead/empty generation,
+      // not "nothing to see".
       return NextResponse.json({
         ok: true,
         stitchProjectId,
         imported: 0,
         updated: 0,
         skipped: 0,
-        noScreens: true,
+        noScreens: expected === 0,
+        deadGeneration: progress.expected > 0,
+        incomplete: progress.expected > 0,
+        missing: progress.remaining,
         expected,
         progress,
       });

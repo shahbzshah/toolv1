@@ -48,6 +48,20 @@ export function isGenerationFresh(
   return now - t < windowMs;
 }
 
+/**
+ * Missing screens when a generation is no longer in flight but fewer screens
+ * exist than were prompted — a dead/partial generation (0 when healthy).
+ */
+export function deadGenerationMissing(input: {
+  linked: boolean;
+  expected: number;
+  imported: number;
+  generating: boolean;
+}): number {
+  if (!input.linked || input.generating || input.expected <= 0) return 0;
+  return Math.max(0, input.expected - input.imported);
+}
+
 export function buildStitchProgress(input: StitchProgressInput): StitchProgress {
   const expected = Math.max(0, Math.round(input.expected));
   const imported = Math.max(0, Math.round(input.imported));
@@ -65,6 +79,11 @@ export function buildStitchProgress(input: StitchProgressInput): StitchProgress 
     message = `Stitch is developing screens… ${imported} of ${expected} imported`;
   } else if (complete) {
     message = `All ${expected} screens imported.`;
+  } else if (expected > 0 && imported < expected) {
+    // Dead/partial generation: Stitch is no longer generating but fewer
+    // screens exist than prompted. Say exactly how many are missing and why
+    // (2026-12-25: the page kept saying "No screens listed" after 1/7).
+    message = `Stitch has ${imported} of ${expected} screens — ${remaining} missing and no generation is running. Click Sync from Stitch to retry; if Stitch only has ${imported}, Send to Stitch (auto) resumes the rest.`;
   } else if (imported > 0) {
     message = `${imported} of ${expected} screens imported — Stitch has not reported the rest yet.`;
   } else if (input.generating) {

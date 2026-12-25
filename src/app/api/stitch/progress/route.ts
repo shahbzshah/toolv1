@@ -51,11 +51,21 @@ export async function GET(req: Request) {
   }
 
   const expected = parseExpectedScreens(prompt.screens);
-  const imported = prompt.generatedBatchId
-    ? await prisma.upload.count({
-        where: { projectId, batchId: prompt.generatedBatchId },
-      })
-    : 0;
+  // The counter must never show 0/N while files for this linked project are
+  // already imported: prefer the prompt's recorded batch, then the linked
+  // project's canonical batch id (`stitch-<projectId>` — same id generation
+  // and import write), and pick whichever actually holds HTML screens.
+  const batchCandidates = [
+    prompt.generatedBatchId,
+    prompt.stitchProjectId ? `stitch-${prompt.stitchProjectId}` : null,
+  ].filter((b): b is string => Boolean(b));
+  let imported = 0;
+  for (const batchId of batchCandidates) {
+    const n = await prisma.upload.count({
+      where: { projectId, batchId, type: "html" },
+    });
+    if (n > imported) imported = n;
+  }
   // A live job heartbeat is a second "still generating" signal (the prompt
   // claim can be cleared by an earlier partial import).
   const liveJob = await prisma.stitchGenerationJob.findFirst({

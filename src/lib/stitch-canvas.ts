@@ -247,6 +247,23 @@ export function isCanvasRetargetApplied(args: {
   return hit === args.retargeted;
 }
 
+/** Distinct screen ids referenced by canvas instances, in canvas order. */
+export function canvasScreenIds(instances: CanvasInstance[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const inst of instances) {
+    const raw = typeof inst.sourceScreen === "string" ? inst.sourceScreen : "";
+    // Canvas also holds design-system / asset instances — only screen refs are
+    // screens. Screen refs always look like projects/<p>/screens/<id>.
+    if (!raw.includes("/screens/")) continue;
+    const sid = screenRefId(raw);
+    if (!sid || seen.has(sid) || sid.includes("/")) continue;
+    seen.add(sid);
+    out.push(sid);
+  }
+  return out;
+}
+
 /** Collapse duplicate-title canvas instances keeping the LAST (newest revision). */
 export function planCanvasDedupe(args: {
   instances: CanvasInstance[];

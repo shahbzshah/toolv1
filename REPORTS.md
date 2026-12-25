@@ -1316,3 +1316,66 @@ nudge wired in docgen). Full battery re-run — all ALL PASS.
 - Not verifiable from this machine (no prod DB / AI key): Ziggy retests Duka **Fix now** once —
   BUILD_GUIDE completes in 3 capped parts, audit 0 errors + 1 grouped info, docs 18/18.
 
+
+---
+
+## Fix Pack 7 — TASK 2: Stitch generation finishes or fails honestly (2026-12-25)
+
+**Root causes**
+- `importScreensFromStitch` / `listProjectScreens` / `editExistingScreens` trusted SDK
+  `list_screens` only. On LinguaTeach the Stitch canvas had all 7 screens while `list_screens`
+  returned only sign-in (or nothing), so auto-import landed 1/7 and Sync kept reporting
+  "no screens listed yet" even though the design existed.
+- `stitch/progress` counted uploads only from `prompt.generatedBatchId`; when that was missing it
+  showed 0/N despite HTML files in `stitch-<projectId>`. Sync also refreshed/never cleared the
+  `generatingAt` claim consistently, so the page could stick on 0/7 or falsely say nothing ran.
+- The generation route's resume path marked the job `completed` after importing any partial set
+  without checking `expected` — a dead 1/7 generation could never resume the remaining screens;
+  the page watcher returned on `progress.linked` without checking missing screens or showing an
+  error reason.
+- Lint-fix sends ignored the `runAutoGenerate` outcome, so a rejected/partial edit was not
+  reported honestly.
+
+**Fix**
+- `src/lib/stitch-canvas.ts` — pure `canvasScreenIds()` returns distinct `/screens/` ids from
+  `screenInstances` in canvas order (ignores design-system/asset entries).
+- `src/lib/stitch.ts` — `collectAllProjectScreens()` treats the canvas as source of truth:
+  lists screens via SDK, then fetches every canvas screen id missing from the list with
+  `get_screen`, preserving canvas order + listed extras. Used by `importScreensFromStitch`,
+  `listProjectScreens`, `editExistingScreens`, and base `runOn` recovery, so import/sync/edit see
+  every canvas screen (all 7 on LinguaTeach).
+- `src/app/api/stitch/progress/route.ts` — counts HTML uploads across both
+  `prompt.generatedBatchId` and canonical `stitch-<stitchProjectId>` (max) so the counter matches
+  files.
+- `src/lib/stitch-progress.ts` — dead-generation detector `deadGenerationMissing()`; partial
+  non-generating message is honest: "Stitch has X of Y screens — N missing and no generation is
+  running…". `src/app/api/stitch/sync/route.ts` returns `deadGeneration` + `missing`, persists
+  canonical `generatedBatchId`, refreshes the claim while developing, clears it when complete or
+  dead; catch-path never labels an expected-but-missing project as "no screens".
+- `src/app/api/stitch/generate/route.ts` — resume path only marks completed when imported count >=
+  prompted screens; dead/partial resume logs the gap and continues generation in the same linked
+  project (one auto-resume path).
+- `src/app/stitch/[projectId]/[ideaId]/page.tsx` — watcher detects incomplete non-developing
+  state, auto-resumes once via `/api/stitch/generate`, then reports the exact missing count +
+  reason (`setError` + warn notice); manual Sync shows the honest incomplete message. Lint-fix
+  send awaits `runAutoGenerate` and reports failure or canvas-retained=false plainly (single retry
+  still verified by re-lint); manual sync no longer says "Everything is already up to date" for
+  incomplete projects.
+- `scripts/stitch-progress-test.mjs` — dead-generation + honest missing-message tests.
+
+**Files**: `src/lib/stitch.ts`, `src/lib/stitch-canvas.ts`, `src/lib/stitch-progress.ts`,
+`src/app/api/stitch/sync/route.ts`, `src/app/api/stitch/generate/route.ts`,
+`src/app/api/stitch/progress/route.ts`, `src/app/stitch/[projectId]/[ideaId]/page.tsx`,
+`scripts/stitch-progress-test.mjs`, `REPORTS.md`.
+
+**Tests**: `npx tsc --noEmit` exit 0; `node scripts/stitch-progress-test.mjs` ALL PASS (new
+dead-generation + honest-message checks); `node scripts/stitch-merge-test.mjs` ALL PASS.
+
+**Live-test steps for Ziggy** (NEW LinguaTeach project Design)
+1. Send to Stitch (auto): canvas-driven import pulls all prompted screens (7/7), counter matches
+   files, no manual Sync.
+2. If generation stops partial: watcher auto-resumes once; if still short, it names X of Y and the
+   missing count + "no generation is running" instead of a vague toast.
+3. Lint fix send: either applies + re-lint verifies, or reports the exact failure reason.
+
+**Commit**: R7-T2.

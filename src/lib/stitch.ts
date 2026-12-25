@@ -20,6 +20,7 @@ import {
   pickCanonicalScreenIds,
   planCanvasDedupe,
   planCanvasRetarget,
+  canvasScreenIds,
   type CanvasInstance,
   type StitchScreenSummary,
 } from "@/lib/stitch-canvas";
@@ -357,6 +358,120 @@ async function readCanvasInstances(
   }
 }
 
+function screenIdentity(s: StitchScreenLike | null | undefined): string {
+  if (!s) return "";
+  const raw = s as {
+    screenId?: unknown;
+    id?: unknown;
+    data?: { id?: unknown; name?: unknown };
+  };
+  const candidates = [
+    raw.screenId,
+    raw.id,
+    raw.data?.id,
+    raw.data?.name,
+  ];
+  for (const c of candidates) {
+    if (typeof c === "string" && c.trim()) {
+      const id = screenRefId(c.trim());
+      if (id) return id;
+    }
+  }
+  return "";
+}
+
+type StitchProjectListing = {
+  screens: () => Promise<StitchScreenLike[]>;
+  getScreen?: (screenId: string) => Promise<StitchScreenLike>;
+  screen?: (screenId: string) => StitchScreenLike;
+};
+
+/**
+ * List EVERY screen that exists in the Stitch project, in canvas order.
+ *
+ * `list_screens` can lag/omit screens while the Stitch canvas
+ * (`screenInstances`) already holds the full design (2026-12-25 LinguaTeach:
+ * 7 screens on the canvas, list_screens returned none/only sign-in, so auto
+ * import + Sync imported 1 and the rest were unreachable). The canvas is the
+ * source of truth for which screens the design has; for any canvas screen the
+ * list didn't include, fetch its handle with `get_screen` so its HTML can be
+ * downloaded. Falls back to the listed screens when the canvas can't be read.
+ */
+async function collectAllProjectScreens(
+  project: StitchProjectListing,
+  apiKey: string,
+  stitchProjectId: string
+): Promise<{
+  screens: StitchScreenLike[];
+  canvasIds: string[];
+  listedCount: number;
+  addedFromCanvas: number;
+}> {
+  let listed: StitchScreenLike[] = [];
+  try {
+    listed = (await project.screens()) as StitchScreenLike[];
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    // "no screens yet" is an empty list, not a fatal read error; access /
+    // link failures must still surface.
+    if (isStitchLinkUnavailable(err) || !/no screens|not found|empty/i.test(message)) {
+      throw err;
+    }
+  }
+  const byId = new Map<string, StitchScreenLike>();
+  for (const s of listed) {
+    const id = screenIdentity(s);
+    if (id && !byId.has(id)) byId.set(id, s);
+  }
+
+  const instances = await readCanvasInstances(apiKey, stitchProjectId);
+  const canvasIds = instances ? canvasScreenIds(instances) : [];
+  if (canvasIds.length === 0) {
+    return { screens: listed, canvasIds: [], listedCount: listed.length, addedFromCanvas: 0 };
+  }
+
+  let addedFromCanvas = 0;
+  for (const id of canvasIds) {
+    if (byId.has(id)) continue;
+    let handle: StitchScreenLike | null = null;
+    try {
+      if (typeof project.getScreen === "function") {
+        handle = await project.getScreen(id);
+      } else if (typeof project.screen === "function") {
+        handle = project.screen(id);
+      }
+    } catch (err) {
+      console.warn(
+        `[stitch] get_screen failed for canvas screen ${id}:`,
+        err instanceof Error ? err.message.slice(0, 160) : err
+      );
+    }
+    if (handle) {
+      byId.set(id, handle);
+      addedFromCanvas += 1;
+    }
+  }
+
+  const ordered: StitchScreenLike[] = [];
+  for (const id of canvasIds) {
+    const s = byId.get(id);
+    if (s) ordered.push(s);
+  }
+  // Keep listed screens the canvas didn't reference (e.g. a very fresh
+  // revision not placed on the canvas yet) after the canvas set, once each.
+  for (const s of listed) {
+    const id = screenIdentity(s);
+    if (id && canvasIds.includes(id)) continue;
+    if (!id || !ordered.some((o) => screenIdentity(o) === id)) ordered.push(s);
+  }
+  return {
+    screens: ordered.length > 0 ? ordered : listed,
+    canvasIds,
+    listedCount: listed.length,
+    addedFromCanvas,
+  };
+}
+
 /** Collapse duplicate-title canvas screens (keep newest) on every sync. */
 async function collapseCanvasDuplicates(apiKey: string, stitchProjectId: string, screens: StitchScreenSummary[]): Promise<{ collapsed: number; canvas: number; ok: boolean }> {
   const instances = await readCanvasInstances(apiKey, stitchProjectId);
@@ -494,14 +609,20 @@ async function retargetCanvasToRevisions(
 async function editExistingScreens(
   client: StitchToolClient,
   apiKey: string,
-  project: { screens: () => Promise<StitchScreenLike[]> },
+  project: {
+    screens: () => Promise<StitchScreenLike[]>;
+    getScreen?: (screenId: string) => Promise<StitchScreenLike>;
+    screen?: (screenId: string) => StitchScreenLike;
+  },
   stitchProjectId: string,
   promptText: string,
   deviceType: "MOBILE" | "DESKTOP"
 ): Promise<{ screens: StitchScreenLike[]; canvasRetained: boolean }> {
   let existing: StitchScreenLike[] = [];
   try {
-    existing = await project.screens();
+    existing = await collectAllProjectScreens(project, apiKey, stitchProjectId).then(
+      (r) => r.screens
+    );
   } catch (err) {
     if (isStitchLinkUnavailable(err)) throw StitchLinkUnavailableError.from(err);
     throw new Error(
@@ -698,6 +819,8 @@ export async function generateWithStitch(
     project: {
       generate: (text: string, device: string) => Promise<unknown>;
       screens: () => Promise<StitchScreen[]>;
+      getScreen?: (screenId: string) => Promise<StitchScreen>;
+      screen?: (screenId: string) => StitchScreen;
     },
     stitchProjectId: string
   ): Promise<StitchScreen[]> => {
@@ -705,7 +828,11 @@ export async function generateWithStitch(
     try {
       const first = (await project.generate(args.promptText, args.deviceType)) as StitchScreen;
       try {
-        screens = await project.screens();
+        screens = await collectAllProjectScreens(
+          project as unknown as StitchProjectListing,
+          apiKey,
+          stitchProjectId
+        ).then((r) => r.screens as StitchScreen[]);
       } catch {
         screens = [];
       }
@@ -741,6 +868,8 @@ export async function generateWithStitch(
         const project = sdk.project(args.stitchProjectId) as never as {
           generate: (text: string, device: string) => Promise<unknown>;
           screens: () => Promise<StitchScreenLike[]>;
+          getScreen?: (screenId: string) => Promise<StitchScreenLike>;
+          screen?: (screenId: string) => StitchScreenLike;
         };
         // Revisions EDIT the existing screens (edit_screens). A base or
         // "Send to Stitch (auto)" run generates the first design.
@@ -812,14 +941,9 @@ export async function listProjectScreens(
   const client = new StitchToolClient({ apiKey, timeout: 120_000 });
   try {
     const sdk = new Stitch(client);
-    const project = sdk.project(stitchProjectId);
-    let screens: Awaited<ReturnType<typeof project.screens>>;
-    try {
-      screens = await project.screens();
-    } catch (err) {
-      if (isStitchLinkUnavailable(err)) throw StitchLinkUnavailableError.from(err);
-      throw err;
-    }
+    const project = sdk.project(stitchProjectId) as unknown as StitchProjectListing;
+    const collected = await collectAllProjectScreens(project, apiKey, stitchProjectId);
+    const screens = collected.screens;
     if (screens.length === 0) {
       throw new Error("That Stitch project has no screens yet — generate the design there first, then import.");
     }
@@ -864,13 +988,12 @@ export async function importScreensFromStitch(
   const client = new StitchToolClient({ apiKey, timeout: 120_000 });
   try {
     const sdk = new Stitch(client);
-    let screens: Awaited<ReturnType<ReturnType<Stitch["project"]>["screens"]>>;
-    try {
-      screens = await sdk.project(stitchProjectId).screens();
-    } catch (err) {
-      if (isStitchLinkUnavailable(err)) throw StitchLinkUnavailableError.from(err);
-      throw err;
-    }
+    const project = sdk.project(stitchProjectId) as unknown as StitchProjectListing;
+    const collected = await collectAllProjectScreens(project, apiKey, stitchProjectId);
+    const screens = collected.screens;
+    console.info(
+      `[stitch] import project=${stitchProjectId} listed=${collected.listedCount} canvas=${collected.canvasIds.length} addedFromCanvas=${collected.addedFromCanvas} total=${screens.length}`
+    );
     if (screens.length === 0) {
       throw new Error("That Stitch project has no screens yet — generate the design there first, then import.");
     }

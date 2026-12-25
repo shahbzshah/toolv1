@@ -1,5 +1,6 @@
 import {
   buildStitchProgress,
+  deadGenerationMissing,
   isGenerationFresh,
   parseExpectedScreens,
 } from "../src/lib/stitch-progress.ts";
@@ -38,10 +39,16 @@ check("5a 0 of 7 while generating → developing", zero.developing);
 check("5b message never says 'No screens listed'", !/no screens listed/i.test(zero.message));
 check("5c message is the developing wording", zero.message === "Stitch is developing screens… 0 of 7 imported");
 
-// 6. Linked project, no generation running, partial screens arrived long ago.
+// 6. Linked project, no generation running, partial screens arrived long ago:
+//    the message must be an honest missing-count error with the reason.
 const stuck = buildStitchProgress({ linked: true, expected: 7, imported: 3, generating: false });
 check("6a not developing when no claim is in flight", !stuck.developing);
-check("6b message states how many arrived", /3 of 7 screens imported/.test(stuck.message));
+check("6b message states how many arrived", /3 of 7 screens/.test(stuck.message));
+check("6c message names the missing count + no generation running", /4 missing and no generation is running/.test(stuck.message));
+check("6d dead generation detector reports 4 missing", deadGenerationMissing({ linked: true, expected: 7, imported: 3, generating: false }) === 4);
+check("6e live generation is not dead", deadGenerationMissing({ linked: true, expected: 7, imported: 3, generating: true }) === 0);
+const zeroStuck = buildStitchProgress({ linked: true, expected: 7, imported: 0, generating: false });
+check("6f 0 of 7 with no generation says 0 of 7 + no generation (never 'No screens listed')", /0 of 7 screens/.test(zeroStuck.message) && /no generation is running/.test(zeroStuck.message) && !/no screens listed/i.test(zeroStuck.message));
 
 // 7. No linked project.
 const unlinked = buildStitchProgress({ linked: false, expected: 0, imported: 0, generating: false });

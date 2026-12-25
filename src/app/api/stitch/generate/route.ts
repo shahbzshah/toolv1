@@ -333,42 +333,53 @@ export async function POST(req: Request) {
           orderBy: { createdAt: "asc" },
           select: { id: true, filename: true },
         });
-        const resumeKey = await resolveStitchKey(auth.user.id).catch(() => null);
-        await prisma.stitchPrompt.update({
-          where: { id: prompt.id },
-          data: {
-            generationKey: genKey,
+        const expectedScreens = parseExpectedScreens(prompt.screens);
+        const haveCount = existing.length;
+        if (expectedScreens === 0 || haveCount >= expectedScreens) {
+          const resumeKey = await resolveStitchKey(auth.user.id).catch(() => null);
+          await prisma.stitchPrompt.update({
+            where: { id: prompt.id },
+            data: {
+              generationKey: genKey,
+              stitchProjectId: resumeTargetProjectId,
+              generatedBatchId: batchId,
+              generatedAt: new Date(),
+              generatingAt: null,
+              keySource: resumeKey?.source ?? null,
+            },
+          }).catch(() => {});
+          await prisma.stitchGenerationJob.update({
+            where: { id: jobId },
+            data: {
+              status: "completed",
+              externalProjectId: resumeTargetProjectId,
+              batchId,
+              heartbeatAt: new Date(),
+              finishedAt: new Date(),
+              lastErrorCode: null,
+              lastErrorMessage: null,
+            },
+          }).catch(() => {});
+          stopHeartbeat();
+          return NextResponse.json({
+            ok: true,
+            ...(resumed.created.length === 0 ? { alreadyGenerated: true } : {}),
             stitchProjectId: resumeTargetProjectId,
-            generatedBatchId: batchId,
-            generatedAt: new Date(),
-            generatingAt: null,
-            keySource: resumeKey?.source ?? null,
-          },
-        }).catch(() => {});
-        await prisma.stitchGenerationJob.update({
-          where: { id: jobId },
-          data: {
-            status: "completed",
-            externalProjectId: resumeTargetProjectId,
             batchId,
-            heartbeatAt: new Date(),
-            finishedAt: new Date(),
-            lastErrorCode: null,
-            lastErrorMessage: null,
-          },
-        }).catch(() => {});
-        stopHeartbeat();
-        return NextResponse.json({
-          ok: true,
-          ...(resumed.created.length === 0 ? { alreadyGenerated: true } : {}),
-          stitchProjectId: resumeTargetProjectId,
-          batchId,
-          imported: existing.length,
-          uploads: existing,
-          jobId,
-          status: "completed",
-          resumed: true,
-        });
+            imported: existing.length,
+            uploads: existing,
+            jobId,
+            status: "completed",
+            resumed: true,
+          });
+        }
+        // Dead/partial generation: resume imported fewer screens than prompted
+        // and no generation is running. Do NOT mark the job completed — fall
+        // through and let Stitch generate the remaining screens once in this
+        // same project (2026-12-25: 1/7 sign-in only used to stick forever).
+        console.warn(
+          `[stitch/generate] resume imported ${haveCount}/${expectedScreens} screens — continuing generation for the remaining ${expectedScreens - haveCount}`
+        );
       }
     }
 
