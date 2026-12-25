@@ -1551,3 +1551,58 @@ both shapes).
 3. Export audit missing count uses the same denominator.
 
 **Commit**: R7-T3.
+
+---
+
+## Fix Pack 7 — TASK 4: Finish pack attempts every missing doc; banner == audit missing (2026-12-25)
+
+**Root causes**
+- The Docs client loop broke out whenever a slice returned no newly generated docs
+  (`!data.progressed && gen.length === 0`). A slice that only recorded the 2 failures (or deferred
+  on time budget) after writing 7 docs stopped the whole click at 7/17, leaving 10 missing.
+- `runDocPack` re-attempted previously failed docs at the head of every new slice and shared the
+  270s budget; two slow failing docs could consume the slice and starve the remaining 8.
+- Per-doc generation used the normal `generateDocForIdea` plan (single whole-doc requests, small
+  ceiling) instead of the repair ladder (compact early, 16k ceiling, split long kinds).
+- The banner was driven only by `status.failed` (2) instead of all non-ready/pending docs (10), so
+  it said "2 docs failed" while the audit correctly showed 10 missing.
+
+**Fix**
+- `src/lib/doc-pack.ts`
+  - `runDocPack` accepts `skipFailedKinds` (kinds that already failed earlier in THIS click) and
+    filters them out of the work list; a fresh click sends none so persisted failures retry.
+  - Work order puts never-attempted/missing docs BEFORE docs with a failed `DocGeneration` row
+    (PRD still first when stale), so two failing docs never starve the rest.
+  - `tryOne` calls `generateDocForIdea(..., { repair: true, deadlineAt })` — the same recovery
+    ladder Fix now uses: compact prompt from attempt 1, 16,384-token ceiling, split BUILD_GUIDE /
+    API_SPEC / DATABASE_SCHEMA / TASKS; the auto-retry pass still runs once per failed doc.
+  - `done` is computed over non-skipped pending work (`workPending`), so skipped failed docs stay
+    named in `remaining/status.failed` without keeping the loop spinning.
+- `src/app/api/docs/pack/route.ts` — forwards validated `skipFailedKinds` from the request body.
+- `src/app/docs/[ideaId]/page.tsx`
+  - One click loops up to 36 slices; sends `skipFailedKinds` for kinds that failed earlier in the
+    same click; keeps looping while `remaining` is non-empty even when a slice wrote 0 docs.
+  - `pendingDocsFromPackStatus()` derives the banner/list from `status.kinds` (every non-ready
+    doc), with the exact failure reason for failed docs and "Not generated yet — click Finish
+    pack to generate it." for unattempted ones. Banner wording is now "N docs missing or not
+    generated (X of Y ready)" and shows the same N as the audit's missing docs.
+  - Pack GET on page load (reload/resume) also hydrates the full pending list once the pack has
+    started (persisted `DocGeneration` rows), clearing it when nothing is pending.
+- `scripts/docgen-recovery-test.mjs` — source-guard tests 8u–8y.
+
+**Files**: `src/lib/doc-pack.ts`, `src/app/api/docs/pack/route.ts`,
+`src/app/docs/[ideaId]/page.tsx`, `scripts/docgen-recovery-test.mjs`, `REPORTS.md`.
+
+**Tests**: `npx tsc --noEmit` exit 0; `node scripts/docgen-recovery-test.mjs` ALL PASS (8u repair
+ladder per doc, 8v skip/priority ordering, 8w route forwards skip list, 8x client loop keeps going
+through failures and names every pending doc, 8y banner counts all non-ready docs).
+
+**Live-test steps for Ziggy** (fresh LinguaTeach project Docs → one Finish pack click)
+1. Every missing doc is attempted; API_SPEC/DESIGN_SYSTEM failures do not stop the remaining
+   docs — the loop continues until all ready or all missing docs have exact reasons.
+2. Banner count equals the audit missing count (e.g. 7/17 ready → banner lists all 10 missing;
+   each failed one names its failure, time-deferred ones say not generated yet).
+3. Reloading keeps the same pending/failed state; clicking Finish pack again retries persisted
+   failures and resumes from the saved per-doc status.
+
+**Commit**: R7-T4.

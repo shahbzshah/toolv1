@@ -348,6 +348,14 @@ check("8t huge finish=length docs are salvaged by the ladder", healthSrc.include
 const packSrc = readFileSync(new URL("../src/lib/doc-pack.ts", import.meta.url), "utf8");
 check("8d finish pack never re-runs a saved 100+ word doc", packSrc.includes("docIsReady") && packSrc.includes("isUnfinishedStub") && !packSrc.includes("isStubDoc(content)"));
 check("8e finish pack readiness ignores stale failure rows when content exists", packSrc.includes("return !docIsReady(content") && !packSrc.includes('gen?.status === "failed";'));
+// R7-T4: one Finish click attempts every missing doc; failures never starve the rest.
+check("8u finish pack runs each doc through the repair/split ladder", packSrc.includes("repair: true") && packSrc.includes("generateDocForIdea(ideaId, d.kind"));
+check("8v finish pack skips this click's already-failed kinds and prioritises unattempted docs", packSrc.includes("skipFailedKinds") && packSrc.includes("skipFailed.has(d.kind)") && packSrc.includes("genByKind.get(a.kind)?.status === \"failed\"") && packSrc.includes("workPending"));
+const packRouteSrc = readFileSync(new URL("../src/app/api/docs/pack/route.ts", import.meta.url), "utf8");
+check("8w pack route forwards skipFailedKinds", packRouteSrc.includes("skipFailedKinds") && packRouteSrc.includes("skipFailedKinds,"));
+const docsPageSrc = readFileSync(new URL("../src/app/docs/[ideaId]/page.tsx", import.meta.url), "utf8");
+check("8x docs page keeps looping through failures and names every missing doc", docsPageSrc.includes("skipFailedKinds: [...skippedFailed]") && docsPageSrc.includes("pendingDocsFromPackStatus") && docsPageSrc.includes("remaining") && !docsPageSrc.includes("!data.progressed && gen.length === 0"));
+check("8y docs page banner counts all non-ready docs, not just this slice's failures", docsPageSrc.includes("missing or not generated") && docsPageSrc.includes("failedDocs.length === 1"));
 
 console.log(fails === 0 ? "\nALL PASS" : `\n${fails} FAILED`);
 if (fails > 0) process.exit(1);

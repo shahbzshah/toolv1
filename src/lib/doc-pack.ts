@@ -149,13 +149,24 @@ export async function getDocPackStatus(ideaId: string): Promise<DocPackStatus> {
  */
 export async function runDocPack(
   ideaId: string,
-  opts: { userId?: string | null; budgetMs?: number } = {}
+  opts: {
+    userId?: string | null;
+    budgetMs?: number;
+    /**
+     * Kinds that already failed in THIS click's earlier slice. Within one
+     * Finish-pack click every missing doc is attempted at most once (+ its
+     * automatic retry); failures never starve the remaining unattempted docs.
+     * A fresh click sends none, so persisted failures are retried normally.
+     */
+    skipFailedKinds?: string[];
+  } = {}
 ): Promise<DocPackResult> {
   const budgetMs = opts.budgetMs ?? 270_000;
   // Keep a safety margin under the route's 300s maxDuration.
   const deadlineAt = Date.now() + budgetMs;
   // Leave room for the final status query.
   const workDeadlineAt = deadlineAt - 8_000;
+  const skipFailed = new Set(opts.skipFailedKinds ?? []);
 
   // Repair existing projects first: the platform + locked decisions derived
   // here are injected into every doc generated in this pack, so all docs name
@@ -168,6 +179,7 @@ export async function runDocPack(
   }
   const applicable = applicableKinds(toIdeaLike(idea, idea.project));
   const docByKind = new Map(idea.documents.map((d) => [d.kind, d]));
+  const genByKind = new Map(idea.docGenerations.map((g) => [g.kind, g]));
   const prdStale = prdStaleFor(idea.documents);
 
   // Docs that need work: missing, never finished (under 100 words — the
@@ -176,15 +188,22 @@ export async function runDocPack(
   // never regenerated (or timed out) by the pack, whatever an old failure row
   // says (the FOLDER_STRUCTURE timeout).
   const pending = applicable.filter((d) => {
+    if (skipFailed.has(d.kind)) return false;
     const content = docByKind.get(d.kind)?.content ?? "";
     return !docIsReady(content, { isPrd: d.kind === "PRD", prdStale });
   });
   // PRD first when stale — the rest of the pack must build on the fresh PRD.
-  const ordered = prdStale
-    ? [...pending].sort((a, b) =>
-        a.kind === "PRD" ? -1 : b.kind === "PRD" ? 1 : 0
-      )
-    : pending;
+  // Then never-attempted/missing docs BEFORE docs that already failed in an
+  // earlier slice, so two failing docs can never starve the remaining eight.
+  const ordered = [...pending].sort((a, b) => {
+    if (prdStale) {
+      if (a.kind === "PRD" && b.kind !== "PRD") return -1;
+      if (b.kind === "PRD" && a.kind !== "PRD") return 1;
+    }
+    const af = genByKind.get(a.kind)?.status === "failed" ? 1 : 0;
+    const bf = genByKind.get(b.kind)?.status === "failed" ? 1 : 0;
+    return af - bf;
+  });
 
   const generated: DocPackResult["generated"] = [];
   const failedMap = new Map<string, { kind: string; label: string; error: string }>();
@@ -195,6 +214,10 @@ export async function runDocPack(
       const doc = await generateDocForIdea(ideaId, d.kind, {
         userId: opts.userId,
         deadlineAt: workDeadlineAt,
+        // Per-doc generation runs the same recovery ladder as Fix now:
+        // compact prompt early, 16k ceiling, split long kinds (BUILD_GUIDE /
+        // API_SPEC / DATABASE_SCHEMA / TASKS) — never a single small request.
+        repair: true,
       });
       generated.push({ kind: d.kind, label: d.label, content: doc.content, id: doc.id });
       failedMap.delete(d.kind);
@@ -234,9 +257,12 @@ export async function runDocPack(
 
   const status = await getDocPackStatus(ideaId);
   const failedKinds = new Set(status.failed.map((f) => f.kind));
-  const onlyFailuresLeft = status.pending.every((k) => failedKinds.has(k));
+  // Skipped kinds failed in an earlier slice of THIS click — they do not keep
+  // the loop alive, but stay named in remaining/failed status.
+  const workPending = status.pending.filter((k) => !skipFailed.has(k));
+  const onlyFailuresLeft = workPending.every((k) => failedKinds.has(k));
   const done =
-    status.pending.length === 0 || (!deferred && onlyFailuresLeft);
+    workPending.length === 0 || (!deferred && onlyFailuresLeft);
 
   return {
     done,

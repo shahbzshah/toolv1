@@ -59,9 +59,16 @@ export async function POST(req: Request) {
     });
     if (!owned) return NextResponse.json({ error: "Idea not found." }, { status: 404 });
 
+    const skipFailedKinds = Array.isArray(body?.skipFailedKinds)
+      ? (body.skipFailedKinds as unknown[])
+          .map((k) => String(k ?? "").trim())
+          .filter(Boolean)
+          .slice(0, 40)
+      : [];
     const result = await runDocPack(ideaId, {
       userId: auth.user.id,
       budgetMs: 270_000,
+      skipFailedKinds,
     });
     return NextResponse.json(result);
   } catch (err) {

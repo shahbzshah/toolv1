@@ -79,6 +79,52 @@ function parseIdeaFeatures(raw: Idea["features"]): string[] {
   return [];
 }
 
+type PackStatusKind = {
+  kind: string;
+  label: string;
+  status: "ready" | "missing" | "queued" | "generating" | "failed";
+  error?: string | null;
+};
+
+/**
+ * Every required doc that is not ready, with its reason. The Finish-pack
+ * banner must count the same set as the audit's missing docs — including
+ * unattempted/time-budget docs, never just the last slice's failures.
+ */
+function pendingDocsFromPackStatus(
+  status:
+    | {
+        kinds?: PackStatusKind[];
+        ready?: number;
+        failed?: { kind: string; label: string; error?: string | null }[];
+      }
+    | null
+    | undefined
+): { kind: string; label: string; error: string }[] {
+  if (!status) return [];
+  if (Array.isArray(status.kinds) && status.kinds.length > 0) {
+    return status.kinds
+      .filter((k) => k.status !== "ready")
+      .map((k) => ({
+        kind: k.kind,
+        label: k.label,
+        error:
+          (k.error && k.error.trim()) ||
+          (k.status === "failed"
+            ? "Generation failed."
+            : k.status === "generating"
+              ? "Still generating — click Finish pack to resume."
+              : "Not generated yet — click Finish pack to generate it."),
+      }));
+  }
+  return (status.failed ?? []).map((f) => ({
+    kind: f.kind,
+    label: f.label,
+    error: f.error || "Generation failed.",
+  }));
+}
+
+
 // ---------------------------------------------------------------------------
 // DocHistoryMenu — foundation addition (version history UI).
 // Isolated component: the later search/word-count/print/stale-badge/retry
@@ -473,16 +519,18 @@ export default function DocsPage() {
       apiFetch(`/api/docs/pack?ideaId=${ideaId}`, undefined, { snapshot: snap() })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
-          const failed = Array.isArray(d?.status?.failed) ? d.status.failed : [];
-          if (failed.length > 0) {
-            setFailedDocs(
-              failed.map((f: { kind: string; label: string; error?: string }) => ({
-                kind: f.kind,
-                label: f.label,
-                error: f.error || "Generation failed.",
-              }))
-            );
-          }
+          const status = d?.status ?? null;
+          const pending = pendingDocsFromPackStatus(status);
+          const kinds: PackStatusKind[] = Array.isArray(status?.kinds)
+            ? status.kinds
+            : [];
+          // Show the full missing/remaining list once the pack has started
+          // (or some docs already exist) — never just this slice's failures.
+          const started =
+            (status?.ready ?? 0) > 0 ||
+            (status?.failed?.length ?? 0) > 0 ||
+            kinds.some((k) => k.status === "failed" || k.status === "generating");
+          setFailedDocs(started ? pending : []);
         })
         .catch(() => {
           // Status is advisory — a failed read never blocks the page.
@@ -571,18 +619,27 @@ export default function DocsPage() {
     });
     setError(null);
     setFailedDocs([]);
+    // Kinds that already failed in THIS click — never retried across slices
+    // until every other missing doc has been attempted. A new click resets
+    // this set, so persisted failures are retried on the next click.
+    const skippedFailed = new Set<string>();
     try {
       // Server-side Finish pack (POST /api/docs/pack): persists per-doc status
       // in DocGeneration, runs the recovery ladder, auto-retries failures once
       // and returns the next slice of work. Loop until `done` — a cut request
       // or reload resumes from the saved status on the next call.
-      for (let round = 0; round < 24; round++) {
+      for (let round = 0; round < 36; round++) {
         const res = await apiFetch(
           "/api/docs/pack",
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ ideaId }),
+            body: JSON.stringify({
+              ideaId,
+              ...(skippedFailed.size > 0
+                ? { skipFailedKinds: [...skippedFailed] }
+                : {}),
+            }),
           },
           { snapshot: { ...stateRef.current } }
         );
@@ -593,9 +650,12 @@ export default function DocsPage() {
           progressed?: boolean;
           generated?: { kind: string; label: string; content: string; id: string }[];
           failed?: { kind: string; label: string; error: string }[];
+          remaining?: string[];
           status?: {
             ready?: number;
             total?: number;
+            kinds?: PackStatusKind[];
+            pending?: string[];
             failed?: { kind: string; label: string; error: string }[];
           };
           error?: string;
@@ -636,7 +696,13 @@ export default function DocsPage() {
           label: f.label,
           error: f.error,
         }));
-        if (failedNow.length > 0) setFailedDocs(failedNow);
+        for (const f of failedNow) skippedFailed.add(f.kind);
+        // Banner = EVERY required doc not ready (failed with its exact reason,
+        // or not yet attempted) — same count as the audit's missing list.
+        const pendingNow = pendingDocsFromPackStatus(data.status ?? null);
+        if (pendingNow.length > 0) setFailedDocs(pendingNow);
+        else if (failedNow.length > 0) setFailedDocs(failedNow);
+        else if ((data.remaining?.length ?? 0) === 0) setFailedDocs([]);
         setGenState({
           running: true,
           current: ready,
@@ -644,10 +710,16 @@ export default function DocsPage() {
           label:
             gen.length > 0
               ? `Wrote ${gen.length} doc${gen.length === 1 ? "" : "s"}`
-              : "Checking remaining docs…",
+              : failedNow.length > 0
+                ? `${failedNow.length} failed — continuing the remaining docs…`
+                : "Checking remaining docs…",
         });
         if (data.done) break;
-        if (!data.progressed && gen.length === 0) break; // no progress — stop instead of looping
+        // Keep going while unattempted docs remain, even when this slice
+        // produced 0 new docs (e.g. only failures/budget deferral). Stop only
+        // when the server says done or reports nothing left.
+        if (Array.isArray(data.remaining) && data.remaining.length === 0) break;
+        if (gen.length === 0 && failedNow.length === 0 && round > 0) break;
       }
       await loadAll();
     } catch (err) {
@@ -1540,8 +1612,9 @@ export default function DocsPage() {
               <div className="rounded-md border border-score-medium/40 bg-score-medium/10 p-3">
                 <p className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-score-medium">
                   <span className="material-symbols text-[15px]">warning</span>
-                  {failedDocs.length} doc{failedDocs.length > 1 ? "s" : ""}{" "}
-                  failed — the rest completed
+                  {failedDocs.length} doc{failedDocs.length === 1 ? "" : "s"}{" "}
+                  missing or not generated ({applicableDefs.length - failedDocs.length} of{" "}
+                  {applicableDefs.length} ready)
                 </p>
                 <ul className="space-y-1.5">
                   {failedDocs.map((f) => (
