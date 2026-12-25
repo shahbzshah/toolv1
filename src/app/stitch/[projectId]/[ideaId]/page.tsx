@@ -1113,7 +1113,12 @@ export default function StitchPromptPage() {
         updated?: number;
         kept?: number;
         noScreens?: boolean;
-        canvasDedupe?: { collapsed: number; canvas: number; ok: boolean };
+        canvasDedupe?: {
+          collapsed: number;
+          canvas: number;
+          ok: boolean;
+          duplicates?: string[];
+        };
         developing?: boolean;
         deadGeneration?: boolean;
         incomplete?: boolean;
@@ -1148,9 +1153,16 @@ export default function StitchPromptPage() {
       const imported = json.imported ?? 0;
       const updated = json.updated ?? 0;
       const kept = json.kept ?? 0;
-      const dedupeNote = json.canvasDedupe?.collapsed
-        ? ` Collapsed ${json.canvasDedupe.collapsed} duplicate canvas screens in Stitch.`
+      const dupTitles = json.canvasDedupe?.duplicates?.length
+        ? ` (${json.canvasDedupe.duplicates.slice(0, 5).join(", ")})`
         : "";
+      const dedupeNote = json.canvasDedupe?.collapsed
+        ? ` Collapsed ${json.canvasDedupe.collapsed} duplicate canvas screen${
+            json.canvasDedupe.collapsed === 1 ? "" : "s"
+          } in Stitch${dupTitles}.`
+        : json.canvasDedupe?.duplicates?.length
+          ? ` Stitch canvas still has duplicate cards${dupTitles} — the next sync will collapse them onto the edited revision.`
+          : "";
       const keptNote =
         kept > 0
           ? ` Kept ${kept} improved local screen${kept === 1 ? "" : "s"} — Stitch still has the older version${kept === 1 ? "" : "s"}.`
@@ -1167,8 +1179,8 @@ export default function StitchPromptPage() {
             imported > 0
               ? `${imported} new screen${imported === 1 ? "" : "s"} imported from Stitch${
                   fresh?.stitchProjectId ? ` (project ${fresh.stitchProjectId})` : ""
-                }.${keptNote}`
-              : `${updated} screen${updated === 1 ? "" : "s"} refreshed from Stitch.${keptNote}`,
+                }.${keptNote}${dedupeNote}`
+              : `${updated} screen${updated === 1 ? "" : "s"} refreshed from Stitch.${keptNote}${dedupeNote}`,
             "success"
           );
         }
@@ -1179,8 +1191,9 @@ export default function StitchPromptPage() {
         const incomplete =
           !developing && expected > 0 && importedTotal < expected;
         const incompleteText =
-          json.progress?.message ??
-          `Stitch has ${importedTotal} of ${expected} screens — ${expected - importedTotal} missing and no generation is running.`;
+          (json.progress?.message ??
+            `Stitch has ${importedTotal} of ${expected} screens — ${expected - importedTotal} missing and no generation is running.`) +
+          dedupeNote;
         toast(
           developing
             ? json.progress?.message ??
@@ -1294,6 +1307,7 @@ export default function StitchPromptPage() {
         needsKey?: boolean;
         imported?: number;
         skipped?: number;
+        canvasDedupe?: { collapsed: number; duplicates?: string[] };
       };
       if (res.status === 409 && json.needsKey) {
         setConnectOpen(true);
@@ -1306,7 +1320,13 @@ export default function StitchPromptPage() {
       setImportOpen(false);
       toast(
         json.imported
-          ? `Imported ${json.imported} screens from Stitch${json.skipped ? ` (${json.skipped} already here)` : ""}.`
+          ? `Imported ${json.imported} screens from Stitch${json.skipped ? ` (${json.skipped} already here)` : ""}.${
+              json.canvasDedupe?.collapsed
+                ? ` Collapsed ${json.canvasDedupe.collapsed} duplicate canvas screen${
+                    json.canvasDedupe.collapsed === 1 ? "" : "s"
+                  } in Stitch.`
+                : ""
+            }`
           : "Those screens are already imported — nothing new to add.",
         "success"
       );

@@ -127,3 +127,46 @@ export function decideScreenMerge(input: {
   };
 }
 
+/**
+ * Choose the newest revision among duplicate Stitch screens with the SAME
+ * title. Order of evidence:
+ *  1. the best lint rank (an edited revision that adds fixes wins),
+ *  2. more content (an edited screen adds copy, e.g. the $6.99 plan line),
+ *  3. the candidate matching the existing local copy (tie → no churn),
+ *  4. the LAST candidate (canvas order appends revisions last).
+ * Pure so the canvas/import tests can pin it without Stitch.
+ */
+export function chooseNewestDuplicate(
+  candidates: Array<{ id?: string; content: string }>,
+  existingContent?: string
+): number {
+  if (candidates.length === 0) return -1;
+  const existing = (existingContent ?? "").trim();
+  const matchesLocal = (i: number) =>
+    !!existing && candidates[i].content.trim() === existing;
+  const reports = candidates.map((c) =>
+    lintDesignFiles([{ filename: "screen.html", content: c.content }])
+  );
+  let best = 0;
+  for (let i = 1; i < candidates.length; i += 1) {
+    const rank = compareLintRank(reports[i], reports[best]);
+    if (rank !== 0) {
+      if (rank > 0) best = i;
+      continue;
+    }
+    const lenI = candidates[i].content.trim().length;
+    const lenBest = candidates[best].content.trim().length;
+    if (lenI !== lenBest) {
+      if (lenI > lenBest) best = i;
+      continue;
+    }
+    if (matchesLocal(i) !== matchesLocal(best)) {
+      if (matchesLocal(i)) best = i;
+      continue;
+    }
+    // Exact tie: keep the later candidate (newest revision appended last).
+    best = i;
+  }
+  return best;
+}
+

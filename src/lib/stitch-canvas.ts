@@ -264,21 +264,95 @@ export function canvasScreenIds(instances: CanvasInstance[]): string[] {
   return out;
 }
 
-/** Collapse duplicate-title canvas instances keeping the LAST (newest revision). */
+/**
+ * Pick one id per screen title from listed screens. A known preferred id
+ * (e.g. the revision `edit_screens` just minted) wins; otherwise the LAST
+ * occurrence wins (newest revision).
+ */
+export function pickNewestScreenIds(args: {
+  screens: StitchScreenSummary[];
+  preferIds?: Iterable<string>;
+}): string[] {
+  const prefer = new Set(
+    [...(args.preferIds ?? [])].map((id) => screenRefId(id)).filter(Boolean)
+  );
+  const groups = new Map<string, string[]>();
+  for (const s of args.screens) {
+    const id = screenRefId(s.id || s.name);
+    if (!id) continue;
+    const titleKey = screenTitleKey(s.title || s.name || id) || `id:${id}`;
+    const ids = groups.get(titleKey) ?? [];
+    ids.push(id);
+    groups.set(titleKey, ids);
+  }
+  const out: string[] = [];
+  for (const ids of groups.values()) {
+    const preferred = ids.find((id) => prefer.has(id));
+    out.push(preferred ?? ids[ids.length - 1]);
+  }
+  return out;
+}
+
+export type CanvasDedupeDuplicate = {
+  title: string;
+  keptId: string;
+  removed: number;
+};
+
+/**
+ * Collapse duplicate-title canvas instances to ONE card per screen title.
+ * Keeps the preferred id (newest revision) when known, else the LAST instance
+ * of the group. Non-screen instances (design systems/assets) are untouched.
+ */
 export function planCanvasDedupe(args: {
   instances: CanvasInstance[];
   titlesById: Map<string, string>;
-}): { instances: CanvasInstance[]; collapsed: number } {
-  const lastIndex = new Map<string, number>();
+  preferIds?: Iterable<string>;
+}): {
+  instances: CanvasInstance[];
+  collapsed: number;
+  duplicates: CanvasDedupeDuplicate[];
+} {
+  const prefer = new Set(
+    [...(args.preferIds ?? [])].map((id) => screenRefId(id)).filter(Boolean)
+  );
+  const groups = new Map<string, { indices: number[]; title: string }>();
   args.instances.forEach((inst, i) => {
     const sid = screenRefId(inst.sourceScreen);
     if (!sid) return;
-    lastIndex.set(canvasGroupKey(sid, instLabel(inst), args.titlesById), i);
+    const key = canvasGroupKey(sid, instLabel(inst), args.titlesById);
+    const g = groups.get(key) ?? {
+      indices: [],
+      title: args.titlesById.get(sid) || instLabel(inst) || key,
+    };
+    g.indices.push(i);
+    groups.set(key, g);
   });
-  const keep = new Set(lastIndex.values());
+  const keep = new Set<number>();
+  const duplicates: CanvasDedupeDuplicate[] = [];
+  for (const g of groups.values()) {
+    if (g.indices.length === 1) {
+      keep.add(g.indices[0]);
+      continue;
+    }
+    const preferredIndex = g.indices.find((i) =>
+      prefer.has(screenRefId(args.instances[i].sourceScreen))
+    );
+    const chosenIndex = preferredIndex ?? g.indices[g.indices.length - 1];
+    keep.add(chosenIndex);
+    duplicates.push({
+      title: g.title,
+      keptId: screenRefId(args.instances[chosenIndex].sourceScreen),
+      removed: g.indices.length - 1,
+    });
+  }
   const instances = args.instances.filter((inst, i) => {
     const sid = screenRefId(inst.sourceScreen);
     return !sid || keep.has(i);
   });
-  return { instances, collapsed: args.instances.length - instances.length };
+  return {
+    instances,
+    collapsed: args.instances.length - instances.length,
+    duplicates,
+  };
 }

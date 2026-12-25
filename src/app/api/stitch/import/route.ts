@@ -75,7 +75,14 @@ export async function POST(req: Request) {
   });
 
   try {
-    const { batchId, created, kept, skipped, totalChars } = await importScreensFromStitch(
+    const {
+      batchId,
+      created,
+      kept,
+      skipped,
+      totalChars,
+      canvasDedupe,
+    } = await importScreensFromStitch(
       auth.user.id,
       projectId,
       stitchProjectId
@@ -105,6 +112,7 @@ export async function POST(req: Request) {
       imported: created.length,
       kept,
       skipped,
+      canvasDedupe,
       uploads: created,
     });
   } catch (err) {

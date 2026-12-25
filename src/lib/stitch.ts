@@ -12,12 +12,14 @@ import {
 } from "@/lib/stitch-link";
 import {
   decideScreenMerge,
+  chooseNewestDuplicate,
   isIncompleteScreenHtml,
   screenRefId,
 } from "@/lib/stitch-merge";
 import {
   isCanvasRetargetApplied,
   pickCanonicalScreenIds,
+  pickNewestScreenIds,
   planCanvasDedupe,
   planCanvasRetarget,
   canvasScreenIds,
@@ -472,24 +474,113 @@ async function collectAllProjectScreens(
   };
 }
 
-/** Collapse duplicate-title canvas screens (keep newest) on every sync. */
-async function collapseCanvasDuplicates(apiKey: string, stitchProjectId: string, screens: StitchScreenSummary[]): Promise<{ collapsed: number; canvas: number; ok: boolean }> {
-  const instances = await readCanvasInstances(apiKey, stitchProjectId);
-  if (!instances?.length) return { collapsed: 0, canvas: instances?.length ?? -1, ok: false };
-  const { titlesById } = pickCanonicalScreenIds({ instances, screens });
-  const plan = planCanvasDedupe({ instances, titlesById });
-  if (!plan.collapsed) return { collapsed: 0, canvas: instances.length, ok: true };
-  let ok = false;
-  for (const body of [plan.instances, plan.instances.map(compactScreenInstance)]) {
-    const res = await fetch(`${stitchRestBase()}/v1/projects/${stitchProjectId}?updateMask=screenInstances`, {
-      method: "PATCH",
-      headers: { "X-Goog-Api-Key": apiKey, "Content-Type": "application/json" },
-      body: JSON.stringify({ name: `projects/${stitchProjectId}`, screenInstances: body }),
-    }).catch(() => null);
-    console.info(`[stitch] canvas dedupe collapsed=${plan.collapsed} status=${res?.status} body=${res && !res.ok ? (await res.text().catch(() => "")).slice(0, 300) : ""}`);
-    if (res?.ok) { ok = true; break; }
+export type CanvasDedupeOutcome = {
+  collapsed: number;
+  canvas: number;
+  ok: boolean;
+  /** Screen titles that had duplicate canvas cards (reported to the user). */
+  duplicates: string[];
+};
+
+/** PATCH the project canvas (full bodies first, compact known fields retry). */
+async function patchCanvasInstances(
+  apiKey: string,
+  stitchProjectId: string,
+  instances: CanvasInstance[]
+): Promise<boolean> {
+  const bodies = [instances, instances.map(compactScreenInstance)];
+  for (let attempt = 0; attempt < bodies.length; attempt += 1) {
+    if (attempt > 0 && JSON.stringify(bodies[attempt]) === JSON.stringify(bodies[0])) {
+      break;
+    }
+    const res = await fetch(
+      `${stitchRestBase()}/v1/projects/${stitchProjectId}?updateMask=screenInstances`,
+      {
+        method: "PATCH",
+        headers: { "X-Goog-Api-Key": apiKey, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: `projects/${stitchProjectId}`,
+          screenInstances: bodies[attempt],
+        }),
+      }
+    ).catch(() => null);
+    if (res?.ok) return true;
+    console.warn(
+      `[stitch] canvas PATCH failed: status=${res?.status ?? "network"} body=${
+        res ? (await res.text().catch(() => "")).slice(0, 200) : ""
+      }`
+    );
   }
-  return { collapsed: plan.collapsed, canvas: instances.length, ok };
+  return false;
+}
+
+/**
+ * Collapse duplicate-title canvas cards to ONE card per screen title, keeping
+ * the preferred/newest revision, PATCH, then RE-READ and verify the duplicate
+ * is really gone (a PATCH that reports 200 but leaves the old card is not a
+ * collapse). Returns the duplicate titles even when the PATCH fails so the UI
+ * can report what Stitch's canvas still holds.
+ */
+async function dedupeCanvasByTitles(
+  apiKey: string,
+  stitchProjectId: string,
+  titlesById: Map<string, string>,
+  preferIds?: Iterable<string>
+): Promise<CanvasDedupeOutcome> {
+  const before = await readCanvasInstances(apiKey, stitchProjectId);
+  if (!before?.length) {
+    return { collapsed: 0, canvas: before?.length ?? -1, ok: false, duplicates: [] };
+  }
+  const plan = planCanvasDedupe({ instances: before, titlesById, preferIds });
+  const duplicates = plan.duplicates.map((d) => d.title);
+  if (!plan.collapsed) {
+    return { collapsed: 0, canvas: before.length, ok: true, duplicates: [] };
+  }
+  let canvasAfter = before.length;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const patched = await patchCanvasInstances(apiKey, stitchProjectId, plan.instances);
+    if (!patched) {
+      await new Promise((r) => setTimeout(r, 300));
+      continue;
+    }
+    await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
+    const after = await readCanvasInstances(apiKey, stitchProjectId);
+    if (!after) continue;
+    canvasAfter = after.length;
+    if (after.length === plan.instances.length) {
+      const residual = planCanvasDedupe({ instances: after, titlesById, preferIds });
+      if (residual.collapsed === 0) {
+        console.info(
+          `[stitch] canvas dedupe verified: collapsed=${plan.collapsed} canvas=${after.length} duplicates=${duplicates.join(", ")}`
+        );
+        return {
+          collapsed: plan.collapsed,
+          canvas: after.length,
+          ok: true,
+          duplicates,
+        };
+      }
+    }
+  }
+  console.warn(
+    `[stitch] canvas dedupe NOT verified: wanted ${plan.instances.length} cards (collapsed ${plan.collapsed}), canvas still ${canvasAfter}; duplicates=${duplicates.join(", ")}`
+  );
+  return { collapsed: 0, canvas: canvasAfter, ok: false, duplicates };
+}
+
+/** Collapse duplicate-title canvas screens (keep newest) on every sync. */
+async function collapseCanvasDuplicates(
+  apiKey: string,
+  stitchProjectId: string,
+  screens: StitchScreenSummary[],
+  preferIds?: Iterable<string>
+): Promise<CanvasDedupeOutcome> {
+  const instances = await readCanvasInstances(apiKey, stitchProjectId);
+  if (!instances?.length) {
+    return { collapsed: 0, canvas: instances?.length ?? -1, ok: false, duplicates: [] };
+  }
+  const { titlesById } = pickCanonicalScreenIds({ instances, screens });
+  return dedupeCanvasByTitles(apiKey, stitchProjectId, titlesById, preferIds);
 }
 
 /**
@@ -515,8 +606,6 @@ async function retargetCanvasToRevisions(
   titlesById: Map<string, string>,
   revisions: RawEditScreen[]
 ): Promise<CanvasRetargetOutcome> {
-  const projectUrl = `${stitchRestBase()}/v1/projects/${stitchProjectId}`;
-  const headers = { "X-Goog-Api-Key": apiKey, "Content-Type": "application/json" };
   const nothing: CanvasRetargetOutcome = {
     retargeted: 0,
     collapsed: 0,
@@ -527,6 +616,15 @@ async function retargetCanvasToRevisions(
   const instances = await readCanvasInstances(apiKey, stitchProjectId);
   if (!instances || instances.length === 0) return nothing;
 
+  // Edited revisions may have been minted onto the canvas as NEW cards with
+  // their own ids; teach the title map their titles so duplicate collapsing
+  // can see original + revision as the SAME screen name.
+  const revIds = revisions.map((r) => rawScreenId(r)).filter(Boolean);
+  for (const r of revisions) {
+    const id = rawScreenId(r);
+    if (id && r.title && !titlesById.get(id)) titlesById.set(id, r.title);
+  }
+
   const plan = planCanvasRetarget({
     projectId: stitchProjectId,
     instances,
@@ -536,29 +634,7 @@ async function retargetCanvasToRevisions(
   });
   if (plan.retargeted === 0) return nothing;
 
-  const bodies = [plan.instances, plan.instances.map(compactScreenInstance)];
-  let patched = false;
-  for (let attempt = 0; attempt < bodies.length && !patched; attempt += 1) {
-    const body = bodies[attempt];
-    if (attempt > 0 && JSON.stringify(body) === JSON.stringify(bodies[0])) break;
-    const patch = await fetch(`${projectUrl}?updateMask=screenInstances`, {
-      method: "PATCH",
-      headers,
-      body: JSON.stringify({
-        name: `projects/${stitchProjectId}`,
-        screenInstances: body,
-      }),
-    });
-    if (patch.ok) {
-      patched = true;
-      break;
-    }
-    console.warn(
-      "[stitch] canvas retarget failed:",
-      patch.status,
-      (await patch.text().catch(() => "")).slice(0, 200)
-    );
-  }
+  const patched = await patchCanvasInstances(apiKey, stitchProjectId, plan.instances);
   const outcome: CanvasRetargetOutcome = {
     retargeted: plan.retargeted,
     collapsed: plan.collapsed,
@@ -567,35 +643,76 @@ async function retargetCanvasToRevisions(
   };
   if (!patched) return { ...outcome, retargeted: 0 };
 
+  const verifyNow = async (): Promise<number | null> => {
+    for (let i = 0; i < 4; i += 1) {
+      if (i) await new Promise((r) => setTimeout(r, 900 * i));
+      const after = await readCanvasInstances(apiKey, stitchProjectId);
+      if (!after) continue;
+      if (
+        isCanvasRetargetApplied({
+          projectId: stitchProjectId,
+          after,
+          expectedInstances: plan.instances.length,
+          targetRevisionIds: plan.revisionIds,
+          retargeted: plan.retargeted,
+        })
+      ) {
+        return after.length;
+      }
+    }
+    return null;
+  };
+
   // Verify on a FRESH canvas read: the PATCH must have left exactly the
   // planned instances (duplicates collapsed) with exactly the planned number
-  // pointing at revision screens. Anything else means Stitch still shows
-  // old/duplicate screens and the edited revisions must be imported directly.
-  let verified = false;
-  for (let i = 0; i < 5 && !verified; i++) {
-    if (i) await new Promise(r => setTimeout(r, 2000));
+  // pointing at revision screens.
+  let verifiedCount = await verifyNow();
+  // A minted revision card can arrive as an EXTRA canvas card instead of the
+  // retarget taking: collapse duplicate titles onto the edited revision ids
+  // and verify again (no new card left behind).
+  const dedupe = await dedupeCanvasByTitles(
+    apiKey,
+    stitchProjectId,
+    titlesById,
+    revIds
+  );
+  if (verifiedCount === null && dedupe.collapsed > 0) {
+    verifiedCount = await verifyNow();
+  }
+  if (verifiedCount === null && dedupe.ok) {
     const after = await readCanvasInstances(apiKey, stitchProjectId);
-    verified = !!after && isCanvasRetargetApplied({
-      projectId: stitchProjectId,
-      after,
-      expectedInstances: plan.instances.length,
-      targetRevisionIds: plan.revisionIds,
-      retargeted: plan.retargeted,
-    });
-    if (!verified && i === 2) {
-      await fetch(`${projectUrl}?updateMask=screenInstances`, {method:"PATCH",headers,body:JSON.stringify({name:`projects/${stitchProjectId}`,screenInstances:plan.instances.map(compactScreenInstance)})}).catch(()=>null);
+    if (
+      after &&
+      after.length === plan.instances.length &&
+      isCanvasRetargetApplied({
+        projectId: stitchProjectId,
+        after,
+        expectedInstances: plan.instances.length,
+        targetRevisionIds: plan.revisionIds,
+        retargeted: plan.retargeted,
+      })
+    ) {
+      verifiedCount = after.length;
     }
   }
+  const dedupeFailed = dedupe.duplicates.length > 0 && dedupe.collapsed === 0;
+  const verified = verifiedCount !== null && !dedupeFailed;
+  const totalCollapsed = plan.collapsed + dedupe.collapsed;
   if (verified) {
     console.info(
-      `[stitch] canvas retarget verified: ${plan.retargeted} screen(s) on revision screens, ${plan.collapsed} duplicate instance(s) collapsed, canvas now ${plan.instances.length}`
+      `[stitch] canvas retarget verified: ${plan.retargeted} screen(s) on revision screens, ${totalCollapsed} duplicate instance(s) collapsed, canvas now ${verifiedCount}`
     );
   } else {
     console.warn(
-      `[stitch] canvas retarget not verified: wanted ${plan.retargeted} of ${plan.instances.length} instance(s) on revisions (was ${instances.length} before), canvas re-read did not match`
+      `[stitch] canvas retarget not verified: wanted ${plan.retargeted} of ${plan.instances.length} instance(s) on revisions (was ${instances.length} before), duplicate cards=${dedupe.duplicates.join(", ") || "none"}, canvas re-read did not match`
     );
   }
-  return { ...outcome, verified };
+  return {
+    ...outcome,
+    collapsed: totalCollapsed,
+    canvasInstances: verifiedCount ?? outcome.canvasInstances,
+    verified,
+  };
 }
 
 /**
@@ -734,14 +851,41 @@ async function editExistingScreens(
     }
     if (outcome.verified) {
       try {
-        const fresh = (await project.screens()) as StitchScreenLike[];
-        const revIds = new Set(revisions.map((r) => rawScreenId(r)).filter(Boolean));
-        // Only trust the re-listed set when it matches the collapsed canvas
-        // (no extra/duplicate screens) and is actually serving revisions.
+        const fresh = (await collectAllProjectScreens(project, apiKey, stitchProjectId).then(
+          (r) => r.screens
+        )) as StitchScreenLike[];
+        const revIds = revisions.map((r) => rawScreenId(r)).filter(Boolean);
+        const revSet = new Set(revIds);
         const hasRevision = fresh.some((s) =>
-          revIds.has(screenRefId(s.screenId || s.id || ""))
+          revSet.has(screenRefId(s.screenId || s.id || ""))
         );
         if (hasRevision && fresh.length <= outcome.canvasInstances) {
+          // Exactly one screen per title, preferring the minted revisions:
+          // the edited Paywall (not the original duplicate) is what gets
+          // imported/merged locally.
+          const keepIds = new Set(
+            pickNewestScreenIds({
+              screens: fresh.map((s) => {
+                const data = s.data as
+                  | { id?: unknown; name?: unknown; title?: unknown }
+                  | undefined;
+                return {
+                  id:
+                    s.screenId ||
+                    s.id ||
+                    (typeof data?.id === "string" ? data.id : "") ||
+                    (typeof data?.name === "string" ? data.name : ""),
+                  name: typeof data?.name === "string" ? data.name : undefined,
+                  title: typeof data?.title === "string" ? data.title : undefined,
+                };
+              }),
+              preferIds: revIds,
+            })
+          );
+          const canonical = fresh.filter((s) => keepIds.has(screenIdentity(s)));
+          if (canonical.length > 0 && canonical.length <= outcome.canvasInstances) {
+            return { screens: canonical, canvasRetained: true };
+          }
           return { screens: fresh, canvasRetained: true };
         }
       } catch {
@@ -761,7 +905,10 @@ async function editExistingScreens(
     };
   }
   try {
-    return { screens: (await project.screens()) as StitchScreenLike[], canvasRetained: true };
+    const fresh = (await collectAllProjectScreens(project, apiKey, stitchProjectId).then(
+      (r) => r.screens
+    )) as StitchScreenLike[];
+    return { screens: fresh.length > 0 ? fresh : existing, canvasRetained: true };
   } catch {
     // The edit went through; re-listing failed — fall back to the pre-edit
     // handles so the caller still downloads the (now edited) screens.
@@ -980,7 +1127,7 @@ export async function importScreensFromStitch(
   kept: number;
   skipped: number;
   totalChars: number;
-  canvasDedupe: { collapsed: number; canvas: number; ok: boolean };
+  canvasDedupe: CanvasDedupeOutcome;
 }> {
   const apiKey = await getStitchKey(userId);
   if (!apiKey) throw new StitchNotConnectedError();
@@ -997,7 +1144,7 @@ export async function importScreensFromStitch(
     if (screens.length === 0) {
       throw new Error("That Stitch project has no screens yet — generate the design there first, then import.");
     }
-    const canvasDedupe = await collapseCanvasDuplicates(apiKey, stitchProjectId, screens.map((s) => {
+    const summaries: StitchScreenSummary[] = screens.map((s) => {
       const data = (s as { data?: { id?: unknown; name?: unknown; title?: unknown } }).data;
       const raw = s as { screenId?: string; id?: string };
       return {
@@ -1005,7 +1152,13 @@ export async function importScreensFromStitch(
         name: typeof data?.name === "string" ? data.name : undefined,
         title: typeof data?.title === "string" ? data.title : undefined,
       };
-    })).catch(() => ({ collapsed: 0, canvas: -2, ok: false }));
+    });
+    let canvasDedupe: CanvasDedupeOutcome = {
+      collapsed: 0,
+      canvas: -1,
+      ok: false,
+      duplicates: [],
+    };
 
     // Filenames are derived from the screen's title, which Stitch returns
     // in the list response — no HTML download needed to know the name.
@@ -1036,37 +1189,96 @@ export async function importScreensFromStitch(
         .map((u) => u.filename)
     );
 
-    const lastByTitle = new Map<string, number>();
-    screens.forEach((s, i) => lastByTitle.set(screenTitle(s, "", i) || `idx-${i}`, i));
-    const pending = screens
-      .map((s, i) => ({ s, i }))
-      .filter(({ s, i }) => lastByTitle.get(screenTitle(s, "", i) || `idx-${i}`) === i)
-      .filter(({ s, i }) => {
-        if (opts.force) return true;
-        const guess = screenTitle(s, "", i);
-        const hasTitle = !!guess && guess !== `screen-${i + 1}.html`;
-        if (!hasTitle) return true;
-        return !have.has(guess) || broken.has(guess);
-      });
+    // Group screens by filename. Same-title cards are DUPLICATE REVISIONS
+    // (e.g. Subscription Paywall original + updated): download every
+    // candidate, pick the newest revision, import only that copy, and tell
+    // the canvas collapse which revision id to keep.
+    const groups = new Map<
+      string,
+      Array<{ s: StitchScreenLike; i: number; filename: string }>
+    >();
+    screens.forEach((s, i) => {
+      const filename = screenTitle(s, "", i);
+      const hasTitle = !!filename && !/^screen-\d+\.html$/.test(filename);
+      const key = hasTitle ? filename : `idx-${i}`;
+      const list = groups.get(key) ?? [];
+      list.push({ s, i, filename });
+      groups.set(key, list);
+    });
+    const pending: Array<{
+      s: StitchScreenLike;
+      i: number;
+      filename: string;
+      duplicateGroup: boolean;
+    }> = [];
+    for (const [key, group] of groups) {
+      if (group.length > 1) {
+        for (const g of group) pending.push({ ...g, duplicateGroup: true });
+        continue;
+      }
+      const g = group[0];
+      const hasTitle = !key.startsWith("idx-");
+      if (
+        opts.force ||
+        !hasTitle ||
+        !have.has(g.filename) ||
+        broken.has(g.filename)
+      ) {
+        pending.push({ ...g, duplicateGroup: false });
+      }
+    }
 
     const batchId = `stitch-${stitchProjectId}`;
     const created: Array<{ id: string; filename: string }> = [];
+    const preferredIds = new Set<string>();
     let updated = 0;
     let kept = 0;
     let totalChars = 0;
     if (pending.length > 0) {
-      const downloaded: GeneratedScreen[] = [];
-      for (const { s, i } of pending) {
-        const out = await downloadScreens([s as never], i, apiKey);
-        downloaded.push(...out);
+      type Downloaded = {
+        filename: string;
+        html: string;
+        screen: StitchScreenLike;
+        index: number;
+        duplicateGroup: boolean;
+      };
+      const downloaded: Downloaded[] = [];
+      for (const p of pending) {
+        const out = await downloadScreens([p.s as never], p.i, apiKey);
+        for (const g of out) {
+          downloaded.push({
+            filename: g.filename,
+            html: g.html,
+            screen: p.s,
+            index: p.i,
+            duplicateGroup: p.duplicateGroup,
+          });
+        }
       }
       totalChars = downloaded.reduce((n, s) => n + s.html.length, 0);
-      for (const s of downloaded) {
-        const content = trimHtmlForStorage(s.html, 2_000_000);
-        const existing = existingByFilename.get(s.filename);
+
+      const buckets = new Map<string, Downloaded[]>();
+      for (const d of downloaded) {
+        const list = buckets.get(d.filename) ?? [];
+        list.push(d);
+        buckets.set(d.filename, list);
+      }
+      for (const [filename, list] of buckets) {
+        let chosen = list[0];
+        if (list.length > 1) {
+          const best = chooseNewestDuplicate(
+            list.map((d) => ({ id: screenIdentity(d.screen), content: d.html })),
+            existingByFilename.get(filename)?.content
+          );
+          chosen = list[Math.max(0, best)];
+        }
+        const chosenId = screenIdentity(chosen.screen);
+        if (list.length > 1 && chosenId) preferredIds.add(chosenId);
+        const content = trimHtmlForStorage(chosen.html, 2_000_000);
+        const existing = existingByFilename.get(filename);
         if (existing) {
           const decision = decideScreenMerge({
-            filename: s.filename,
+            filename,
             existingContent: existing.content,
             incomingContent: content,
           });
@@ -1089,17 +1301,26 @@ export async function importScreensFromStitch(
           data: {
             projectId: appProjectId,
             type: "html",
-            filename: s.filename,
-            path: `uploads/${appProjectId}/${s.filename}`,
+            filename,
+            path: `uploads/${appProjectId}/${filename}`,
             content,
             batchId,
           },
           select: { id: true, filename: true },
         });
         created.push(row);
-        existingByFilename.set(s.filename, { id: row.id, content });
+        existingByFilename.set(filename, { id: row.id, content });
       }
     }
+    // Collapse duplicate-title cards in Stitch's canvas, keeping the chosen
+    // newest revision (verified by re-read; reports duplicate titles even if
+    // the canvas PATCH cannot be verified).
+    canvasDedupe = await collapseCanvasDuplicates(
+      apiKey,
+      stitchProjectId,
+      summaries,
+      preferredIds
+    ).catch(() => ({ collapsed: 0, canvas: -2, ok: false, duplicates: [] }));
     return {
       batchId,
       created,

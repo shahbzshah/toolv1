@@ -1379,3 +1379,63 @@ dead-generation + honest-message checks); `node scripts/stitch-merge-test.mjs` A
 3. Lint fix send: either applies + re-lint verifies, or reports the exact failure reason.
 
 **Commit**: R7-T2.
+
+---
+
+## Fix Pack 7 — TASK 5: Duplicate collapse + all canvas screens (2026-12-25)
+
+**Root causes**
+- `importScreensFromStitch` / `editExistingScreens` still listed via SDK `list_screens`-
+  derived screens only in some paths; the canvas could hold all screens (LinguaTeach 7) while
+  import missed them. (Task 2 introduced `collectAllProjectScreens`; this task wires duplicate
+  handling to that full canvas list.)
+- Duplicate-title cards ("Subscription Paywall" original + edited revision) collapsed by keeping
+  the LAST canvas index without knowing which revision was edited; no re-read verification, so a
+  no-op/failed PATCH was reported as collapsed. Import also selected one screen per title before
+  downloading, so it had no evidence which card was newest.
+- Lint-fix edit retarget did not reconcile a minted revision card that appeared as a duplicate
+  after the retarget, and the returned screen list could still include duplicates or originals.
+
+**Fix**
+- `src/lib/stitch-canvas.ts` — `canvasScreenIds()`; `planCanvasDedupe({instances, titlesById,
+  preferIds})` keeps the preferred/newest revision id per title, reports duplicate titles
+  (`duplicates: [{title, keptId, removed}]`); `pickNewestScreenIds()` picks one id per title with
+  preferred revision ids first, else last.
+- `src/lib/stitch-merge.ts` — pure `chooseNewestDuplicate(candidates, existingContent)` ranks
+  duplicate-title HTML candidates: best lint rank → more content (edited copy such as the $6.99
+  plan line) → locally matching copy (no churn) → last canvas card.
+- `src/lib/stitch.ts`
+  - Snapshot import now downloads **every candidate** of a duplicate title, picks the newest
+    revision with `chooseNewestDuplicate`, imports only that copy, and passes its id as
+    `preferIds` to canvas collapse. Canvas dedupe is done AFTER selection with a verified PATCH
+    (full body then compact; re-read confirms count + zero residual duplicate groups; retries 3×),
+    returning `duplicates` titles even when the PATCH cannot be verified.
+  - `retargetCanvasToRevisions` learns revision titles, patches, re-reads, runs verified duplicate
+    collapse preferring revision ids (so a minted new card is collapsed onto the edited screen),
+    and only reports `verified` when the canvas really shows one card per title pointing at the
+    revisions.
+  - `editExistingScreens` returns one screen per title preferring the minted revision ids (so
+    local rows get the updated Paywall, not the original), and `canvasRetained=false` if the
+    retarget/duplicate check did not verify.
+  - Sync/import routes forward `canvasDedupe.duplicates`; Design page reports
+    "Collapsed N duplicate canvas screens in Stitch (Title)" on import/sync and warns when Stitch
+    still holds duplicate cards.
+- `scripts/stitch-merge-test.mjs` — new tests for `canvasScreenIds`, preferred-revision dedupe +
+  duplicate report, `chooseNewestDuplicate`, `pickNewestScreenIds`.
+
+**Files**: `src/lib/stitch.ts`, `src/lib/stitch-canvas.ts`, `src/lib/stitch-merge.ts`,
+`src/app/api/stitch/import/route.ts`, `src/app/stitch/[projectId]/[ideaId]/page.tsx`,
+`scripts/stitch-merge-test.mjs`, `REPORTS.md`.
+
+**Tests**: `npx tsc --noEmit` exit 0; `node scripts/stitch-merge-test.mjs` 53 passed / 0 failed
+(ALL PASS); `node scripts/stitch-progress-test.mjs` ALL PASS.
+
+**Live-test steps for Ziggy** (LinguaTeach Design)
+1. Sync from Stitch: Design lists 7 screens, exactly 1 Subscription Paywall with the updated
+   $6.99/mo plan, counter 7/7.
+2. Stitch canvas shows 7 screen cards + 1 design system (duplicate Paywall removed); toast reports
+   the collapsed duplicate title.
+3. Send lint fixes: edit applies to all 7; if Stitch mints a new card the edit flow collapses it
+   onto the edited revision and reports; a later Sync also collapses any leftover duplicate.
+
+**Commit**: R7-T5.

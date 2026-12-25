@@ -14,6 +14,7 @@
 process.removeAllListeners("warning");
 
 const {
+  chooseNewestDuplicate,
   compareLintRank,
   decideScreenMerge,
   isIncompleteScreenHtml,
@@ -21,8 +22,11 @@ const {
   screenTitleKey,
 } = await import("../src/lib/stitch-merge.ts");
 const {
+  canvasScreenIds,
   isCanvasRetargetApplied,
   pickCanonicalScreenIds,
+  pickNewestScreenIds,
+  planCanvasDedupe,
   planCanvasRetarget,
 } = await import("../src/lib/stitch-canvas.ts");
 const { lintDesignFiles } = await import("../src/lib/design-lint.ts");
@@ -425,6 +429,105 @@ ok(
     titlesById: titles,
     revisions: [],
   }).retargeted === 0
+);
+
+// --- Fix Pack 7 Task 5: duplicate revisions, canvas collapse verification ---
+
+// canvasScreenIds: canvas order, only /screens/ refs, ignores design-system.
+const mixedInstances = [
+  { id: "i1", sourceScreen: "projects/4115/screens/s-1", label: "Home", x: 0, y: 0 },
+  { id: "i-ds", sourceScreen: "projects/4115/designSystems/ds-1", label: "DS", x: 1, y: 0 },
+  { id: "i2", sourceScreen: "projects/4115/screens/s-1", label: "Home copy", x: 2, y: 0 },
+  { id: "i3", sourceScreen: "projects/4115/screens/s-2", label: "Paywall", x: 3, y: 0 },
+  { id: "i4", sourceScreen: "projects/4115/screens/s-3", label: "Paywall", x: 4, y: 0 },
+];
+ok(
+  "canvasScreenIds keeps distinct /screens/ ids in canvas order (ignores design system + duplicate)",
+  canvasScreenIds(mixedInstances).join(",") === "s-1,s-2,s-3",
+  canvasScreenIds(mixedInstances).join(",")
+);
+
+// Duplicate collapse keeps the edited revision when known, reports the title.
+const paywallTitles = new Map([
+  ["s-2", "Subscription Paywall"],
+  ["s-3", "Subscription Paywall"],
+  ["s-1", "Home"],
+]);
+const paywallInstances = [
+  { id: "i1", sourceScreen: "projects/4115/screens/s-1", label: "Home", x: 0, y: 0 },
+  { id: "i-ds", sourceScreen: "projects/4115/designSystems/ds-1", label: "DS", x: 1, y: 0 },
+  { id: "i3", sourceScreen: "projects/4115/screens/s-2", label: "Paywall", x: 3, y: 0 },
+  { id: "i4", sourceScreen: "projects/4115/screens/s-3", label: "Paywall", x: 4, y: 0 },
+];
+const paywallPlan = planCanvasDedupe({
+  instances: paywallInstances,
+  titlesById: paywallTitles,
+  preferIds: ["s-3"],
+});
+ok(
+  "planCanvasDedupe collapses 2 Paywall cards to 1 and reports the duplicate title",
+  paywallPlan.collapsed === 1 &&
+    paywallPlan.instances.length === 3 &&
+    paywallPlan.duplicates.length === 1 &&
+    planCanvasDedupe({ instances: paywallPlan.instances, titlesById: paywallTitles, preferIds: ["s-3"] }).collapsed === 0,
+  `collapsed=${paywallPlan.collapsed} left=${paywallPlan.instances.length}`
+);
+ok(
+  "duplicate collapse keeps the preferred edited revision card (not the original)",
+  paywallPlan.instances.some((i2) => screenRefId(i2.sourceScreen) === "s-3") &&
+    !paywallPlan.instances.some((i2) => screenRefId(i2.sourceScreen) === "s-2") &&
+    paywallPlan.duplicates[0].keptId === "s-3" &&
+    paywallPlan.duplicates[0].title === "Subscription Paywall"
+);
+
+// Import duplicate candidates: edited Paywall adds $6.99 line -> wins over original.
+const paywallOriginal = fixedHtml.replace("</body>", "<p>Monthly plan</p></body>");
+const paywallUpdated = fixedHtml.replace("</body>", "<p>Monthly plan — $6.99/month</p></body>");
+ok(
+  "chooseNewestDuplicate picks the edited revision with the added plan line",
+  chooseNewestDuplicate(
+    [
+      { id: "orig", content: paywallOriginal },
+      { id: "rev", content: paywallUpdated },
+    ],
+    paywallOriginal
+  ) === 1
+);
+const tieA = fixedHtml.replace("</body>", "<p>Plan Alpha</p></body>");
+const tieB = fixedHtml.replace("</body>", "<p>Plan Bravo</p></body>");
+ok(
+  "chooseNewestDuplicate prefers the locally matching revision on an exact tie",
+  chooseNewestDuplicate(
+    [
+      { id: "orig", content: tieA },
+      { id: "rev", content: tieB },
+    ],
+    tieA
+  ) === 0
+);
+
+// pagedNewestScreenIds picks one id per title, preferring the minted revision.
+const listedWithDupes = [
+  { id: "s-paywall-old", title: "Subscription Paywall" },
+  { id: "s-home", title: "Home" },
+  { id: "s-paywall-new", title: "Subscription Paywall" },
+];
+const newestIds = pickNewestScreenIds({
+  screens: listedWithDupes,
+  preferIds: ["s-paywall-new"],
+});
+ok(
+  "pickNewestScreenIds returns one screen per title (preferred revision wins)",
+  newestIds.length === 2 &&
+    newestIds.includes("s-paywall-new") &&
+    !newestIds.includes("s-paywall-old") &&
+    newestIds.includes("s-home"),
+  newestIds.join(",")
+);
+const newestIdsNoPref = pickNewestScreenIds({ screens: listedWithDupes });
+ok(
+  "pickNewestScreenIds without a preference keeps the LAST revision per title",
+  newestIdsNoPref.length === 2 && newestIdsNoPref.includes("s-paywall-new")
 );
 
 console.log(`\n${passed} passed, ${failed} failed`);
