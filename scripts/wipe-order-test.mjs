@@ -1,14 +1,7 @@
 #!/usr/bin/env node
-/** WIPE-ORDER 2026-12-25 guards: one-time wipe, email login, first-signup admin, zero personal emails. */
+/** WIPE-ORDER 2026-12-25 guards (post-wipe): email+GitHub login, first-signup admin, zero personal emails, wipe script removed. */
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import {
-  KEEP_TABLES,
-  WIPE_MARKER_KEY,
-  isProductionWipeRequested,
-  quoteIdentifier,
-  selectWipeTables,
-} from "./wipe-prod-users.mjs";
+import { existsSync, readFileSync } from "node:fs";
 
 const root = new URL("../", import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), "utf8");
@@ -17,61 +10,6 @@ const check = (name, cond) => {
   console.log((cond ? "PASS" : "FAIL") + " " + name);
   if (!cond) fails++;
 };
-
-check(
-  "W1 wipe keeps AppSetting + _prisma_migrations only; clears users/projects/ideas/other data",
-  KEEP_TABLES.includes("AppSetting") &&
-    KEEP_TABLES.includes("_prisma_migrations") &&
-    KEEP_TABLES.length === 2
-);
-const wipe = selectWipeTables([
-  "AppSetting",
-  "_prisma_migrations",
-  "User",
-  "Project",
-  "Idea",
-  "Document",
-  "Upload",
-  "ScanJob",
-  "RateLimitBucket",
-]);
-check(
-  "W2 wipe table list excludes settings/migrations and includes all user/project tables",
-  !wipe.includes("AppSetting") &&
-    !wipe.includes("_prisma_migrations") &&
-    ["User", "Project", "Idea", "Document", "Upload", "ScanJob", "RateLimitBucket"].every(
-      (t) => wipe.includes(t)
-    )
-);
-check(
-  "W3 production-only guard (Vercel production or explicit confirm)",
-  isProductionWipeRequested({ VERCEL: "1", VERCEL_ENV: "production" }) === true &&
-    isProductionWipeRequested({ VERCEL: "1", VERCEL_ENV: "preview" }) === false &&
-    isProductionWipeRequested({}) === false &&
-    isProductionWipeRequested({ WIPE_PROD_CONFIRM: "1" }) === true
-);
-check("W4 identifier quoting safe", quoteIdentifier('a"b') === '"a""b"');
-
-const script = read("scripts/wipe-prod-users.mjs");
-check(
-  "W5 wipe is one-time (AppSetting marker), truncates in one command, verifies zero + settings kept, writes proof",
-  script.includes(WIPE_MARKER_KEY) &&
-    script.includes("TRUNCATE TABLE ${list} RESTART IDENTITY CASCADE") &&
-    script.includes("after.users === 0") &&
-    script.includes("after.projects === 0") &&
-    script.includes("after.ideas === 0") &&
-    script.includes("after.appSettings === before.appSettings") &&
-    script.includes("wipe-proof.json") &&
-    script.indexOf("existingMarker") < script.indexOf("TRUNCATE TABLE") &&
-    script.indexOf("TRUNCATE TABLE") <
-      script.indexOf("await prisma.appSetting.create") &&
-    script.includes("key: WIPE_MARKER_KEY")
-);
-check(
-  "W6 wipe script has no DELETE/DROP TABLE or per-row delete operations",
-  !/\bdeleteMany\b|\bDROP TABLE\b/.test(script)
-);
-
 const login = read("src/app/login/page.tsx");
 const register = read("src/app/register/page.tsx");
 check(
@@ -151,6 +89,13 @@ try {
 }
 check("W12 zero personal emails / GitHub noreply identities in tracked files", emailHits.trim() === "");
 
+const pkg = JSON.parse(read("package.json"));
+check(
+  "W13 one-time wipe script removed from repo + build (cannot wipe again)",
+  !pkg.scripts.build.includes("wipe-prod-users") &&
+    !existsSync(new URL("scripts/wipe-prod-users.mjs", root)) &&
+    !JSON.stringify(pkg.scripts).includes("wipe-users")
+);
 console.log(fails === 0 ? "\nALL PASS" : `\n${fails} FAILED`);
 if (fails > 0) {
   if (emailHits.trim()) console.log("EMAIL HITS:\n" + emailHits);

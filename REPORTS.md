@@ -1951,3 +1951,24 @@ Per `WIPE-ORDER.md` (Megah confirmed twice):
 `https://thetool.megahent.cv/wipe-proof.json` (expected `executed:true`, user/project/idea counts
 0, settingsPreserved:true). One-time wipe scripts will be removed from build after proof capture.
 
+
+### Wipe proof (deploy `35ec814`) + cleanup
+
+Live `https://thetool.megahent.cv/wipe-proof.json` from deploy
+`35ec8143a53371c55b8b743437329fbbd7b34acd`:
+- `ok:true`, `executed:true`, `marker:"WIPE_ORDER_2026_12_25"`, `markerPresent:true`
+- `wipedTableCount:34`, `keptTables:["AppSetting","_prisma_migrations"]`
+- `countsBefore: { users:5, projects:70, ideas:70, appSettings:10 }`
+- `countsAfter:  { users:0, projects:0, ideas:0, appSettings:10 }`
+- `settingsPreserved:true`, `appSettingsAfterMarker:11` (settings/secrets kept; marker added)
+- Vercel commit status for `35ec814`: `success :: Deployment has completed`
+- Live `/login` (HTTP 200): email field + password field + Continue with GitHub.
+- Live `/register` (HTTP 200): email + password + Continue with GitHub + first-account-admin note.
+
+Cleanup (after proof capture): removed the one-time `scripts/wipe-prod-users.mjs` from the repo and
+build command (`build` = `prisma generate && node scripts/deploy-migrate.mjs && next build`), so no
+future deploy can wipe users again; marker remains in AppSetting. `wipe-order-test.mjs` now guards
+W7–W13 (both login options, first-signup admin, zero personal emails, wipe script absent).
+All 28 `*-test.mjs` exit 0; `npx tsc --noEmit` exit 0.
+
+
