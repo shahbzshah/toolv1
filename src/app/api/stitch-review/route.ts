@@ -160,7 +160,21 @@ Keep the output stable between runs: list gaps in the SAME order as the FEATURES
     const timeoutPromise = new Promise<never>((_, reject) =>
       setTimeout(() => reject(new Error("Review timed out after 45 seconds. Try again — it may work on retry.")), 45_000)
     );
-    const review = await Promise.race([aiPromise, timeoutPromise]);
+    let review: StitchReview;
+    try {
+      review = await Promise.race([aiPromise, timeoutPromise]);
+    } catch (firstErr) {
+      // One retry: provider empty/invalid responses are transient and
+      // surfaced as a bare 500 in the console.
+      console.warn("[stitch-review] first attempt failed, retrying:", firstErr);
+      review = await chatJson<StitchReview>(
+        [
+          { role: "system", content: system },
+          { role: "user", content: user },
+        ],
+        { temperature: 0.1, maxTokens: 1200, userId: auth.user.id }
+      );
+    }
 
     if (!review || typeof review !== "object" || typeof review.alignmentScore !== "number") {
       throw new Error("AI returned an invalid review.");
