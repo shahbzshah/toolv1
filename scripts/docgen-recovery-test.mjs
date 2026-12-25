@@ -1,10 +1,12 @@
 import { readFileSync } from "node:fs";
 import {
+  LARGE_DOC_WORDS,
   LONG_SPLIT_KINDS,
   MAX_REPLY_TOKENS,
   MIN_DOC_WORDS,
   MIN_PART_WORDS,
   REPAIR_DEADLINE_MS,
+  SHORTER_RETRY_NUDGE,
   acceptReasoningAsDoc,
   analyzeReasoning,
   attemptPlan,
@@ -13,7 +15,9 @@ import {
   isStubDoc,
   isUnfinishedStub,
   ladderCallTimeout,
+  planStrategy,
   runRecoveryLadder,
+  salvageTruncatedDocument,
   sentenceSafeCut,
   splitInstruction,
   splitPartsFor,
@@ -140,13 +144,53 @@ const repairLadder = await runRecoveryLadder(
 );
 check("3x repair ladder: failed split rung escalates to the next rung and stitches", repairLadder.content !== null && repairCalls.join(",") === "1:0,2:0,2:1,2:2");
 
-// R6-T1: BUILD_GUIDE is a long kind — split in repair + word-capped prompt.
+// R6-T1: BUILD_GUIDE is a long kind — split in repair + word-capped prompt;
+// R6-T2: second attempt changes strategy (shorter retry), no identical repeat.
 check("3y2 BUILD_GUIDE is a long split kind", LONG_SPLIT_KINDS.has("BUILD_GUIDE"));
 const bgParts = splitPartsFor("BUILD_GUIDE");
 check("3y3 BUILD_GUIDE has 3 split parts covering the whole guide", Array.isArray(bgParts) && bgParts.length === 3 && splitInstruction("BUILD_GUIDE", 0).includes("PART 1 of 3") && splitInstruction("BUILD_GUIDE", 2).includes("PART 3 of 3"));
 const bgRepair = attemptPlan("BUILD_GUIDE", { hasFallbackModel: false, repair: true });
 check("3y4 BUILD_GUIDE repair splits every plan at 16k (no 7k-word whole-doc request)", bgRepair.every((p) => p.split && p.compact && p.maxTokens === MAX_REPLY_TOKENS));
 check("3y5 BUILD_GUIDE repair 3-part plan fits the 285s budget", bgRepair[0].timeoutMs * 3 <= REPAIR_DEADLINE_MS);
+check("3y6 every consecutive repair plan changes strategy (no identical repeat)", (() => {
+  return ["BUILD_GUIDE", "DATABASE_SCHEMA", "SYNC_SPEC", "ARCHITECTURE", "PRD"].every((k) => {
+    const plans = attemptPlan(k, { hasFallbackModel: true, repair: true });
+    return plans.every((p, i) => i === 0 || planStrategy(p) !== planStrategy(plans[i - 1]));
+  });
+})());
+check("3y7 second repair plan is the shorter retry", bgRepair[1].shorten === true && attemptPlan("ARCHITECTURE", { hasFallbackModel: false, repair: true })[1].shorten === true && SHORTER_RETRY_NUDGE.includes("SHORTEST complete version"));
+
+// R6-T2: huge near-complete docs are salvaged, not discarded as stubs.
+const bigSection = (n) =>
+  `## Section ${n}\n\n` +
+  Array.from({ length: 500 }, (_, i) => `word${n}_${i}`).join(" ") +
+  ".\n\n";
+const cutTail =
+  "## Section 5\n\n" +
+  "the guide keeps writing this section and then the model stops mid-sentence without finishing ".repeat(12);
+const bigCut = "# Build Guide\n\n" + bigSection(1) + bigSection(2) + bigSection(3) + bigSection(4) + cutTail;
+check("4d huge cut doc is over LARGE_DOC_WORDS and flagged by the strict stub check", wordCount(bigCut) >= LARGE_DOC_WORDS && isStubDoc(bigCut));
+const salvaged = salvageTruncatedDocument(bigCut);
+check("4e salvage keeps the huge doc instead of discarding it", !!salvaged.content && wordCount(salvaged.content) >= LARGE_DOC_WORDS && !isStubDoc(salvaged.content));
+check("4f salvage trims to the last complete section and adds the truncation note", salvaged.content.includes("Section 4") && !salvaged.content.includes("Section 5") && salvaged.content.includes("reached its output limit"));
+check("4g a small cut stub is never salvaged", salvageTruncatedDocument("# T\n\nshort cut text").content === null);
+const salvageCalls = [];
+const salvageLadder = await runRecoveryLadder(
+  "BUILD_GUIDE",
+  [{ index: 1, maxTokens: MAX_REPLY_TOKENS, timeoutMs: 90_000, compact: true, split: false, nudge: true, useFallbackModel: false }],
+  async (req) => {
+    salvageCalls.push(req.plan.index);
+    return { content: bigCut, reasoning: null, finishReason: "length", model: "m" };
+  }
+);
+check("4h finish=length huge doc is accepted on attempt 1 with a salvage note (no blind retry)", salvageLadder.content !== null && salvageCalls.join(",") === "1" && salvageLadder.attempts.some((a) => a.outcome === "accepted" && (a.note ?? "").includes("salvaged truncated doc")));
+check("4i attempt telemetry shows the strategy change between attempts", (() => {
+  const s = attemptSummary([
+    { plan: 1, strategy: "compact-split", model: "m", maxTokens: 16384, finishReason: "length", contentLen: 46052, reasoningLen: 16119, outcome: "stub", note: "6940 words" },
+    { plan: 2, strategy: "compact-split-short", model: "m", maxTokens: 16384, finishReason: "stop", contentLen: 9000, reasoningLen: 0, outcome: "accepted" },
+  ]);
+  return s.includes("compact-split stub") && s.includes("compact-split-short accepted");
+})());
 
 // 4. Sentence-safe cut — never ends mid-sentence / mid-word.
 const pitch = "Zero is an offline-first expense tracker for Android. It logs expenses in two taps and builds a monthly report. No account is required.";
@@ -273,7 +317,7 @@ check("8c docgen clamps a rejected max_tokens and retries at 8192", docgenSrc.in
 check("8f SYNC_SPEC uses a context summary (no design context / Refined Brief)", docgenSrc.includes('const syncSpec = kind === "SYNC_SPEC"') && docgenSrc.includes("docKind.skipDesignContext || syncSpec") && docgenSrc.includes("!syncSpec"));
 check("8g SYNC_SPEC runs at a lower temperature", docgenSrc.includes('temperature: kind === "SYNC_SPEC" ? 0.3 : 0.7'));
 const healthSrc = readFileSync(new URL("../src/lib/doc-health.ts", import.meta.url), "utf8");
-check("8h per-attempt log carries finish_reason + usage + reasoning length", healthSrc.includes("export function attemptSummary") && healthSrc.includes("finish=${a.finishReason") && healthSrc.includes("usage=${") && healthSrc.includes("reasoning=${") && docgenSrc.includes("console.info(`[docgen] attempts kind=${kind} ${summary}`)"));
+check("8h per-attempt log carries finish_reason + usage + reasoning length", healthSrc.includes("export function attemptSummary") && healthSrc.includes("a.finishReason") && healthSrc.includes("usage=") && healthSrc.includes("reasoning=") && docgenSrc.includes("console.info(`[docgen] attempts kind=${kind} ${summary}`)"));
 const generateRouteSrc = readFileSync(new URL("../src/app/api/docs/generate/route.ts", import.meta.url), "utf8");
 check("8i stream path also lowers SYNC_SPEC temperature", generateRouteSrc.includes('temperature: kind === "SYNC_SPEC" ? 0.3 : 0.7'));
 // R3-T3: stack discipline in every doc prompt + API_SPEC auth header / RLS rules.
@@ -296,8 +340,11 @@ check("8n repair prompt has the hard lock block + forbidden-as-choice list", doc
 check("8o repair candidate is validated before saving and retried once with feedback", docgenSrc.includes("checkRepairCandidate({") && docgenSrc.includes("repairFeedback: why") && docgenSrc.includes("Repair rejected for ${kind} (not saved — previous version kept)") && docgenSrc.indexOf("checkRepairCandidate({") < docgenSrc.indexOf("saveDocWithSnapshot(ideaId, kind, result.content)"));
 check("8p repair loads forbidden choices from the audit issues", docgenSrc.includes("loadRepairContext") && docgenSrc.includes("repairForbiddenChoices({") && docgenSrc.includes("forbidden: repairCtx?.forbidden"));
 check("8q failure telemetry is appended to errors + repeated failures marked", docgenSrc.includes("const telemetry = ` [attempts: ${summary}]`") && docgenSrc.includes("Repeated failure across Fix runs"));
-check("8s BUILD_GUIDE repair prompt caps the target length (2,500–3,500 words)", docgenSrc.includes("2,500–3,500 words total") && docgenSrc.includes("complete sections over exhaustive detail"));
-check("8r attemptSummary keeps the per-attempt telemetry fields", attemptSummary([{ plan: 1, model: "m", maxTokens: 16384, finishReason: "length", promptTokens: 100, completionTokens: 200, contentLen: 0, reasoningLen: 512, outcome: "empty" }]).includes("finish=length usage=100/200 content=0 reasoning=512"));
+check("8r attemptSummary keeps the per-attempt telemetry fields", attemptSummary([{ plan: 1, strategy: "compact-whole", model: "m", maxTokens: 16384, finishReason: "length", promptTokens: 100, completionTokens: 200, contentLen: 0, reasoningLen: 512, outcome: "empty" }]).includes("finish=length usage=100/200 content=0 reasoning=512"));
+// R6-T1/T2: BUILD_GUIDE word cap in the repair prompt, shorten nudge wired,
+// and huge finish=length docs salvaged in the ladder.
+check("8s BUILD_GUIDE repair prompt caps the length + the shorter retry nudge is wired", docgenSrc.includes("2,500–3,500 words total") && docgenSrc.includes("SHORTER_RETRY_NUDGE") && docgenSrc.includes("plan.shorten"));
+check("8t huge finish=length docs are salvaged by the ladder", healthSrc.includes("salvageTruncatedDocument(content)") && healthSrc.includes("salvaged truncated doc") && healthSrc.includes("LARGE_DOC_WORDS"));
 const packSrc = readFileSync(new URL("../src/lib/doc-pack.ts", import.meta.url), "utf8");
 check("8d finish pack never re-runs a saved 100+ word doc", packSrc.includes("docIsReady") && packSrc.includes("isUnfinishedStub") && !packSrc.includes("isStubDoc(content)"));
 check("8e finish pack readiness ignores stale failure rows when content exists", packSrc.includes("return !docIsReady(content") && !packSrc.includes('gen?.status === "failed";'));

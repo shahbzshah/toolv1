@@ -1249,3 +1249,70 @@ all ALL PASS.
 
 **Commit**: see git log (R6-T1).
 
+---
+
+## Round 6 — TASK 2: Stub guard must not reject huge near-complete docs blindly (2026-12-24)
+
+**Root cause**
+- `runRecoveryLadder` treated any `isStubDoc` result as a discard: a 6,940-word BUILD_GUIDE with a
+  cut final line / open code fence was recorded `stub (6940 words)` and retried — with the **same
+  whole-document 16k plan** on attempt 2 — so the model produced another 6,900-word cut doc and the
+  doc failed after two identical attempts (`#1 stub finish=length …; #2 stub finish=length …`).
+- Telemetry had no strategy field, so a repeated strategy could not be distinguished from a
+  strategy change.
+
+**Fix**
+- `src/lib/doc-health.ts`
+  - `LARGE_DOC_WORDS = 1500`; `salvageTruncatedDocument(content)` rescues a huge document that hit
+    the length limit: drops the unfinished final section(s) at the last heading boundary (or trims
+    an incomplete tail) while staying above `LARGE_DOC_WORDS`, validates with `isStubDoc`, and
+    appends an honest truncation note (`> Note: the model reached its output limit; …`). A small
+    cut stub is never salvaged.
+  - `runRecoveryLadder`: when `isStubDoc` is true but `finish_reason === "length"`, tries salvage
+    before rejecting; acceptance records `salvaged truncated doc: …`. A huge document accepted at
+    the output limit also gets the truncation note. No blind discard → no identical retry.
+  - **Strategy telemetry + strategy change**: `DocAttemptPlan.shorten` + `planStrategy(plan)`
+    (`compact-whole`, `compact-split`, `…-short`, `…-fallback`); every `LadderAttempt` records its
+    strategy and `attemptSummary` prints it, so telemetry proves e.g. `compact-split` → `compact-
+    split-short`. Repair plans mark every second/fallback rung `shorten: true` and `docgen` appends
+    `SHORTER_RETRY_NUDGE` ("write the SHORTEST complete version — every required section complete,
+    1–3 concise sentences/bullets each, never stop mid-section"), so the second attempt always
+    changes strategy (split → shorter; whole → shorter; fallback model also differs).
+- `src/lib/docgen.ts` — appends `SHORTER_RETRY_NUDGE` to the payload when `plan.shorten`.
+
+**Files**: `src/lib/doc-health.ts`, `src/lib/docgen.ts`, `scripts/docgen-recovery-test.mjs`,
+`REPORTS.md`.
+
+**Tests**: `npx tsc --noEmit` exit 0. `docgen-recovery-test` ALL PASS (new: huge cut doc is
+salvaged and keeps sections + truncation note, small cut stub never salvaged, ladder accepts a
+`finish=length` huge doc on attempt 1 with a salvage note and no second call, attempt telemetry
+shows the strategy change, every consecutive repair plan across BUILD_GUIDE/DATABASE_SCHEMA/
+SYNC_SPEC/ARCHITECTURE/PRD changes strategy, second repair plan is the shorter retry, shorter
+nudge wired in docgen). Full battery re-run — all ALL PASS.
+
+**Live-test steps for Ziggy**
+1. Duka Docs → **Fix now**: BUILD_GUIDE's 3 split parts stay inside the length cap; if any huge
+   finish=length doc still arrives, it is salvaged through the last complete section (with the
+   truncation note) instead of failing blindly.
+2. If a retry is needed, the telemetry shows a different strategy (`compact-split` →
+   `compact-split-short`), never an identical repeat; the shorter retry targets concise complete
+   sections.
+3. Audit 0 errors + 1 grouped info, docs 18/18.
+
+**Commit**: see git log (R6-T2).
+
+---
+
+## Round 6 — final summary (2026-12-24)
+
+- Commits (main, pushed):
+  - R6-T1 — BUILD_GUIDE is a long split kind (3 sections, 16k/90s each, fits 285s) + repair prompt
+    word cap (2,500–3,500 words for BUILD_GUIDE, 1,800–3,000 for others; complete sections over
+    exhaustive detail); audit of observed/instruction lengths recorded in code + REPORTS.
+  - R6-T2 — huge finish=length docs are salvaged (trim to last complete section + truncation note)
+    instead of blindly rejected; attempts carry strategy telemetry and every consecutive repair
+    plan changes strategy (shorter retry / fallback), with the shorter-retry nudge wired in docgen.
+- No schema changes, no migrations, no UI redesign, no new features, no secrets.
+- Not verifiable from this machine (no prod DB / AI key): Ziggy retests Duka **Fix now** once —
+  BUILD_GUIDE completes in 3 capped parts, audit 0 errors + 1 grouped info, docs 18/18.
+

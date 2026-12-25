@@ -32,6 +32,14 @@ export const ALWAYS_SPLIT_KINDS = new Set(["SYNC_SPEC"]);
 /** Minimum words for a saved document to count as real. */
 export const MIN_DOC_WORDS = 100;
 
+/**
+ * A document at or above this size is a full document, not a stub — a
+ * 6,940-word doc cut by the model's length limit must be salvaged (keep the
+ * complete sections, drop the unfinished tail), never discarded and retried
+ * with the same request (2026-12-24 BUILD_GUIDE).
+ */
+export const LARGE_DOC_WORDS = 1500;
+
 export function wordCount(text: string): number {
   const t = String(text ?? "").trim();
   if (!t) return 0;
@@ -107,6 +115,60 @@ function trimIncompleteTail(text: string): string {
     t = lines.join("\n").replace(/\s+$/, "");
   }
   return t;
+}
+
+/** Index where the last markdown heading line starts, or -1. */
+function lastHeadingStart(text: string): number {
+  const re = /^(#{1,3})\s+\S[^\n]*$/gm;
+  let last = -1;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) last = m.index;
+  return last;
+}
+
+export const TRUNCATION_NOTE =
+  "\n\n> Note: the model reached its output limit; this document keeps every complete section up to the cut and drops the unfinished tail.";
+
+export type SalvageResult = { content: string | null; note: string };
+
+/**
+ * Rescue a huge near-complete document that hit the model's output limit:
+ * 6,940 words with complete sections and a cut tail is NOT a stub to discard.
+ * Drop the unfinished final section(s) down to the last complete heading
+ * boundary (or trim a cut final line) while staying above LARGE_DOC_WORDS, and
+ * return the document with an honest truncation note. Returns null when the
+ * text is too small or cannot be made valid without losing too much.
+ */
+export function salvageTruncatedDocument(content: string): SalvageResult {
+  const raw = String(content ?? "").replace(/\s+$/, "");
+  const totalWords = wordCount(raw);
+  if (totalWords < LARGE_DOC_WORDS) return { content: null, note: "" };
+  if (!/(?:^|\n)#{1,3}\s+\S/.test(raw)) return { content: null, note: "" };
+  let t = raw;
+  for (let i = 0; i < 4; i++) {
+    if (!isStubDoc(t)) {
+      return {
+        content: `${t}${TRUNCATION_NOTE}`,
+        note:
+          i === 0
+            ? `kept ${wordCount(t)} of ${totalWords} words (already complete)`
+            : `trimmed to last complete section — kept ${wordCount(t)} of ${totalWords} words`,
+      };
+    }
+    const heading = lastHeadingStart(t);
+    if (heading <= 0) break;
+    const prefix = t.slice(0, heading).replace(/\s+$/, "");
+    if (wordCount(prefix) < LARGE_DOC_WORDS) break;
+    t = prefix;
+  }
+  const trimmed = trimIncompleteTail(t);
+  if (!isStubDoc(trimmed) && wordCount(trimmed) >= LARGE_DOC_WORDS) {
+    return {
+      content: `${trimmed}${TRUNCATION_NOTE}`,
+      note: `trimmed incomplete tail — kept ${wordCount(trimmed)} of ${totalWords} words`,
+    };
+  }
+  return { content: null, note: "" };
 }
 
 const PLANNING_HEADING =
@@ -207,8 +269,18 @@ export type DocAttemptPlan = {
   split: boolean;
   /** Append a "final markdown only, no reasoning" system reminder. */
   nudge: boolean;
+  /** Retry strategy change: ask for the shortest complete document instead. */
+  shorten?: boolean;
   useFallbackModel: boolean;
 };
+
+/** The strategy an attempt uses — shown in telemetry so retries are provably different. */
+export function planStrategy(plan: DocAttemptPlan): string {
+  const mode = plan.split ? "split" : "whole";
+  return `${plan.compact ? "compact" : "full"}-${mode}${
+    plan.shorten ? "-short" : ""
+  }${plan.useFallbackModel ? "-fallback" : ""}`;
+}
 
 /**
  * Largest reply budget the ladder asks a reasoning model for. The 2026-12-24
@@ -246,16 +318,18 @@ export function ladderCallTimeout(opts: {
   return Math.max(10_000, Math.min(opts.planTimeoutMs, share));
 }
 
-/** One-line attempt telemetry: plan, outcome, finish_reason, usage, lengths. */
+/** One-line attempt telemetry: strategy, finish_reason, usage, lengths. */
 export function attemptSummary(attempts: LadderAttempt[]): string {
   return attempts
     .map(
       (a) =>
-        `#${a.plan} ${a.outcome} finish=${a.finishReason ?? "none"} usage=${
-          a.promptTokens ?? "n/a"
-        }/${a.completionTokens ?? "n/a"} content=${a.contentLen} reasoning=${
-          a.reasoningLen
-        }${a.note ? ` note="${a.note}"` : ""}`
+        `#${a.plan} ${a.strategy ?? "n/a"} ${a.outcome} finish=${
+          a.finishReason ?? "none"
+        } usage=${a.promptTokens ?? "n/a"}/${
+          a.completionTokens ?? "n/a"
+        } content=${a.contentLen} reasoning=${a.reasoningLen}${
+          a.note ? ` note="${a.note}"` : ""
+        }`
     )
     .join("; ");
 }
@@ -314,6 +388,7 @@ export function attemptPlan(
             compact: true,
             split: true,
             nudge: true,
+            shorten: true,
             useFallbackModel: false,
           },
         ]
@@ -335,6 +410,7 @@ export function attemptPlan(
             compact: true,
             split: true,
             nudge: true,
+            shorten: true,
             useFallbackModel: false,
           },
         ]
@@ -355,6 +431,7 @@ export function attemptPlan(
             compact: true,
             split: false,
             nudge: true,
+            shorten: true,
             useFallbackModel: false,
           },
         ];
@@ -368,6 +445,7 @@ export function attemptPlan(
               compact: true,
               split: true,
               nudge: true,
+              shorten: true,
               useFallbackModel: true,
             }
           : {
@@ -377,6 +455,7 @@ export function attemptPlan(
               compact: true,
               split: false,
               nudge: true,
+              shorten: true,
               useFallbackModel: true,
             }
       );
@@ -508,6 +587,15 @@ export function attemptPlan(
 export const FINAL_ONLY_NUDGE =
   "Respond with the FINAL markdown document only. Do not include reasoning, analysis, planning, or commentary — start with a level-1 heading and write the document to the end.";
 
+/**
+ * Second-attempt strategy change: when the first attempt hit the output
+ * limit, the retry must change strategy (shorter + complete sections), never
+ * repeat the same oversized request (2026-12-24: two identical 7k-word
+ * BUILD_GUIDE attempts both truncated).
+ */
+export const SHORTER_RETRY_NUDGE =
+  "SHORTER RETRY: the previous attempt hit the model's output limit before it finished. Write the SHORTEST complete version: every required section present and complete, 1–3 concise sentences or a short bullet list per point, no repetition, no exhaustive examples, and never stop mid-section. Complete sections are more important than depth.";
+
 /** A split section may be one small section — lower bar than a whole doc. */
 export const MIN_PART_WORDS = 40;
 
@@ -613,6 +701,8 @@ export type LadderCallRequest = {
 
 export type LadderAttempt = {
   plan: number;
+  /** Strategy label (compact-whole, compact-split, …-short) for telemetry. */
+  strategy: string;
   model: string;
   maxTokens: number;
   finishReason: string | null;
@@ -665,6 +755,7 @@ export async function runRecoveryLadder(
   ) => {
     attempts.push({
       plan: plan.index,
+      strategy: planStrategy(plan),
       model: r?.model ?? lastModel,
       maxTokens: plan.maxTokens,
       finishReason: r ? r.finishReason : lastFinish,
@@ -769,8 +860,43 @@ export async function runRecoveryLadder(
     if (content.trim()) {
       if (isStubDoc(content)) {
         lastWords = wordCount(content);
+        const finish = planResponse?.finishReason ?? lastFinish;
+        if (finish === "length") {
+          const salvaged = salvageTruncatedDocument(content);
+          if (salvaged.content) {
+            record(
+              plan,
+              planResponse,
+              "accepted",
+              `salvaged truncated doc: ${salvaged.note}`
+            );
+            return {
+              content: salvaged.content,
+              attempts,
+              lastFinish,
+              lastWords: wordCount(salvaged.content),
+              firstError,
+            };
+          }
+        }
         record(plan, planResponse, "stub", `${lastWords} words`);
         continue;
+      }
+      const finish = planResponse?.finishReason ?? lastFinish;
+      if (
+        finish === "length" &&
+        wordCount(content) >= LARGE_DOC_WORDS &&
+        !content.includes("reached its output limit")
+      ) {
+        const noted = `${content.replace(/\s+$/, "")}${TRUNCATION_NOTE}`;
+        record(plan, planResponse, "accepted", "large doc at output limit — truncation note added");
+        return {
+          content: noted,
+          attempts,
+          lastFinish,
+          lastWords: wordCount(content),
+          firstError,
+        };
       }
       record(plan, planResponse, "accepted");
       return { content, attempts, lastFinish, lastWords, firstError };

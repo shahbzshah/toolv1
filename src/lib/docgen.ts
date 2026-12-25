@@ -8,6 +8,7 @@ import { resolveUploadContents } from "@/lib/upload-content";
 import {
   FINAL_ONLY_NUDGE,
   REPAIR_DEADLINE_MS,
+  SHORTER_RETRY_NUDGE,
   attemptPlan,
   attemptSummary,
   isMaxTokensRejection,
@@ -724,6 +725,7 @@ export async function generateDocContent(
     const payload = [
       ...messages,
       ...(part != null ? [{ role: "user" as const, content: splitInstruction(kind, part) }] : []),
+      ...(plan.shorten ? [{ role: "system" as const, content: SHORTER_RETRY_NUDGE }] : []),
       ...(plan.nudge ? [{ role: "system" as const, content: FINAL_ONLY_NUDGE }] : []),
     ];
     // Split parts share the remaining budget evenly — an early part can never
