@@ -1,4 +1,4 @@
-﻿-- GitHub-only login: stable GitHub identity on User (email stays unique for
+-- GitHub-only login: stable GitHub identity on User (email stays unique for
 -- existing accounts; GitHub id links/logs into the same row).
 ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "githubId" TEXT;
 ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "githubLogin" TEXT;

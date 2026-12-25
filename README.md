@@ -185,7 +185,10 @@ is no SQLite fallback.
 
 - **Vercel** project `app-green-ten-35`, auto-deploys from this repo's `main`.
 - Build command (`package.json`):
-  `prisma generate && prisma migrate deploy && next build`
+  `prisma generate && node scripts/deploy-migrate.mjs && next build`
+- `scripts/deploy-migrate.mjs` guards against UTF-8 BOM migration files, safely
+  marks known additive/idempotent failed migrations rolled-back (Prisma P3009
+  recovery, no data deletion), then runs `prisma migrate deploy`.
 - **Set `AUTH_SECRET` before deploying** — the production server refuses to
   start without it. Use the current `APP_SECRET` DB row value so existing
   sessions and encrypted settings keep working, then delete the `APP_SECRET`

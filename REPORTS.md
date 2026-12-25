@@ -1819,3 +1819,44 @@ entire test-script battery: 26/26 `*-test.mjs` scripts exit 0 (includes new `git
   again) → Export and Build Progress work again. Hammer progress >30/min → 429 with Retry-After.
 
 **Commit**: BPC-T4.
+
+---
+
+## Hotfix — Prisma P3009 production deploy failure (2026-12-25)
+
+**Root cause**
+- `prisma/migrations/20261225160000_github_login/migration.sql` (and
+  `20261225170000_project_repo/migration.sql`) were written by PowerShell `Set-Content -Encoding UTF8`,
+  which in PowerShell 5 adds a UTF-8 BOM (`EF BB BF`). Postgres rejects the BOM at the start of the
+  migration, so the first Vercel build after BPC-T1 failed and `_prisma_migrations` recorded
+  `20261225160000_github_login` as failed → every later deploy fails early with Prisma **P3009**.
+  Because the build stopped at migrate, the new login/register pages and Build Progress never went live.
+
+**Fix**
+- Stripped UTF-8 BOM from both migration files (verified first bytes now `2D 2D 20` / `-- `), and from
+  `src/app/login/page.tsx` + `src/app/register/page.tsx` (same PowerShell write path; harmless).
+- `scripts/deploy-migrate.mjs` (new) is now the deploy migration runner:
+  1. fails fast if any `prisma/migrations/<name>/migration.sql` starts with a BOM;
+  2. reads `_prisma_migrations` for failed rows (`finished_at IS NULL AND rolled_back_at IS NULL`);
+  3. auto-resolves ONLY the two known failed migrations (`20261225160000_github_login`,
+     `20261225170000_project_repo`) and ONLY after verifying their SQL is strictly additive/idempotent
+     (`ADD COLUMN IF NOT EXISTS` / `CREATE UNIQUE INDEX IF NOT EXISTS`, no DROP/DELETE/UPDATE/INSERT),
+     using `prisma migrate resolve --rolled-back <name>` (no schema/data deletion — just clears the
+     failed migration marker so the idempotent SQL can re-run);
+  4. refuses any other/unknown failed migration (manual inspection);
+  5. runs `prisma migrate deploy`, which re-applies the fixed migration safely (idempotent IF NOT EXISTS).
+- `package.json`: build = `prisma generate && node scripts/deploy-migrate.mjs && next build`;
+  `db:migrate` uses the same runner. README deploy notes updated.
+- `scripts/migration-bom-test.mjs` (new): BOM scan across all migrations, additive-validator tests
+  (accepts fixed migrations, rejects DROP/DELETE/UPDATE/non-idempotent SQL), runner/build guards.
+
+**Data safety**: no table/column/row is deleted; resolution marks the failed migration rolled-back and
+the corrected migration only adds nullable columns + one unique index with IF NOT EXISTS.
+
+**Tests**: `node scripts/migration-bom-test.mjs` ALL PASS (M1–M9); all 27 `scripts/*-test.mjs` exit 0;
+`npx tsc --noEmit` exit 0.
+
+**Commit**: HGFIX-BOM. **Deploy state**: pushed to main → Vercel auto-deploy runs the safe resolver and
+migrate deploy; status to be confirmed READY via commit status API.
+
+
