@@ -1992,3 +1992,35 @@ All 28 `*-test.mjs` exit 0; `npx tsc --noEmit` exit 0.
 - Tests: `npx tsc --noEmit` exit 0; `node scripts/login-ui-test.mjs` ALL PASS.
 
 
+
+---
+
+## ADMIN-VERIFY-ORDER 2026-12-25 — admin email verified + permanent verify controls
+
+1. **Prod DB mark**: `scripts/mark-admin-verified.mjs` runs in production build after
+   `deploy-migrate` and before `next build` (preview/local/CI skip). It picks the
+   earliest-created admin (`isAdmin=true`; sole-user fallback if no admin) and sets only
+   `User.emailVerifiedAt = now` when null (never prints email, never touches other fields),
+   verifies persistence, writes AppSetting marker `ADMIN_EMAIL_VERIFIED_2026_12_25` (one-time),
+   and writes non-PII `public/admin-verify-proof.json` (target id prefix, `emailVerified:true`,
+   timestamp, admin/user counts).
+2. **Settings Personal — Resend verification**: `PersonalSettings.tsx` Profile shows an
+   Unverified pill and, only when `!profile.emailVerified`, a **Resend verification email**
+   button calling `POST /api/auth/verify-email/send`; shows sent/inbox or API error notice
+   (e.g. Resend key unreadable) without hiding the control. `/api/me/profile` returns
+   `emailVerified: !!user.emailVerifiedAt`.
+3. **Admin users list — Mark verified**: overview API now returns `emailVerified` +
+   `emailVerifiedAt`; Users table has a **Verified** column (Verified/Unverified pill) and a
+   **Mark verified** button per unverified user (admin only). `PATCH /api/admin/users/[id]`
+   accepts `{ markVerified: true }` behind `requireAdmin`, sets `emailVerifiedAt = now` if
+   null, returns verified state, and keeps existing `{ isAdmin }` behavior untouched.
+4. **LOGIN-UI-ORDER** implemented in same run (commit `10bc39f`): split auth layout, left
+   form card, right 58% full-height rotating earth video (`earth-rotating.mp4`), mobile top
+   strip, reduced-motion `earth.png` poster.
+5. Tests: `scripts/admin-verify-test.mjs` (V1–V8), `scripts/login-ui-test.mjs` (L1–L8), all
+   `*-test.mjs` exit 0, `npx tsc --noEmit` exit 0.
+6. **Deploy state**: admin-verify build commit pushed; live proof to be fetched from
+   `https://thetool.megahent.cv/admin-verify-proof.json` + `/login` layout proof, then
+   REPORTS updated with exact proof.
+
+

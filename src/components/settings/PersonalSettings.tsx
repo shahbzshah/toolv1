@@ -56,6 +56,7 @@ function ProfilePanel() {
   const [changing, setChanging] = useState(false);
   const [changeNotice, setChangeNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [devLink, setDevLink] = useState<string | null>(null);
+  const [resendBusy, setResendBusy] = useState(false);
 
   async function load() {
     const res = await apiFetch("/api/me/profile");
@@ -87,6 +88,36 @@ function ProfilePanel() {
       setNotice({ kind: "error", text: err instanceof Error ? err.message : "Could not save." });
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function resendVerification() {
+    setResendBusy(true);
+    setNotice(null);
+    try {
+      const res = await apiFetch("/api/auth/verify-email/send", { method: "POST" });
+      const data = (await readJson(res)) as {
+        ok?: boolean;
+        sent?: boolean;
+        alreadyVerified?: boolean;
+        error?: string;
+      } | null;
+      if (!res.ok) {
+        throw new Error(data?.error || "Could not resend the verification email.");
+      }
+      if (data?.alreadyVerified) {
+        setProfile((p) => (p ? { ...p, emailVerified: true } : p));
+        setNotice({ kind: "ok", text: "Your email is already verified." });
+      } else {
+        setNotice({ kind: "ok", text: "Verification email sent — check your inbox and spam." });
+      }
+    } catch (err) {
+      setNotice({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Could not resend the verification email.",
+      });
+    } finally {
+      setResendBusy(false);
     }
   }
 
@@ -148,6 +179,21 @@ function ProfilePanel() {
             </span>
           )}
         </div>
+        {!profile.emailVerified && (
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => void resendVerification()}
+              disabled={resendBusy}
+              className="btn-secondary min-h-[40px]"
+            >
+              {resendBusy ? "Sending..." : "Resend verification email"}
+            </button>
+            <span className="text-xs text-muted-foreground">
+              Check your inbox and spam, or resend the verification link.
+            </span>
+          </div>
+        )}
         <label className="flex flex-col gap-1.5">
           <span className="label-caps text-muted-foreground">Display name</span>
           <input

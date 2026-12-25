@@ -5,9 +5,10 @@
   "scripts": {
     "dev": "next dev",
     "dev:keep": "node scripts/keep-dev.mjs",
-    "build": "prisma generate && node scripts/deploy-migrate.mjs && next build",
+    "build": "prisma generate && node scripts/deploy-migrate.mjs && node scripts/mark-admin-verified.mjs && next build",
     "start": "next start",
     "db:migrate": "node scripts/deploy-migrate.mjs",
+    "db:mark-admin-verified": "node scripts/mark-admin-verified.mjs",
     "db:push": "prisma db push",
     "backfill:userid": "node prisma/backfill-userid.mjs",
     "share:key": "node scripts/share-ai-key.mjs",

@@ -7,7 +7,9 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
- * PATCH /api/admin/users/[id] { isAdmin } — grant/revoke admin.
+ * PATCH /api/admin/users/[id]
+ *   { isAdmin: boolean }     — grant/revoke admin
+ *   { markVerified: true }   — admin marks that user's email verified (emailVerifiedAt = now)
  * DELETE /api/admin/users/[id] — delete the account (cascades their
  * projects, scans and intake jobs).
  * Guardrails: you cannot delete or demote yourself, and the owner
@@ -20,9 +22,44 @@ export async function PATCH(
   const gate = await requireAdmin(req);
   if ("response" in gate) return gate.response;
 
-  const body = (await req.json().catch(() => ({}))) as { isAdmin?: boolean };
+  const body = (await req.json().catch(() => ({}))) as {
+    isAdmin?: boolean;
+    markVerified?: boolean;
+  };
+
+  if (body.markVerified === true) {
+    const target = await prisma.user.findUnique({
+      where: { id: params.id },
+      select: { id: true, email: true, isAdmin: true, emailVerifiedAt: true },
+    });
+    if (!target) return NextResponse.json({ error: "User not found." }, { status: 404 });
+    if (!target.emailVerifiedAt) {
+      await prisma.user.update({
+        where: { id: target.id },
+        data: { emailVerifiedAt: new Date() },
+      });
+    }
+    const verified = await prisma.user.findUnique({
+      where: { id: target.id },
+      select: { id: true, email: true, isAdmin: true, emailVerifiedAt: true },
+    });
+    return NextResponse.json({
+      ok: true,
+      user: {
+        id: target.id,
+        email: target.email,
+        isAdmin: verified?.isAdmin ?? target.isAdmin,
+        emailVerified: !!verified?.emailVerifiedAt,
+        emailVerifiedAt: verified?.emailVerifiedAt?.toISOString() ?? null,
+      },
+    });
+  }
+
   if (typeof body.isAdmin !== "boolean") {
-    return NextResponse.json({ error: "isAdmin (boolean) is required." }, { status: 400 });
+    return NextResponse.json(
+      { error: "isAdmin (boolean) or markVerified (true) is required." },
+      { status: 400 }
+    );
   }
   const target = await prisma.user.findUnique({ where: { id: params.id } });
   if (!target) return NextResponse.json({ error: "User not found." }, { status: 404 });

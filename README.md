@@ -187,10 +187,14 @@ is no SQLite fallback.
 
 - **Vercel** project `app-green-ten-35`, auto-deploys from this repo's `main`.
 - Build command (`package.json`):
-  `prisma generate && node scripts/deploy-migrate.mjs && next build`
+  `prisma generate && node scripts/deploy-migrate.mjs && node scripts/mark-admin-verified.mjs && next build`
 - `scripts/deploy-migrate.mjs` guards against UTF-8 BOM migration files, safely
   marks known additive/idempotent failed migrations rolled-back (Prisma P3009
   recovery, no data deletion), then runs `prisma migrate deploy`.
+- `scripts/mark-admin-verified.mjs` marks the earliest/sole admin account's
+  `User.emailVerifiedAt` once in production (AppSetting marker
+  `ADMIN_EMAIL_VERIFIED_2026_12_25`, no email printed) and writes non-PII
+  `public/admin-verify-proof.json`.
 - Admin access is the DB `User.isAdmin` flag plus the optional `ADMIN_EMAIL`
   env var. The first account created on a fresh database becomes admin
   automatically via `/api/auth/register`. GitHub login preserves/promotes admin

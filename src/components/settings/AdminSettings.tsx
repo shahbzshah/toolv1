@@ -22,6 +22,8 @@ type Overview = {
     email: string;
     name: string | null;
     isAdmin: boolean;
+    emailVerified: boolean;
+    emailVerifiedAt: string | null;
     createdAt: string;
     projects: number;
     scans: number;
@@ -149,6 +151,24 @@ function UsersPanel({
     }
   }
 
+  async function markVerified(u: Overview["users"][number]) {
+    setBusyId(u.id);
+    try {
+      const res = await apiFetch(`/api/admin/users/${u.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ markVerified: true }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(json.error || "Could not mark this user verified.");
+      await reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not mark this user verified.");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   async function deleteUser(u: Overview["users"][number]) {
     setConfirmDeleteUser(null);
     setBusyId(u.id);
@@ -202,18 +222,22 @@ function UsersPanel({
           <table className="w-full min-w-[760px] border-collapse text-sm">
             <thead>
               <tr className="border-b border-border text-left font-mono text-[11px] text-muted-foreground">
-                <th className="px-2 py-2">Email</th><th>Joined</th><th>Projects</th><th>AI today</th><th>Provider</th><th>Role</th><th><span className="sr-only">Actions</span></th>
+                <th className="px-2 py-2">Email</th><th>Verified</th><th>Joined</th><th>Projects</th><th>AI today</th><th>Provider</th><th>Role</th><th><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
             <tbody>
               {users.map((u) => (
                 <tr key={u.id} className="border-b border-border last:border-0">
                   <td className="px-2 py-2.5"><span className="font-medium">{u.email}</span>{u.name && <span className="block text-xs text-muted-foreground">{u.name}</span>}</td>
+                  <td>{u.emailVerified ? <span className="pill bg-score-high/10 text-score-high">Verified</span> : <span className="pill bg-score-medium/10 text-score-medium">Unverified</span>}</td>
                   <td className="whitespace-nowrap text-muted-foreground">{timeAgo(u.createdAt)}</td>
                   <td>{u.projects}</td><td>{u.aiCallsToday}</td>
                   <td>{u.byok ? <span className="pill bg-primary/10 text-primary">OWN KEY</span> : <span className="text-xs text-muted-foreground">Shared</span>}</td>
                   <td>{u.isAdmin ? <span className="pill bg-score-medium/10 text-score-medium">ADMIN</span> : <span className="text-xs text-muted-foreground">User</span>}</td>
                   <td className="whitespace-nowrap">
+                    {!u.emailVerified && (
+                      <button type="button" onClick={() => void markVerified(u)} disabled={busyId === u.id} className="btn-secondary !px-2.5 !py-1 !text-xs mr-1">Mark verified</button>
+                    )}
                     <button type="button" onClick={() => void toggleAdmin(u)} disabled={busyId === u.id} className="btn-ghost !px-2.5 !py-1 !text-xs">{u.isAdmin ? "Revoke admin" : "Make admin"}</button>
                     <button type="button" onClick={() => setConfirmDeleteUser(u)} disabled={busyId === u.id} className="btn-danger !px-2.5 !py-1 !text-xs ml-1">Delete</button>
                   </td>
