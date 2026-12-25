@@ -81,7 +81,9 @@ check(
     adminUi.includes("markVerified: true") &&
     adminUi.includes("/api/admin/users/${u.id}") &&
     adminUi.includes(">Verified<") &&
-    adminUi.includes(">Unverified<")
+    adminUi.includes(">Unverified<") &&
+    adminUi.includes("\"Make admin\"") &&
+    adminUi.includes("\"Remove admin\"")
 );
 check(
   "V7 PATCH /api/admin/users/[id] markVerified admin-only, sets emailVerifiedAt now",
@@ -89,7 +91,10 @@ check(
     patch.includes("requireAdmin(req)") &&
     patch.includes("data: { emailVerifiedAt: new Date() }") &&
     patch.includes("emailVerified: !!verified?.emailVerifiedAt") &&
-    patch.includes("markVerified: true")
+    patch.includes("markVerified: true") &&
+    patch.includes("Cannot remove the last admin.") &&
+    patch.includes("You cannot revoke your own admin access.") &&
+    patch.includes("prisma.user.count({ where: { isAdmin: true } })")
 );
 
 const personal = read("src/components/settings/PersonalSettings.tsx");

@@ -2024,3 +2024,14 @@ All 28 `*-test.mjs` exit 0; `npx tsc --noEmit` exit 0.
    REPORTS updated with exact proof.
 
 
+
+### ADMIN-VERIFY-ORDER ADDITION (22:17) — Make admin / Remove admin
+
+- Admin users list per-user action labels are **Make admin** / **Remove admin** (admin only);
+  `PATCH /api/admin/users/[id] { isAdmin }` keeps self-demotion blocked and adds an explicit
+  **last-admin guard**: when removing admin from an admin and `adminCount <= 1`, returns 400
+  "Cannot remove the last admin." Existing env-owner guard kept. `scripts/admin-verify-test.mjs`
+  V6/V7 updated (labels + last-admin/self guards). `npx tsc --noEmit` exit 0; V1–V8 ALL PASS.
+- Commit: ADMIN-VERIFY-ORDER addition (folded in final deploy).
+
+

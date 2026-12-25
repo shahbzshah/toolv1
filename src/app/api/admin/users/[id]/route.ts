@@ -69,6 +69,12 @@ export async function PATCH(
   if (!body.isAdmin && target.id === gate.user.id) {
     return NextResponse.json({ error: "You cannot revoke your own admin access." }, { status: 400 });
   }
+  if (!body.isAdmin && target.isAdmin) {
+    const adminCount = await prisma.user.count({ where: { isAdmin: true } });
+    if (adminCount <= 1) {
+      return NextResponse.json({ error: "Cannot remove the last admin." }, { status: 400 });
+    }
+  }
   await prisma.user.update({ where: { id: target.id }, data: { isAdmin: body.isAdmin } });
   return NextResponse.json({ ok: true, user: { id: target.id, email: target.email, isAdmin: body.isAdmin } });
 }

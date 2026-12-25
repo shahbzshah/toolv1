@@ -238,7 +238,7 @@ function UsersPanel({
                     {!u.emailVerified && (
                       <button type="button" onClick={() => void markVerified(u)} disabled={busyId === u.id} className="btn-secondary !px-2.5 !py-1 !text-xs mr-1">Mark verified</button>
                     )}
-                    <button type="button" onClick={() => void toggleAdmin(u)} disabled={busyId === u.id} className="btn-ghost !px-2.5 !py-1 !text-xs">{u.isAdmin ? "Revoke admin" : "Make admin"}</button>
+                    <button type="button" onClick={() => void toggleAdmin(u)} disabled={busyId === u.id} className="btn-ghost !px-2.5 !py-1 !text-xs">{u.isAdmin ? "Remove admin" : "Make admin"}</button>
                     <button type="button" onClick={() => setConfirmDeleteUser(u)} disabled={busyId === u.id} className="btn-danger !px-2.5 !py-1 !text-xs ml-1">Delete</button>
                   </td>
                 </tr>
