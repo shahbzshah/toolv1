@@ -137,20 +137,9 @@ async function main() {
         githubLogin: true,
         isAdmin: true,
         createdAt: true,
-        githubConnection: { select: { login: true, updatedAt: true } },
         _count: { select: { projects: true } },
       },
     });
-    const diagnostics = users.map((u) => ({
-      idPrefix: u.id.slice(0, 8),
-      emailMask: maskEmail(u.email),
-      nameLooksOwner: /megah|shahbaz|shahbz/i.test(String(u.name ?? "")),
-      githubLogin: u.githubLogin,
-      githubConnectionLogin: u.githubConnection?.login ?? null,
-      isAdmin: u.isAdmin,
-      createdAt: u.createdAt?.toISOString?.() ?? null,
-      projectCount: projectCount(u),
-    }));
     const adminCountBefore = users.filter((u) => u.isAdmin).length;
     if (users.length === 0) {
       proof = {
@@ -162,7 +151,6 @@ async function main() {
         adminCountBefore: 0,
         adminCountAfter: 0,
         targets: [],
-        diagnostics,
       };
     } else {
       const { targets, fallbackUsed } = chooseOwnerTargets(users);
@@ -218,7 +206,6 @@ async function main() {
         allTargetsAdmin,
         projectsPreserved,
         targets: targetProof,
-        diagnostics,
       };
     }
   } finally {

@@ -1905,3 +1905,19 @@ are read for verification only and never modified.
 `https://thetool.megahent.cv/owner-admin-proof.json` after READY.
 
 
+
+### Owner admin promotion — verified proof (build `ebb2f12`)
+
+Live proof `https://thetool.megahent.cv/owner-admin-proof.json` from Vercel build
+`ebb2f1202ec183f084e15eae3396d8eae5d4918a`:
+- `ok: true`, `allTargetsAdmin: true`, `projectsPreserved: true`
+- `adminCountBefore: 1 → adminCountAfter: 2`, `promotedCount: 1`
+- Target 1: `cmvej6w9` (`me***@gmail.com`, matched `owner_email`) — `wasAdmin:true`, 34→34 projects.
+- Target 2: `cmxnuqw7` (`me***@gmail.com`, matched `owner_user_id`, created 2026-12-14, 1 project) —
+  `wasAdmin:false → isAdminAfter:true`, 1→1 projects (Megah's logged-in account; owner email
+  mismatch resolved).
+- Full userCount 5; unrelated accounts untouched.
+- Cleanup: temporary masked all-user diagnostics removed from the public proof; promotion script
+  idempotent; deploy re-verified after cleanup.
+
+

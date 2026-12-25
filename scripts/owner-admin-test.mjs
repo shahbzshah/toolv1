@@ -110,6 +110,10 @@ const single = chooseOwnerTargets(
   { OWNER_EMAILS: "someone@else.com" }
 );
 check(
+  "O6 single user fallback selects that account",
+  single.targets.length === 1 && single.targets[0].matchedBy === "single_user"
+);
+check(
   "O6b prod logged-in account id prefix cmxnuqw7 selected by owner_user_id",
   chooseOwnerTargets(
     [
