@@ -201,6 +201,38 @@ export async function getLatestGitHubCommit(
   }
 }
 
+/**
+ * Best-effort server-side revocation of a stored OAuth token at GitHub
+ * (`DELETE /applications/{client_id}/token`). Never logs the token. Returns
+ * true when GitHub confirmed it is gone (or already gone), false otherwise —
+ * callers delete the local encrypted row either way.
+ */
+export async function revokeGitHubToken(
+  token: string,
+  clientId: string,
+  clientSecret: string
+): Promise<boolean> {
+  try {
+    const basic = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
+    const res = await fetch(
+      `https://api.github.com/applications/${encodeURIComponent(clientId)}/token`,
+      {
+        method: "DELETE",
+        headers: {
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+          Authorization: `Basic ${basic}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ access_token: token }),
+      }
+    );
+    return res.ok || res.status === 404;
+  } catch {
+    return false;
+  }
+}
+
 export type PushResult = {
   repoUrl: string;
   /** owner/repo — stored on the project for Build Progress. */

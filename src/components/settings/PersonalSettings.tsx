@@ -558,6 +558,7 @@ function IntegrationsPanel() {
   const [stitchNotice, setStitchNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [github, setGithub] = useState<{ connected: boolean; login: string | null; oauthConfigured?: boolean; isAdmin?: boolean } | null>(null);
   const [githubBusy, setGithubBusy] = useState(false);
+  const [githubNotice, setGithubNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
   type StitchStatusShape = {
     connected?: boolean;
@@ -635,9 +636,23 @@ function IntegrationsPanel() {
 
   async function disconnectGithub() {
     setGithubBusy(true);
+    setGithubNotice(null);
     try {
-      await apiFetch("/api/github/disconnect", { method: "POST" });
+      const res = await apiFetch("/api/github/disconnect", { method: "POST" });
+      const data = (await res.json().catch(() => ({}))) as { revoked?: boolean; error?: string };
+      if (!res.ok) throw new Error(data.error || "Could not disconnect GitHub.");
       await loadGithub();
+      setGithubNotice({
+        kind: "ok",
+        text: data.revoked
+          ? "GitHub disconnected and the stored token was revoked. Export and Build Progress will ask you to reconnect."
+          : "GitHub disconnected and the stored token was deleted. Export and Build Progress will ask you to reconnect.",
+      });
+    } catch (err) {
+      setGithubNotice({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Could not disconnect GitHub.",
+      });
     } finally {
       setGithubBusy(false);
     }
@@ -705,16 +720,23 @@ function IntegrationsPanel() {
         <div>
           <h2 className="font-serif text-xl font-medium text-foreground">GitHub</h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            Connect your GitHub account to push exported packs. Each user connects their own account.
+            Each user connects their own GitHub account to export packs and show Build Progress. The token is stored encrypted, never shown, and revocable with Disconnect.
           </p>
         </div>
+        {githubNotice && <Notice notice={githubNotice} />}
         {!github ? (
           <p className="text-sm text-muted-foreground">Checking GitHub connection...</p>
         ) : github.connected ? (
           <div className="flex flex-wrap items-center gap-3">
             <span className="text-sm text-foreground">Connected as <span className="font-mono font-medium">@{github.login}</span></span>
-            <button type="button" onClick={() => void disconnectGithub()} disabled={githubBusy} className="btn-ghost text-score-low">
-              Disconnect
+            <button
+              type="button"
+              onClick={() => void disconnectGithub()}
+              disabled={githubBusy}
+              title="Revoke the stored GitHub token and disconnect this account"
+              className="btn-ghost text-score-low"
+            >
+              {githubBusy ? "Disconnecting…" : "Disconnect"}
             </button>
           </div>
         ) : (

@@ -1767,3 +1767,55 @@ through failures and names every pending doc, 8y banner counts all non-ready doc
   GitHub outage / disconnected → card keeps last known values + error note; no crash.
 
 **Commit**: BPC-T3.
+
+---
+
+## BUILD-PLAN (Cline GitHub) — Task 4: Guardrails (2026-12-25)
+
+**Starting state**
+- OAuth scopes were `read:user user:email repo` (Task 1); token encrypted via
+  `saveGitHubConnection`; Settings already showed connected @login + Disconnect, but Disconnect
+  only deleted the local row (no GitHub revocation), progress endpoint had no rate-limit rule,
+  and no guardrail tests existed.
+
+**Fix**
+- `src/lib/github.ts` — `revokeGitHubToken(token, clientId, clientSecret)` calls GitHub
+  `DELETE /applications/{client_id}/token` with app Basic credentials + token in body (best
+  effort; never logs/returns token; treats 404 as already revoked).
+- `src/app/api/github/disconnect/route.ts` — for the signed-in user: best-effort remote
+  revocation, then ALWAYS deletes the encrypted `GitHubConnection` row (token forgotten even if
+  GitHub unreachable), clears all cached Build Progress state, returns `{ ok, revoked }` (no
+  token). Export and Build Progress then show reconnect prompts; reconnect via GitHub login or
+  Connect restores the connection.
+- `src/lib/build-progress.ts` — `clearAllBuildProgressCache()` for disconnect.
+- `src/lib/rate-limit.ts` — `BUILD_PROGRESS_RULE` (key `github-build-progress`, max 30/min)
+  matched on `/api/projects/[id]/build-progress`; the endpoint's
+  `requireUser(..., { allowBypass:false })` calls `enforceRateLimit` automatically, so repeated
+  progress fetches 429 before touching GitHub.
+- `src/components/settings/PersonalSettings.tsx` — GitHub card explains encrypted token +
+  revocable Disconnect; disconnect shows busy state + ok/error notice (revoked vs deleted);
+  keeps "Connected as @login" + Disconnect. Export page's disconnected state says Reconnect
+  GitHub; Build Progress card shows Reconnect GitHub when `needsReconnect`.
+- Guardrails confirmed: OAuth scopes remain minimal `read:user user:email repo` (no admin/org/
+  workflow/delete scopes); tokens encrypted at rest (`encryptValue`), never returned in any JSON
+  status/push/disconnect response; client components never call api.github.com (BuildProgressCard
+  only calls our endpoint); export pack/START_HERE unchanged on secret rule; no AI provider/key
+  names in new guardrail UI/code.
+- `scripts/github-guardrails-test.mjs` (new) — guards 4a–4i.
+
+**Files**: `src/lib/github.ts`, `src/app/api/github/disconnect/route.ts`,
+`src/lib/build-progress.ts`, `src/lib/rate-limit.ts`,
+`src/components/settings/PersonalSettings.tsx`, `scripts/github-guardrails-test.mjs`,
+`REPORTS.md`.
+
+**Tests**: `npx tsc --noEmit` exit 0; `node scripts/github-guardrails-test.mjs` ALL PASS (4a–4i);
+entire test-script battery: 26/26 `*-test.mjs` scripts exit 0 (includes new `github-login-test`,
+`github-export-test`, `build-progress-test`, `github-guardrails-test`, plus all prior suites).
+
+**Deploy / live test (Ziggy)**
+- Settings → Integrations: Connected as @login + Disconnect. Click Disconnect → notice says
+  token revoked/deleted; Export page shows Reconnect GitHub; Build Progress card shows reconnect
+  prompt; API progress returns `needsReconnect:true`. Click reconnect (or log in with GitHub
+  again) → Export and Build Progress work again. Hammer progress >30/min → 429 with Retry-After.
+
+**Commit**: BPC-T4.

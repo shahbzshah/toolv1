@@ -30,6 +30,11 @@ const SIGNUP_RULE: RateLimitRule = {
   retryAfterSec: (15 * MINUTE) / 1000,
 };
 const AI_RULE: RateLimitRule = { key: "ai", max: 30, windowMs: MINUTE };
+const BUILD_PROGRESS_RULE: RateLimitRule = {
+  key: "github-build-progress",
+  max: 30,
+  windowMs: MINUTE,
+};
 
 /** Expensive / abuse-prone endpoints behind the AI budget bucket. */
 const AI_RATE_LIMITED = [
@@ -65,6 +70,11 @@ const AUTH_PATHS = [
 export function rateLimitRuleForPath(pathname: string): RateLimitRule | null {
   if (pathname === "/api/auth/register") return SIGNUP_RULE;
   if (AUTH_PATHS.includes(pathname)) return AUTH_RULE;
+  // Build Progress calls GitHub server-side — limit it even though the card
+  // only reads our cached endpoint (never GitHub directly from the client).
+  if (/^\/api\/projects\/[^/]+\/build-progress$/.test(pathname)) {
+    return BUILD_PROGRESS_RULE;
+  }
   const ai = AI_RATE_LIMITED.some(
     (p) => pathname === p || pathname.startsWith(p + "/")
   );

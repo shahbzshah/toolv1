@@ -186,3 +186,8 @@ export function writeBuildProgressCache(
 export function clearBuildProgressCache(projectId: string): void {
   cache.delete(projectId);
 }
+
+/** Used when a user disconnects GitHub: no cached repo state survives. */
+export function clearAllBuildProgressCache(): void {
+  cache.clear();
+}
