@@ -1972,3 +1972,23 @@ W7–W13 (both login options, first-signup admin, zero personal emails, wipe scr
 All 28 `*-test.mjs` exit 0; `npx tsc --noEmit` exit 0.
 
 
+
+---
+
+## LOGIN-UI-ORDER 2026-12-25 — split login/signup, rotating earth right
+
+- New `src/components/EarthBackdrop.tsx`: right-side full-height earth panel with
+  `public/earth-rotating.mp4` (`autoPlay muted loop playsInline`, centered `object-cover`, no
+  controls, `aria-hidden`), dark blend into page background; respects
+  `prefers-reduced-motion: reduce` by showing `public/earth.png` poster instead of playing video
+  (starts on poster, switches to video only after matchMedia confirms motion is allowed).
+- `src/app/login/page.tsx` + `src/app/register/page.tsx`: split layout — left 42% panel has
+  TheTool branding + existing card/form (email, password, Sign in / Create account, Continue with
+  GitHub, Create one, Forgot); right 58% EarthBackdrop full-height video. Mobile stacks Earth as
+  top strip (`order-first h-44`) above form, form `flex-1`, no horizontal overflow. Dark/lime
+  styling unchanged, no emoji.
+- `scripts/login-ui-test.mjs` (L1–L8): assets, video attrs, reduced-motion poster branch, 42/58
+  grid classes, mobile order, unchanged login controls, brand.
+- Tests: `npx tsc --noEmit` exit 0; `node scripts/login-ui-test.mjs` ALL PASS.
+
+

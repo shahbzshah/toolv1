@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Button, Card } from "@/components/ui";
+import EarthBackdrop from "@/components/EarthBackdrop";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { absorbLegacyNext, consumeLoginNext } from "@/lib/client-state";
 import { validatePassword } from "@/lib/password-policy";
@@ -79,7 +80,10 @@ export default function RegisterPage() {
   }
 
   return (
-    <div className="mx-auto flex min-h-dvh w-full max-w-[420px] flex-col justify-center px-4 py-8">
+    <div className="relative flex min-h-dvh w-full flex-col overflow-hidden bg-background lg:grid lg:grid-cols-[42%_58%]">
+      <EarthBackdrop />
+      <div className="relative z-10 flex flex-1 flex-col justify-center px-4 py-8 lg:col-start-1 lg:row-start-1 lg:min-h-dvh lg:border-r lg:border-border/60">
+        <div className="mx-auto w-full max-w-[420px]">
       <div className="mb-6 text-center">
         <p className="font-serif text-3xl font-medium tracking-tight text-foreground">TheTool</p>
         <p className="mt-1 text-sm text-muted-foreground">
@@ -193,6 +197,8 @@ export default function RegisterPage() {
           Your data is owner-scoped — you only see your own projects.
         </p>
       </Card>
+        </div>
+      </div>
     </div>
   );
 }
