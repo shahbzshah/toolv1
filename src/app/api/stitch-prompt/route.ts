@@ -119,12 +119,17 @@ export async function GET(req: Request) {
   // The palette is picked deterministically from the idea (see
   // src/lib/palette-engine.ts) — the Design page shows it without
   // regenerating, and the same project always gets the same colours.
+  const paletteSeed = new URL(req.url).searchParams.get("paletteSeed") ?? "";
+  const paletteModeRaw = new URL(req.url).searchParams.get("paletteMode");
+  const paletteMode = paletteModeRaw === "dark" || paletteModeRaw === "light" ? paletteModeRaw : undefined;
   const picked = approved
     ? pickPaletteEngine({
         projectId,
         title: approved.title,
         pitch: approved.pitch,
         features,
+        seedSuffix: paletteSeed ? `:${paletteSeed}` : undefined,
+        mode: paletteMode,
       })
     : null;
   const manualFromPrompt = picked?.candidates.find((c) =>

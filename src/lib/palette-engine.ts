@@ -52,7 +52,8 @@ export function pickPaletteEngine(input: PaletteInput): EngineResult {
   try {
     const shortlist = bestPalettes(
       {
-        seed: input.projectId,
+        seed: input.projectId + (input.seedSuffix ?? ""),
+        mode: input.mode,
         category: text,
         title: input.title,
         pitch: input.pitch,
@@ -100,13 +101,39 @@ export function pickPaletteEngine(input: PaletteInput): EngineResult {
     for (let i = 0; i < input.projectId.length; i++) {
       hash = ((hash << 5) + hash + input.projectId.charCodeAt(i)) >>> 0;
     }
-    const manual = input.manualPrimary
+    let manual = input.manualPrimary
       ? shortlist.find(
           (p) =>
             String((p.tokens as Record<string, string> | undefined)?.primary ?? "").toLowerCase() ===
             input.manualPrimary!.toLowerCase()
         )
       : undefined;
+    // Generated-more candidates come from seed variants / forced modes;
+    // search those engine runs so an applied pick always resolves.
+    if (input.manualPrimary && !manual) {
+      outer: for (const mode of [undefined, "dark", "light"] as const) {
+        for (let i = 1; i <= 20; i++) {
+          const extra = bestPalettes(
+            {
+              seed: `${input.projectId}:${i}`,
+              mode,
+              category: text,
+              title: input.title,
+              pitch: input.pitch,
+              features: input.features,
+              anchorRows: ANCHOR_ROWS,
+            },
+            { n: 240, top: 24 }
+          );
+          manual = extra.find(
+            (p) =>
+              String((p.tokens as Record<string, string> | undefined)?.primary ?? "").toLowerCase() ===
+              input.manualPrimary!.toLowerCase()
+          );
+          if (manual) break outer;
+        }
+      }
+    }
     const best = manual ?? (near.length > 0 ? near[hash % near.length] : shortlist[0]);
     const candidates = near.slice(0, 6).map((p) => ({
       palette: { ...(toLegacyPalette(p) as Palette), fits: [] },

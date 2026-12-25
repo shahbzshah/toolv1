@@ -245,6 +245,33 @@ export default function StitchPromptPage() {
   const [paletteCandidates, setPaletteCandidates] = useState<Array<{ palette: Palette; score: number }>>([]);
   const [colorPickerOpen, setColorPickerOpen] = useState(false);
   const [previewPrimary, setPreviewPrimary] = useState<string | null>(null);
+  const [paletteSeed, setPaletteSeed] = useState(0);
+  const [paletteMode, setPaletteMode] = useState<"all" | "dark" | "light">("all");
+  const [generatingColors, setGeneratingColors] = useState(false);
+
+  async function generateMoreColors(mode: "all" | "dark" | "light") {
+    const nextSeed = paletteSeed + 1;
+    setPaletteSeed(nextSeed);
+    setPaletteMode(mode);
+    setGeneratingColors(true);
+    try {
+      const params = new URLSearchParams({ projectId, paletteSeed: String(nextSeed) });
+      if (mode !== "all") params.set("paletteMode", mode);
+      const res = await apiFetch(`/api/stitch-prompt?${params.toString()}`);
+      const data = await res.json();
+      const fresh: Array<{ palette: Palette; score: number }> = Array.isArray(data.paletteCandidates) ? data.paletteCandidates : [];
+      setPaletteCandidates((prev) => {
+        const seen = new Set(prev.map((c) => c.palette.primary.toLowerCase()));
+        const added = fresh.filter((c) => !seen.has(c.palette.primary.toLowerCase()));
+        if (added.length > 0) setPreviewPrimary(added[0].palette.primary);
+        return [...prev, ...added];
+      });
+    } catch {
+      toast("Could not generate more colors — try again.", "error");
+    } finally {
+      setGeneratingColors(false);
+    }
+  }
   // Pilot design direction (sample-derived material theme, chosen by random
   // deal + AI + user memory). Null when the pilot flag is off/legacy prompt.
   const [designTheme, setDesignTheme] = useState<DesignTheme | null>(null);
@@ -2078,6 +2105,24 @@ export default function StitchPromptPage() {
                               </button>
                             );
                           })}
+                        </div>
+                        <div className="mt-4 flex flex-wrap gap-2">
+                          <button type="button" disabled={generatingColors} onClick={() => void generateMoreColors(paletteMode)} className="btn-secondary min-h-[40px] flex-1 px-3 text-xs disabled:opacity-50">
+                            <span className="material-symbols text-[16px]">casino</span>
+                            {generatingColors ? "Generating…" : "Generate more colors"}
+                          </button>
+                          {(["all", "dark", "light"] as const).map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              disabled={generatingColors}
+                              onClick={() => void generateMoreColors(m)}
+                              aria-pressed={paletteMode === m}
+                              className={`min-h-[40px] rounded-lg border px-3 text-xs capitalize ${paletteMode === m ? "border-primary bg-primary/10 text-foreground" : "border-border text-muted-foreground"}`}
+                            >
+                              {m === "all" ? "All" : m === "dark" ? "Dark mode" : "Light mode"}
+                            </button>
+                          ))}
                         </div>
                         <button
                           type="button"
