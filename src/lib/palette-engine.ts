@@ -58,10 +58,48 @@ export function pickPaletteEngine(input: PaletteInput): EngineResult {
         features: input.features,
         anchorRows: ANCHOR_ROWS,
       },
-      { n: 160, top: 1 }
+      { n: 160, top: 12 }
     );
 
-    const best = shortlist[0];
+    // Spread: same-category projects scored the same top anchor and got
+    // the same colour every time. Pick deterministically (project id
+    // hash) among near-best palettes with distinct primaries — stable
+    // per project, varied across projects, quality stays near the top.
+    const hueOf = (hex: string): number => {
+      const m = hex.replace("#", "");
+      if (m.length < 6) return -1;
+      const r = parseInt(m.slice(0, 2), 16) / 255;
+      const g = parseInt(m.slice(2, 4), 16) / 255;
+      const b = parseInt(m.slice(4, 6), 16) / 255;
+      const max = Math.max(r, g, b);
+      const min = Math.min(r, g, b);
+      if (max === min) return -1;
+      const d = max - min;
+      let h = 0;
+      if (max === r) h = ((g - b) / d) % 6;
+      else if (max === g) h = (b - r) / d + 2;
+      else h = (r - g) / d + 4;
+      return (h * 60 + 360) % 360;
+    };
+    const seenHueBuckets = new Set<number>();
+    const distinct = shortlist.filter((p) => {
+      const primary = String(
+        (p.tokens as Record<string, string> | undefined)?.primary ?? ""
+      ).toLowerCase();
+      const hue = hueOf(primary);
+      if (hue < 0) return false;
+      const bucket = Math.floor(hue / 30);
+      if (seenHueBuckets.has(bucket)) return false;
+      seenHueBuckets.add(bucket);
+      return true;
+    });
+    const topScore = distinct[0]?.score ?? 0;
+    const near = distinct.filter((p) => (p.score as number) >= topScore - 4);
+    let hash = 5381;
+    for (let i = 0; i < input.projectId.length; i++) {
+      hash = ((hash << 5) + hash + input.projectId.charCodeAt(i)) >>> 0;
+    }
+    const best = near.length > 0 ? near[hash % near.length] : shortlist[0];
     if (best) {
       const legacy = toLegacyPalette(best) as Palette;
       return {
