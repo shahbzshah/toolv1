@@ -23,6 +23,7 @@ async function gh(
   init?: RequestInit
 ): Promise<unknown> {
   const res = await fetch(`${API}${path}`, {
+    cache: "no-store",
     ...init,
     headers: {
       Accept: "application/vnd.github+json",
