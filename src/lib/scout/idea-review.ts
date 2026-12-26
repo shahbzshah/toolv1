@@ -17,7 +17,7 @@
  * Fails soft: a specialist that errors is reported failed; the panel still
  * returns the rest. Throws only when no specialist answered at all.
  */
-import { chat, parseJsonLoose } from "@/lib/ai";
+import { chat, fallbackTarget, parseJsonLoose, type AiTarget } from "@/lib/ai";
 import { completeAiUsage, estimateTokens, logAiUsage } from "@/lib/usage";
 import { searchWeb } from "./websearch";
 import {
@@ -438,9 +438,12 @@ async function runLens(
 
   try {
     // Per-specialist resilience: one slow/failed call no longer loses the
-    // whole panel — retry once (slightly longer timeout), then report failed.
+    // whole panel — attempt 1 on the resolved model, then one retry on the
+    // fallback target (auto routing / shared key) with a slightly longer
+    // timeout, then report failed.
     let raw = "";
     let lastErr: unknown = null;
+    const alt = await fallbackTarget(ctx.userId).catch(() => null);
     for (let i = 0; i < 2; i++) {
       try {
         const reply = await chat(
@@ -448,7 +451,13 @@ async function runLens(
             { role: "system", content: REVIEW_SYSTEM },
             { role: "user", content: userContent },
           ],
-          { temperature: 0.2, maxTokens: 2000, userId: ctx.userId, timeoutMs: i === 0 ? 38000 : 45000 }
+          {
+            temperature: 0.2,
+            maxTokens: i === 0 ? 2000 : 2400,
+            userId: ctx.userId,
+            timeoutMs: i === 0 ? 38000 : 45000,
+            ...(i === 1 && alt ? { target: alt, model: alt.model } : {}),
+          }
         );
         if (reply && reply.trim()) {
           raw = reply;
@@ -459,7 +468,10 @@ async function runLens(
         lastErr = err;
       }
       if (i === 0) {
-        emit("analysing", "Slow reply — retrying once…");
+        emit(
+          "analysing",
+          alt ? "Slow reply — retrying once on the fallback model…" : "Slow reply — retrying once…"
+        );
         await new Promise((r) => setTimeout(r, 800));
       }
     }
@@ -615,25 +627,33 @@ async function synthesise(
     tokensIn: estimateTokens(LEAD_SYSTEM.length + userContent.length),
   }).catch(() => null);
 
-  const askLead = (maxTokens: number, timeoutMs: number) =>
+  const askLead = (maxTokens: number, timeoutMs: number, fallback?: AiTarget | null) =>
     chat(
       [
         { role: "system", content: LEAD_SYSTEM },
         { role: "user", content: userContent },
       ],
-      { temperature: 0.2, maxTokens, userId: ctx.userId, timeoutMs }
+      {
+        temperature: 0.2,
+        maxTokens,
+        userId: ctx.userId,
+        timeoutMs,
+        ...(fallback ? { target: fallback, model: fallback.model } : {}),
+      }
     );
   try {
     let raw: string;
     try {
       raw = await askLead(2000, 48000);
     } catch (err) {
-      // Empty response / timeout on the first try (reasoning model): retry once.
+      // Empty response / timeout on the first try (reasoning model): retry once
+      // on the fallback target (auto routing / shared key) when there is one.
       console.warn(
         "[review] lead first attempt failed:",
         err instanceof Error ? err.message.slice(0, 140) : err
       );
-      raw = await askLead(2600, 48000);
+      const alt = await fallbackTarget(ctx.userId).catch(() => null);
+      raw = await askLead(2600, 48000, alt);
     }
     await completeAiUsage(attempt, estimateTokens(raw.length));
     const j = parseJsonLoose<Record<string, unknown>>(raw);
@@ -877,13 +897,19 @@ export async function reviseIdeaReview(
     tokensIn: estimateTokens(REVISE_SYSTEM.length + userContent.length),
   }).catch(() => null);
 
-  const ask = (maxTokens: number, timeoutMs: number) =>
+  const ask = (maxTokens: number, timeoutMs: number, fallback?: AiTarget | null) =>
     chat(
       [
         { role: "system", content: REVISE_SYSTEM },
         { role: "user", content: userContent },
       ],
-      { temperature: 0.2, maxTokens, userId: opts.userId, timeoutMs }
+      {
+        temperature: 0.2,
+        maxTokens,
+        userId: opts.userId,
+        timeoutMs,
+        ...(fallback ? { target: fallback, model: fallback.model } : {}),
+      }
     );
 
   let raw: string;
@@ -894,7 +920,9 @@ export async function reviseIdeaReview(
       "[review] revise first attempt failed:",
       err instanceof Error ? err.message.slice(0, 140) : err
     );
-    raw = await ask(2200, 48000);
+    // One retry on the fallback target (auto routing / shared key).
+    const alt = await fallbackTarget(opts.userId).catch(() => null);
+    raw = await ask(2200, 48000, alt);
   }
   await completeAiUsage(attempt, estimateTokens(raw.length));
   const j = parseJsonLoose<Record<string, unknown>>(raw);

@@ -2145,4 +2145,70 @@ research request/title (`Habit Tracking Apps for Busy Parents` → "Busy Parents
 tracking apps"). Regression test R3b added; `research-refine-test` ALL PASS; `npx tsc --noEmit`
 exit 0. Commit: follow-up on top of `1ab2b64`.
 
+---
+
+## FIX-HUNTER-REVIEW-502 (2026-12-26) — review panel 502 loop, fallback, single-flight, clean error card, settings password forms
+
+**Problem**: `POST /api/hunter/opportunities/[id]/review` answered 502 over and over (AI provider
+error path, old `route.ts:224`). The client kept firing panel POSTs (no single-flight lock, double
+clicks + re-renders), the user saw only console errors and no clean UI state, and the Settings
+password inputs sat outside a `<form>` (Chrome "Password field is not contained in a form" DOM
+warning).
+
+**Fix**
+- `src/lib/ai-retry.ts` (new, pure — no runtime imports, unit-testable):
+  - `isRetryableAiError(err)`: transient errors (timeouts, empty/truncated replies, 408/425/429/5xx,
+    network) are retryable; a bad key (401/403), a dead model (404/410), a bad request (400) or
+    missing config (`AIConfigError`) are not.
+  - `pickFallbackTarget({provider, model, sharedKeyOn, hasSharedKey})`: pinned MegahAI model → the
+    auto-routing model `auto`; a workspace/personal OpenAI-compatible endpoint → the shared MegahAI
+    key with `auto` **only while Shared AI key is ON** (a shared key is never used while it is OFF).
+- `src/lib/ai.ts`:
+  - `AIConfigError` now sets `name = "AIConfigError"`; `AiTarget` + `ChatCallOpts.target` let one
+    call skip `resolveAi()` and go to an explicit provider/model; `chatDetailed` uses
+    `opts.target ?? resolveAi(...)`.
+  - `fallbackTarget(userId)` (resolves the one fallback hop), `chatWithFallback(messages, opts)`
+    (chat + one retry on the fallback target, never retrying `AIConfigError`), and
+    `aiErrorRetryable(err)` re-exporting the pure policy.
+- `src/lib/scout/idea-review.ts`: the panel's own retry ladder now retries **on the fallback
+  target** — each specialist's 2nd attempt (still bounded concurrency 3, so the panel stays inside
+  `maxDuration`), the lead synthesis retry (`askLead(2600, 48000, alt)`) and the revise re-plan
+  retry (`ask(2200, 48000, alt)`).
+- `src/app/api/hunter/opportunities/[id]/review/route.ts` + engine twin
+  `src/app/api/engine/items/[id]/review/route.ts`:
+  - Revise path (`answers` → lead re-plan): a provider failure no longer returns a hard 502 when a
+    review is on record — it returns `200 { review: prev, cached: true, revised: false, error:
+    <human reason>, retryable }` so the screen keeps the cached review. Without a cached review the
+    response is `502 { error, retryable }` (the only 502 left).
+  - SSE panel error event now carries `retryable` next to the human reason; the 409 / AI-access
+    gates return `retryable: false`.
+- `src/components/review/useIdeaReview.ts`:
+  - **Single-flight**: an `inFlight` ref drops any run/answer/retry started while one request is
+    open (double click / re-render can never fire two panel POSTs). Exactly three endpoint calls
+    exist (cached GET, panel POST, answers POST) and no timer or loop re-fires a request.
+  - Independent `run`/`answer` failures set `error` + `errorRetryable`; a cached review is always
+    kept on screen (`if (j?.review) setReview(j.review)` before judging the error); `retry()` repeats
+    the last failed action (run or the same answers) once, manually.
+- `src/components/review/TeamReviewPanel.tsx` + both pages (`hunter/opportunities/[id]`,
+  `engine/[id]`): the plain red paragraph became an inline **error card** (`role="alert"`,
+  `data-testid="review-error-card"`): error icon, "The review panel couldn't finish", the human
+  reason, a hint ("Nothing retries on its own…" / "Pressing Retry won't help until that is fixed in
+  Settings → AI"), "Your last review below is unchanged." when a review is cached, and a **manual
+  Retry review** button (disabled while busy).
+- Settings password inputs wrapped in real `<form>`s (submit = the previous button click, Enter now
+  works, `name` + correct `autocomplete`): `AdminSettings.tsx` reset-user-password, `PersonalSettings.tsx`
+  change-email, delete-account confirm, AI key, Stitch key, and the Stitch "Connect Stitch" dialog in
+  `src/app/stitch/[projectId]/[ideaId]/page.tsx`. `ChangePasswordCard.tsx` already used a form.
+- `scripts/review-retry-test.mjs` (new, `npm run test:review`): R1 retryable classification, R2
+  fallback-target selection, R3–R4 AI layer + panel retry wiring, R5–R6 cached-review response +
+  retryable flag (both routes), R7 single-flight / no retry loop, R8 error card + Retry wiring, R9
+  every `type="password"` input inside a `<form>` across all four files.
+
+**Tests**: `npx tsc --noEmit` exit 0; local `next build` succeeded (`BUILD_ID` written); all 32
+`scripts/*-test.mjs` exit 0 (incl. new `review-retry-test` ALL PASS).
+
+**Deploy / live proof**: one commit on `main`; Vercel READY verified, then live test on
+`/hunter/opportunities/cmy3vzwgp00ii1219gdhh1ysv` (review panel run: succeeds or one clean error
+card with manual Retry, cached review stays visible, no 502 spam in the console/network).
+
 

@@ -18,8 +18,19 @@ type EngineItemMeta = { id: string; title: string; url: string; sourceKey: strin
 export default function EngineItemReviewPage({ params }: { params: { id: string } }) {
   usePageTitle("Idea review");
   const endpoint = `/api/engine/items/${params.id}/review`;
-  const { review, reviewing, revising, agents, notice, startedAt, error, run, answer } =
-    useIdeaReview(endpoint);
+  const {
+    review,
+    reviewing,
+    revising,
+    agents,
+    notice,
+    startedAt,
+    error,
+    errorRetryable,
+    run,
+    answer,
+    retry,
+  } = useIdeaReview(endpoint);
   const [item, setItem] = useState<EngineItemMeta | null>(null);
   const autoStarted = useRef(false);
 
@@ -87,8 +98,10 @@ export default function EngineItemReviewPage({ params }: { params: { id: string 
         notice={notice}
         startedAt={startedAt}
         error={error}
+        errorRetryable={errorRetryable}
         onRun={() => void run()}
         onAnswer={(a) => void answer(a)}
+        onRetry={() => retry()}
       />
     </main>
   );

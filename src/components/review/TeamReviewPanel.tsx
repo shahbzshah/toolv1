@@ -81,8 +81,10 @@ export default function TeamReviewPanel({
   notice,
   startedAt,
   error,
+  errorRetryable = true,
   onRun,
   onAnswer,
+  onRetry,
 }: {
   review: IdeaReview | null;
   reviewing: boolean;
@@ -94,9 +96,13 @@ export default function TeamReviewPanel({
   /** Epoch ms when the running review started — drives the elapsed timer. */
   startedAt?: number | null;
   error: string;
+  /** False when a blind retry won't help (auth/model settings, quota). */
+  errorRetryable?: boolean;
   onRun: () => void;
   /** Phase 3: submit answers to the open questions → plan revision. */
   onAnswer?: (answers: IdeaReviewAnswer[]) => void;
+  /** Manual Retry for the error card — repeats the last failed action once. */
+  onRetry?: () => void;
 }) {
   const cites = review?.sources ?? [];
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -165,12 +171,41 @@ export default function TeamReviewPanel({
         </div>
       )}
       {error && (
-        <p
+        <div
           role="alert"
-          className="rounded-md border border-score-low/30 bg-score-low/10 px-3 py-2 text-sm text-score-low"
+          data-testid="review-error-card"
+          className="flex flex-col gap-3 rounded-lg border border-score-low/35 bg-score-low/10 px-4 py-3 sm:flex-row sm:items-start sm:justify-between"
         >
-          {error}
-        </p>
+          <div className="flex min-w-0 items-start gap-2.5">
+            <Icon name="error" className="mt-0.5 shrink-0 text-score-low text-[20px]" />
+            <div className="min-w-0">
+              <p className="text-sm font-medium text-score-low">
+                The review panel couldn&apos;t finish
+              </p>
+              <p className="mt-0.5 text-sm leading-relaxed text-foreground">{error}</p>
+              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                {errorRetryable
+                  ? "Nothing retries on its own — press Retry to send one more run."
+                  : "Pressing Retry won't help until that is fixed in Settings → AI."}
+                {review ? " Your last review below is unchanged." : ""}
+              </p>
+            </div>
+          </div>
+          {onRetry && (
+            <button
+              type="button"
+              onClick={onRetry}
+              disabled={busy}
+              className="btn-secondary inline-flex min-h-[40px] shrink-0 items-center gap-2 self-start"
+            >
+              <Icon
+                name={busy ? "hourglass_top" : "refresh"}
+                className={`text-[16px] ${busy ? "animate-pulse" : ""}`}
+              />
+              {busy ? "Retrying…" : "Retry review"}
+            </button>
+          )}
+        </div>
       )}
 
       {review && (

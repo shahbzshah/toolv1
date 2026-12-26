@@ -1113,8 +1113,10 @@ export default function OpportunityDetailPage({
     notice: reviewNotice,
     startedAt: reviewStartedAt,
     error: reviewError,
+    errorRetryable: reviewErrorRetryable,
     run: runReview,
     answer: answerReview,
+    retry: retryReview,
   } = useIdeaReview(`/api/hunter/opportunities/${params.id}/review`);
   const autoAnalyzed = useRef(false);
   const iconBackfilled = useRef(false);
@@ -1850,8 +1852,10 @@ export default function OpportunityDetailPage({
             notice={reviewNotice}
             startedAt={reviewStartedAt}
             error={reviewError}
+            errorRetryable={reviewErrorRetryable}
             onRun={() => void runReview()}
             onAnswer={(a) => void answerReview(a)}
+            onRetry={() => retryReview()}
           />
         )}
 

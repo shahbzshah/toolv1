@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth";
 import { checkAiAccess } from "@/lib/ai-quota";
-import { aiErrorMessage } from "@/lib/ai";
+import { aiErrorRetryable, aiErrorMessage } from "@/lib/ai";
 import { getEvidencePacket, type EvidencePacket } from "@/lib/hunter/evidence";
 import {
   normalizeAnswers,
@@ -204,12 +204,17 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     const prev = parseReview(row?.content);
     if (!prev) {
       return NextResponse.json(
-        { error: "Run the review panel before answering its questions." },
+        { error: "Run the review panel before answering its questions.", retryable: false },
         { status: 409 }
       );
     }
     const gate = await checkAiAccess(userId);
-    if (!gate.ok) return NextResponse.json({ error: gate.error }, { status: gate.status });
+    if (!gate.ok) {
+      return NextResponse.json(
+        { error: gate.error, retryable: false },
+        { status: gate.status }
+      );
+    }
     const cand = await candidateForOpportunity(opp);
     try {
       const review = await reviseIdeaReview(cand, prev, answers, { userId });
@@ -221,7 +226,21 @@ export async function POST(req: Request, { params }: { params: { id: string } })
       return NextResponse.json({ review, revised: true });
     } catch (err) {
       console.error("[review] revise failed:", err);
-      return NextResponse.json({ error: aiErrorMessage(err) }, { status: 502 });
+      // Never hard-fail when a review is already on record: return the cached
+      // review plus the human reason and a retryable flag, so the page keeps
+      // the review visible and shows one error card with a manual Retry.
+      const reason = aiErrorMessage(err);
+      const retryable = aiErrorRetryable(err);
+      if (prev) {
+        return NextResponse.json({
+          review: prev,
+          cached: true,
+          revised: false,
+          error: reason,
+          retryable,
+        });
+      }
+      return NextResponse.json({ error: reason, retryable }, { status: 502 });
     }
   }
 
@@ -240,7 +259,9 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   }
 
   const gate = await checkAiAccess(userId);
-  if (!gate.ok) return NextResponse.json({ error: gate.error }, { status: gate.status });
+  if (!gate.ok) {
+    return NextResponse.json({ error: gate.error, retryable: false }, { status: gate.status });
+  }
 
   const cand = await candidateForOpportunity(opp);
 
@@ -279,11 +300,12 @@ export async function POST(req: Request, { params }: { params: { id: string } })
         send({ done: true });
       } catch (err) {
         console.error("[review] panel failed:", err);
-        const msg =
-          err instanceof Error && err.message.startsWith("The review panel")
-            ? err.message
-            : aiErrorMessage(err);
-        send({ error: msg });
+        const allMissed =
+          err instanceof Error && err.message.startsWith("The review panel");
+        const msg = allMissed ? (err as Error).message : aiErrorMessage(err);
+        // Human reason + retryable flag: the client shows one error card with
+        // a manual Retry (no automatic retry loop).
+        send({ error: msg, retryable: allMissed ? true : aiErrorRetryable(err) });
         send({ done: true });
       } finally {
         clearInterval(ping);

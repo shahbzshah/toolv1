@@ -3527,39 +3527,43 @@ export default function StitchPromptPage() {
               </li>
               <li>Paste it below — it&apos;s stored encrypted and never shown again.</li>
             </ol>
-            <label className="mt-4 flex flex-col gap-1.5">
-              <span className="label-caps text-muted-foreground">Stitch API key</span>
-              <input
-                type="password"
-                autoComplete="off"
-                value={connectKey}
-                onChange={(e) => setConnectKey(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") void saveStitchKeyAndContinue();
-                }}
-                placeholder="AIza…"
-                aria-label="Stitch API key"
-                className="input-paper"
-              />
-            </label>
-            {connectError && (
-              <p role="alert" className="mt-3 rounded-md border border-score-low/30 bg-score-low/10 px-3 py-2 text-sm text-score-low">
-                {connectError}
-              </p>
-            )}
-            <div className="mt-4 flex flex-wrap justify-end gap-2">
-              <button type="button" onClick={() => setConnectOpen(false)} className="btn-ghost">
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => void saveStitchKeyAndContinue()}
-                disabled={connectBusy || !connectKey.trim()}
-                className="btn-primary"
-              >
-                {connectBusy ? "Connecting…" : "Connect & generate"}
-              </button>
-            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void saveStitchKeyAndContinue();
+              }}
+            >
+              <label className="mt-4 flex flex-col gap-1.5">
+                <span className="label-caps text-muted-foreground">Stitch API key</span>
+                <input
+                  type="password"
+                  name="stitch-api-key"
+                  autoComplete="off"
+                  value={connectKey}
+                  onChange={(e) => setConnectKey(e.target.value)}
+                  placeholder="AIza…"
+                  aria-label="Stitch API key"
+                  className="input-paper"
+                />
+              </label>
+              {connectError && (
+                <p role="alert" className="mt-3 rounded-md border border-score-low/30 bg-score-low/10 px-3 py-2 text-sm text-score-low">
+                  {connectError}
+                </p>
+              )}
+              <div className="mt-4 flex flex-wrap justify-end gap-2">
+                <button type="button" onClick={() => setConnectOpen(false)} className="btn-ghost">
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={connectBusy || !connectKey.trim()}
+                  className="btn-primary"
+                >
+                  {connectBusy ? "Connecting…" : "Connect & generate"}
+                </button>
+              </div>
+            </form>
           </section>
         </div>
       )}

@@ -35,7 +35,8 @@
     "palette:calibrate": "node scripts/calibrate.mjs",
     "postinstall": "prisma generate",
     "test:demand": "node scripts/demand-test.mjs",
-    "test:seo": "node scripts/seo-test.mjs"
+    "test:seo": "node scripts/seo-test.mjs",
+    "test:review": "node scripts/review-retry-test.mjs"
   },
   "dependencies": {
     "@google/stitch-sdk": "^0.3.5",

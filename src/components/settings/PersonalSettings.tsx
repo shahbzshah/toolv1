@@ -227,39 +227,48 @@ function ProfilePanel() {
             <a href={devLink} className="font-medium text-primary underline">Open email-change confirmation link</a>
           </p>
         )}
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <label className="flex flex-col gap-1.5">
-            <span className="label-caps text-muted-foreground">Current password</span>
-            <input
-              type="password"
-              autoComplete="current-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="input-paper"
-            />
-          </label>
-          <label className="flex flex-col gap-1.5">
-            <span className="label-caps text-muted-foreground">New email</span>
-            <input
-              type="email"
-              autoComplete="email"
-              value={newEmail}
-              onChange={(e) => setNewEmail(e.target.value)}
-              placeholder="new@example.com"
-              className="input-paper"
-            />
-          </label>
-        </div>
-        <div>
-          <button
-            type="button"
-            onClick={() => void requestEmailChange()}
-            disabled={changing || !password || !newEmail.trim()}
-            className="btn-secondary min-h-[40px]"
-          >
-            {changing ? "Sending..." : "Send confirmation to new email"}
-          </button>
-        </div>
+        <form
+          className="flex flex-col gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void requestEmailChange();
+          }}
+        >
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="flex flex-col gap-1.5">
+              <span className="label-caps text-muted-foreground">Current password</span>
+              <input
+                type="password"
+                name="current-password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="input-paper"
+              />
+            </label>
+            <label className="flex flex-col gap-1.5">
+              <span className="label-caps text-muted-foreground">New email</span>
+              <input
+                type="email"
+                name="new-email"
+                autoComplete="email"
+                value={newEmail}
+                onChange={(e) => setNewEmail(e.target.value)}
+                placeholder="new@example.com"
+                className="input-paper"
+              />
+            </label>
+          </div>
+          <div>
+            <button
+              type="submit"
+              disabled={changing || !password || !newEmail.trim()}
+              className="btn-secondary min-h-[40px]"
+            >
+              {changing ? "Sending..." : "Send confirmation to new email"}
+            </button>
+          </div>
+        </form>
       </Card>
     </div>
   );
@@ -331,26 +340,34 @@ function SecurityPanel() {
         <p className="text-sm text-muted-foreground">
           Permanently delete your account and all owned projects, ideas, documents, Engine items, and sessions. This cannot be undone.
         </p>
-        <label className="flex max-w-md flex-col gap-1.5">
-          <span className="label-caps text-muted-foreground">Confirm your password</span>
-          <input
-            type="password"
-            autoComplete="current-password"
-            value={deletePassword}
-            onChange={(e) => setDeletePassword(e.target.value)}
-            className="input-paper"
-          />
-        </label>
-        <div>
-          <button
-            type="button"
-            onClick={() => setConfirmDelete(true)}
-            disabled={busy || !deletePassword}
-            className="btn-danger min-h-[40px]"
-          >
-            Delete my account
-          </button>
-        </div>
+        <form
+          className="flex flex-col gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!busy && deletePassword) setConfirmDelete(true);
+          }}
+        >
+          <label className="flex max-w-md flex-col gap-1.5">
+            <span className="label-caps text-muted-foreground">Confirm your password</span>
+            <input
+              type="password"
+              name="confirm-password"
+              autoComplete="current-password"
+              value={deletePassword}
+              onChange={(e) => setDeletePassword(e.target.value)}
+              className="input-paper"
+            />
+          </label>
+          <div>
+            <button
+              type="submit"
+              disabled={busy || !deletePassword}
+              className="btn-danger min-h-[40px]"
+            >
+              Delete my account
+            </button>
+          </div>
+        </form>
       </Card>
       {confirmDelete && (
         <ConfirmDialog
@@ -534,6 +551,13 @@ function AiPanel() {
             ? "Shared AI key is ON — every AI call uses the workspace's provider (the shared MegahAI key, or the OpenAI-compatible endpoint an admin saved in Settings → System vault). Personal keys are paused; an admin can change this in Settings → System vault."
             : "Shared AI key is OFF — AI calls (Refine chat, Docs, Design) run on your own key. Save one below, or an admin can turn the shared key on in Settings → System vault."}
         </div>
+        <form
+          className="flex flex-col gap-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void save();
+          }}
+        >
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2" role="group" aria-label="AI provider">
           {providerBtn("megahai", "Shared app key (MegahAI)", "Uses the workspace's shared key — needs Shared AI key ON.")}
           {providerBtn("openai", "OpenAI-compatible (own key)", "Your endpoint, your bill, no shared cap. Used while Shared AI key is OFF; for every account, set a workspace endpoint in Settings → System vault.")}
@@ -546,7 +570,7 @@ function AiPanel() {
             </label>
             <label className="flex flex-col gap-1.5">
               <span className="label-caps text-muted-foreground">API key</span>
-              <input type="password" autoComplete="off" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={hasKey ? "Saved - paste a new key to replace it" : "sk-..."} className="input-paper" />
+              <input type="password" name="ai-api-key" autoComplete="off" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={hasKey ? "Saved - paste a new key to replace it" : "sk-..."} className="input-paper" />
             </label>
             <label className="flex flex-col gap-1.5">
               <span className="label-caps text-muted-foreground">Model</span>
@@ -575,10 +599,11 @@ function AiPanel() {
           </>
         )}
         <div>
-          <button type="button" onClick={() => void save()} disabled={saving} className="btn-primary min-h-[44px]">
+          <button type="submit" disabled={saving} className="btn-primary min-h-[44px]">
             {saving ? "Saving..." : "Save AI settings"}
           </button>
         </div>
+        </form>
       </Card>
       {confirmRemove && (
         <ConfirmDialog
@@ -732,34 +757,43 @@ function IntegrationsPanel() {
           )}
         </div>
         {stitchNotice && <Notice notice={stitchNotice} />}
-        <label className="flex flex-col gap-1.5">
-          <span className="label-caps text-muted-foreground">Your Stitch API key</span>
-          <input
-            type="password"
-            autoComplete="off"
-            value={stitchKeyInput}
-            onChange={(e) => setStitchKeyInput(e.target.value)}
-            placeholder={stitchSource === "yours" ? "Saved - paste a new key to replace it" : "AIza..."}
-            className="input-paper max-w-lg"
-          />
-          <span className="text-xs text-muted-foreground">
-            Create one in{" "}
-            <a href="https://stitch.withgoogle.com/settings" target="_blank" rel="noopener noreferrer" className="font-medium text-primary hover:text-primary-hover">
-              Stitch Settings - API keys
-            </a>
-            . Stored encrypted, never shown again.
-          </span>
-        </label>
-        <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={() => void saveStitchKey()} disabled={stitchBusy || !stitchKeyInput.trim()} className="btn-primary">
-            {stitchBusy ? "Connecting..." : "Connect Stitch"}
-          </button>
-          {stitchSource === "yours" && (
-            <button type="button" onClick={() => void removeStitchKey()} disabled={stitchBusy} className="btn-ghost text-score-low">
-              Remove my key
+        <form
+          className="flex flex-col gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void saveStitchKey();
+          }}
+        >
+          <label className="flex flex-col gap-1.5">
+            <span className="label-caps text-muted-foreground">Your Stitch API key</span>
+            <input
+              type="password"
+              name="stitch-api-key"
+              autoComplete="off"
+              value={stitchKeyInput}
+              onChange={(e) => setStitchKeyInput(e.target.value)}
+              placeholder={stitchSource === "yours" ? "Saved - paste a new key to replace it" : "AIza..."}
+              className="input-paper max-w-lg"
+            />
+            <span className="text-xs text-muted-foreground">
+              Create one in{" "}
+              <a href="https://stitch.withgoogle.com/settings" target="_blank" rel="noopener noreferrer" className="font-medium text-primary hover:text-primary-hover">
+                Stitch Settings - API keys
+              </a>
+              . Stored encrypted, never shown again.
+            </span>
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <button type="submit" disabled={stitchBusy || !stitchKeyInput.trim()} className="btn-primary">
+              {stitchBusy ? "Connecting..." : "Connect Stitch"}
             </button>
-          )}
-        </div>
+            {stitchSource === "yours" && (
+              <button type="button" onClick={() => void removeStitchKey()} disabled={stitchBusy} className="btn-ghost text-score-low">
+                Remove my key
+              </button>
+            )}
+          </div>
+        </form>
       </Card>
 
       <Card className="flex flex-col gap-3">

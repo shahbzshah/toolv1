@@ -7,6 +7,7 @@
  */
 
 import type { WorkspaceCompatConfig } from "@/lib/user-ai";
+import { isRetryableAiError, pickFallbackTarget } from "@/lib/ai-retry";
 
 const MEGAHAI_BASE_URL =
   process.env.MEGAHAI_BASE_URL || "https://api.megahent.cv/v1";
@@ -175,7 +176,59 @@ export type ChatMessage = {
   content: string | ChatContentPart[];
 };
 
-export class AIConfigError extends Error {}
+export class AIConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AIConfigError";
+  }
+}
+
+/**
+ * Resolved provider target for one retry — skips resolveAi() so a fallback
+ * call can go to a different provider/model than the first attempt.
+ */
+export type AiTarget = {
+  provider: ResolvedAi["provider"];
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+};
+
+/**
+ * Where a failed call should retry (one hop): the pinned MegahAI model falls
+ * back to auto routing, and a failing OpenAI-compatible endpoint falls back to
+ * the shared MegahAI key while Shared AI key is ON. Returns null when there is
+ * no distinct fallback — the original error then stands.
+ */
+export async function fallbackTarget(userId?: string | null): Promise<AiTarget | null> {
+  let current: ResolvedAi;
+  try {
+    current = await resolveAi(userId);
+  } catch {
+    return null;
+  }
+  let sharedKeyOn = false;
+  let sharedKey: string | null = null;
+  if (current.provider === "openai") {
+    try {
+      const { getSetting, getSharedKeyMode } = await import("@/lib/settings");
+      sharedKeyOn = (await getSharedKeyMode()) === "on";
+      if (sharedKeyOn) sharedKey = await getSetting("MEGAHAI_API_KEY");
+    } catch {
+      /* settings unreadable → no fallback */
+    }
+  }
+  const pick = pickFallbackTarget({
+    provider: current.provider,
+    model: current.model,
+    sharedKeyOn,
+    hasSharedKey: !!sharedKey,
+  });
+  if (!pick) return null;
+  const apiKey = current.provider === "megahai" ? current.apiKey : (sharedKey ?? "");
+  if (!apiKey) return null;
+  return { provider: pick.provider, baseUrl: MEGAHAI_BASE_URL, apiKey, model: pick.model };
+}
 
 /**
  * Turn a chat() failure into a short, user-facing diagnosis. The MegahAI
@@ -260,6 +313,11 @@ export type ChatCallOpts = {
   timeoutMs?: number;
   /** Signed-in user whose BYOK OpenAI-compatible config should be used. */
   userId?: string | null;
+  /**
+   * Explicit provider target for a retry — skips resolveAi() so a fallback
+   * call can go to a different provider/model than the first attempt.
+   */
+  target?: AiTarget;
 };
 
 /**
@@ -273,7 +331,7 @@ export async function chatDetailed(
   messages: ChatMessage[],
   opts: ChatCallOpts = {}
 ): Promise<ChatResult> {
-  const resolved = await resolveAi(opts.userId);
+  const resolved = opts.target ?? (await resolveAi(opts.userId));
   const mdl = opts.model ?? resolved.model;
   const startedAt = Date.now();
 
@@ -349,6 +407,35 @@ export async function chat(
     throw new Error(`${r.provider} API returned an empty response.`);
   }
   throw new Error("openai API returned an empty response.");
+}
+
+/**
+ * chat() with one fallback retry. The first call runs on the resolved
+ * provider/model; if it fails (timeout, empty reply, 429/5xx) one more call
+ * goes to the fallback target — auto routing when a specific MegahAI model is
+ * pinned, or the shared MegahAI key for a failing OpenAI-compatible endpoint.
+ * AIConfigError is never retried (a retry cannot fix a missing key/config).
+ */
+export async function chatWithFallback(
+  messages: ChatMessage[],
+  opts: ChatCallOpts = {}
+): Promise<string> {
+  try {
+    return await chat(messages, opts);
+  } catch (err) {
+    if (err instanceof AIConfigError) throw err;
+    const alt = await fallbackTarget(opts.userId).catch(() => null);
+    if (!alt) throw err;
+    console.warn(
+      `[ai] first attempt failed (${err instanceof Error ? err.message.slice(0, 160) : err}) — retrying once on ${alt.provider}/${alt.model}`
+    );
+    return chat(messages, { ...opts, target: alt, model: alt.model });
+  }
+}
+
+/** True when a failed AI call is worth a manual Retry (see ai-retry.ts). */
+export function aiErrorRetryable(err: unknown): boolean {
+  return isRetryableAiError(err);
 }
 
 /**

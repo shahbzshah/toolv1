@@ -252,17 +252,34 @@ function UsersPanel({
       <Card className="flex flex-col gap-3">
         <h2 className="font-serif text-lg font-medium">Reset user password</h2>
         <p className="text-sm text-muted-foreground">Admin only. No email needed if someone is locked out.</p>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <select value={resetEmail} onChange={(e) => setResetEmail(e.target.value)} className="input-paper min-h-[40px]" aria-label="Select user">
-            <option value="">Select user...</option>
-            {data.users.map((u) => <option key={u.id} value={u.email}>{u.email}{u.isAdmin ? " (admin)" : ""}</option>)}
-          </select>
-          <input type="password" autoComplete="new-password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="New password (min 10 chars)" className="input-paper min-h-[40px]" />
-        </div>
-        <div className="flex items-center gap-3">
-          <button type="button" onClick={() => void resetPassword()} disabled={resetting} className="btn-primary min-h-[40px]">{resetting ? "Resetting..." : "Reset password"}</button>
-          {resetStatus && <span className="text-sm text-muted-foreground" role="status">{resetStatus}</span>}
-        </div>
+        <form
+          className="flex flex-col gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void resetPassword();
+          }}
+        >
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <select value={resetEmail} onChange={(e) => setResetEmail(e.target.value)} className="input-paper min-h-[40px]" aria-label="Select user">
+              <option value="">Select user...</option>
+              {data.users.map((u) => <option key={u.id} value={u.email}>{u.email}{u.isAdmin ? " (admin)" : ""}</option>)}
+            </select>
+            <input
+              type="password"
+              name="new-password"
+              autoComplete="new-password"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              placeholder="New password (min 10 chars)"
+              aria-label="New password"
+              className="input-paper min-h-[40px]"
+            />
+          </div>
+          <div className="flex items-center gap-3">
+            <button type="submit" disabled={resetting} className="btn-primary min-h-[40px]">{resetting ? "Resetting..." : "Reset password"}</button>
+            {resetStatus && <span className="text-sm text-muted-foreground" role="status">{resetStatus}</span>}
+          </div>
+        </form>
       </Card>
 
       {confirmDeleteUser && (
