@@ -312,7 +312,7 @@ export async function pushPackToGitHub(opts: {
         baseTreeSha = commit.tree?.sha ?? null;
       }
     } catch (err) {
-      if (!(err instanceof GitHubError) || err.status !== 404) throw err;
+      if (!(err instanceof GitHubError) || (err.status !== 404 && err.status !== 409)) throw err;
       // Empty repo (no commits yet) — the tree below is built from scratch.
       headSha = null;
       baseTreeSha = null;
