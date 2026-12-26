@@ -284,7 +284,7 @@ export async function pushPackToGitHub(opts: {
         name: repo,
         private: isPrivate,
         description: description ?? "",
-        auto_init: false,
+        auto_init: true,
       }),
     })) as { default_branch?: string; full_name?: string; html_url?: string };
     defaultBranch = createdRepo.default_branch ?? "main";
@@ -294,7 +294,10 @@ export async function pushPackToGitHub(opts: {
   }
 
   // Current HEAD of the default branch, if the repo has any commit yet.
-  if (!created) {
+  // (Also for a just-created repo: auto_init seeds an initial commit,
+  // because the Git Data API refuses blobs/trees in a truly empty repo
+  // with 409 "Git Repository is empty".)
+  {
     try {
       const ref = (await gh(
         token,
@@ -313,6 +316,30 @@ export async function pushPackToGitHub(opts: {
       // Empty repo (no commits yet) — the tree below is built from scratch.
       headSha = null;
       baseTreeSha = null;
+    }
+  }
+
+  if (!headSha) {
+    // Existing empty repo (created before auto_init): seed one file via
+    // the Contents API, which works on empty repos, then read HEAD again.
+    await gh(token, `/repos/${owner}/${repo}/contents/README.md`, {
+      method: "PUT",
+      body: JSON.stringify({
+        message: "Initial commit",
+        content: Buffer.from("# " + repo + "\n").toString("base64"),
+      }),
+    });
+    const ref = (await gh(
+      token,
+      `/repos/${owner}/${repo}/git/ref/heads/${defaultBranch}`
+    )) as { object?: { sha?: string } };
+    headSha = ref.object?.sha ?? null;
+    if (headSha) {
+      const commit = (await gh(
+        token,
+        `/repos/${owner}/${repo}/git/commits/${headSha}`
+      )) as { tree?: { sha?: string } };
+      baseTreeSha = commit.tree?.sha ?? null;
     }
   }
 
@@ -368,6 +395,14 @@ export async function pushPackToGitHub(opts: {
         sha: commit.sha,
       }),
     });
+  }
+
+  const verify = (await gh(
+    token,
+    `/repos/${owner}/${repo}/git/ref/heads/${defaultBranch}`
+  )) as { object?: { sha?: string } };
+  if (verify.object?.sha !== commit.sha) {
+    throw new GitHubError("Push did not land on GitHub (ref mismatch).", 502);
   }
 
   return {
