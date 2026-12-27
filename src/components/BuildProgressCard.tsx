@@ -107,6 +107,33 @@ export default function BuildProgressCard({
         </div>
       </div>
 
+      {data?.pr && (
+        <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+          <span
+            className={`pill ${
+              data.pr.state === "open"
+                ? "bg-score-medium/15 text-score-medium"
+                : data.pr.state === "merged"
+                  ? "bg-score-high/15 text-score-high"
+                  : "bg-muted text-muted-foreground"
+            }`}
+          >
+            PR #{data.pr.number} {data.pr.state}
+          </span>
+          {data.pr.state === "open" && (
+            <span className="text-muted-foreground">review &amp; merge on GitHub</span>
+          )}
+          <a
+            href={data.pr.url}
+            target="_blank"
+            rel="noreferrer"
+            className="font-mono text-[11px] text-primary hover:underline"
+          >
+            Open pull request
+          </a>
+        </div>
+      )}
+
       {loading && !data ? (
         <p className="mt-3 text-xs text-muted-foreground" role="status">
           Reading build progress from your GitHub repo…

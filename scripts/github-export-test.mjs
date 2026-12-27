@@ -22,7 +22,9 @@ check(
   gh.includes("gh(token, `/repos/${owner}/${repo}`)") &&
     /status !== 404\) throw err/.test(gh) &&
     gh.includes("gh(token, \"/user/repos\"") &&
-    gh.includes("git/refs/heads/${defaultBranch}") &&
+    // repo-import T5 moved the ref move into the shared commitFilesToRef helper
+    // (one push implementation for the default branch AND PR branches).
+    gh.includes("git/refs/heads/${branch}") &&
     gh.includes("repoFullName")
 );
 check(

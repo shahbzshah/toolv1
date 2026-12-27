@@ -6,6 +6,7 @@ import {
   GitHubError,
   getGitHubFile,
   getLatestGitHubCommit,
+  getPullRequest,
 } from "@/lib/github";
 import {
   readBuildProgressCache,
@@ -44,6 +45,9 @@ export async function GET(
       repoFullName: true,
       repoUrl: true,
       repoPushedAt: true,
+      lastPrNumber: true,
+      lastPrUrl: true,
+      lastPrBranch: true,
     },
   });
   if (!project) {
@@ -58,6 +62,16 @@ export async function GET(
     repoUrl: project.repoUrl,
     repoPushedAt: project.repoPushedAt?.toISOString() ?? null,
   };
+  // Last PR opened for an imported repo (default push flow never sets one).
+  const prMeta =
+    project.lastPrNumber && project.lastPrUrl
+      ? {
+          number: project.lastPrNumber,
+          url: project.lastPrUrl,
+          state: "open" as "open" | "merged" | "closed",
+          branch: project.lastPrBranch ?? null,
+        }
+      : null;
   const force = new URL(req.url).searchParams.get("force") === "1";
 
   // Disconnect must be visible immediately (never mask it behind a cache hit).
@@ -67,6 +81,7 @@ export async function GET(
       linked: true,
       ok: false,
       ...repoMeta,
+      pr: prMeta,
       needsReconnect: true,
       error:
         "GitHub is not connected for your account — reconnect GitHub to see build progress.",
@@ -79,17 +94,23 @@ export async function GET(
       return NextResponse.json({
         ...cached,
         ...repoMeta,
+        pr: cached.pr ?? prMeta,
         cached: true,
       });
     }
   }
 
   try {
-    const [tasksDoc, tasksRoot, reports, latestCommit] = await Promise.all([
+    const [tasksDoc, tasksRoot, reports, latestCommit, prLive] = await Promise.all([
       getGitHubFile(connection.token, project.repoFullName, "docs/TASKS.md"),
       getGitHubFile(connection.token, project.repoFullName, "TASKS.md"),
       getGitHubFile(connection.token, project.repoFullName, "REPORTS.md"),
       getLatestGitHubCommit(connection.token, project.repoFullName),
+      // PR state on refresh: open / merged / closed (fail-soft — the card
+      // still renders with the last known state).
+      project.lastPrNumber
+        ? getPullRequest(connection.token, project.repoFullName, project.lastPrNumber).catch(() => null)
+        : Promise.resolve(null),
     ]);
     const summary = summarizeBuildProgress({
       tasksMarkdown: tasksDoc ?? tasksRoot,
@@ -99,6 +120,7 @@ export async function GET(
     const payload: BuildProgressPayload = {
       ...summary,
       ...repoMeta,
+      pr: prMeta ? { ...prMeta, state: prLive?.state ?? "open" } : null,
       ok: true,
       error: null,
       cachedAt: new Date().toISOString(),
@@ -144,6 +166,7 @@ export async function GET(
         waiting: true,
       }),
       ...repoMeta,
+      pr: prMeta,
       ok: false,
       needsReconnect,
       error: message,

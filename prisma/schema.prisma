@@ -213,6 +213,11 @@ model Project {
   /// repo (stack, folders, docs, tasks, commits, facts). Secrets are redacted
   /// before this is written (src/lib/repo-snapshot.ts).
   importBrief   String?  @db.Text
+  /// Last pull request opened for an imported repo (docs + redevelop plan).
+  /// The PR is the review surface — nothing is ever pushed to the default branch.
+  lastPrUrl     String?
+  lastPrNumber  Int?
+  lastPrBranch  String?
   notes        String?        @db.Text
   decisions    String?        // JSON array of applied refine decisions — persists the decisions log
   coverageOverrides String?   // JSON object { "<versionKey>": { "<feature>": boolean } } — Stitch coverage audit ticks

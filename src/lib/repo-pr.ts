@@ -1,0 +1,188 @@
+/**
+ * Pull-request export for imported repos (BUILD-PLAN-CLINE-REPO-IMPORT Task 5).
+ *
+ * Pure builders: the branch name, the redevelop TASKS merge (existing checked
+ * work is never lost), the REPORTS append, the PR body and the duplicate-PR
+ * decision. The route + GitHub layer do the network calls.
+ */
+
+export const PR_TITLE = "TheTool: documentation + redevelop plan";
+
+/** `thetool/docs-<yyyymmdd-hhmm>` (UTC) — one branch per export. */
+export function prBranchName(now: Date = new Date()): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `thetool/docs-${now.getUTCFullYear()}${p(now.getUTCMonth() + 1)}${p(now.getUTCDate())}-${p(
+    now.getUTCHours()
+  )}${p(now.getUTCMinutes())}`;
+}
+
+export type PrAction =
+  | { action: "update"; branch: string; prNumber: number; prUrl: string | null }
+  | { action: "create"; branch: string };
+
+/**
+ * Duplicate-PR guard: an OPEN PR for this project keeps its branch (the new
+ * commit is pushed on top of it); a merged/closed PR (or none) starts a fresh
+ * branch so nothing is force-pushed over reviewed history.
+ */
+export function planPrAction(args: {
+  lastPrNumber: number | null | undefined;
+  lastPrUrl: string | null | undefined;
+  lastPrBranch: string | null | undefined;
+  lastPrState: "open" | "merged" | "closed" | null | undefined;
+  now?: Date;
+}): PrAction {
+  if (args.lastPrNumber && args.lastPrBranch && args.lastPrState === "open") {
+    return {
+      action: "update",
+      branch: args.lastPrBranch,
+      prNumber: args.lastPrNumber,
+      prUrl: args.lastPrUrl ?? null,
+    };
+  }
+  return { action: "create", branch: prBranchName(args.now ?? new Date()) };
+}
+
+/** Phase headings: "## Phase 3 — ..." plus checkbox task counts. */
+export function readTasksProgress(tasksMd: string | null | undefined): {
+  maxPhase: number;
+  tasksDone: number;
+  tasksTotal: number;
+} {
+  let maxPhase = 0;
+  let tasksDone = 0;
+  let tasksTotal = 0;
+  for (const raw of String(tasksMd ?? "").split(/\r?\n/)) {
+    const line = raw.trim();
+    const heading = line.match(/^#{1,6}\s+phase\s+(\d+)\b/i);
+    if (heading) {
+      const n = Number(heading[1]);
+      if (Number.isFinite(n) && n > maxPhase) maxPhase = n;
+      continue;
+    }
+    const box = line.match(/^[-*+]\s+\[( |x|X)\]\s*\S/);
+    if (box) {
+      tasksTotal += 1;
+      if (box[1].toLowerCase() === "x") tasksDone += 1;
+    }
+  }
+  return { maxPhase, tasksDone, tasksTotal };
+}
+
+export type RedevelopMerge = {
+  merged: string | null;
+  newPhase: number | null;
+  newTasks: string[];
+};
+
+/**
+ * Append the new scope (the features agreed in Refine) as the NEXT phase of an
+ * existing TASKS.md. The existing text is kept verbatim — every checked box
+ * stays checked — and the new phase continues the numbering.
+ */
+export function appendRedevelopPhases(args: {
+  repoTasks: string | null | undefined;
+  features: string[];
+  date: string;
+}): RedevelopMerge {
+  const existing = String(args.repoTasks ?? "").trim();
+  const features = (args.features ?? []).map((f) => String(f ?? "").trim()).filter(Boolean);
+  if (features.length === 0) return { merged: existing || null, newPhase: null, newTasks: [] };
+
+  const progress = readTasksProgress(existing);
+  const phase = progress.maxPhase + 1;
+  const tasks = [
+    ...features.map((f) => `Implement: ${f}`),
+    "Add tests covering the new scope",
+    "Update docs/ to match the code changed",
+    "Commit, push to this branch, and append a REPORTS.md entry",
+  ];
+  const block = [
+    `## Phase ${phase} — Redevelop: new scope from Refine (TheTool, ${args.date})`,
+    "",
+    ...tasks.map((t) => `- [ ] ${t}`),
+  ].join("\n");
+  const header = existing ? "" : `# TASKS — redevelop plan (from TheTool, ${args.date})\n\n`;
+  const preamble = existing
+    ? ""
+    : "The existing repo had no TASKS.md — the phases below come from TheTool's redevelop plan.\n\n";
+  const merged = `${header}${preamble}${existing ? `${existing}\n\n---\n\n` : ""}${block}\n`;
+  return { merged, newPhase: phase, newTasks: tasks };
+}
+
+/** Append-only REPORTS.md: one new entry below everything that already exists. */
+export function appendReportsEntry(existing: string | null | undefined, entry: string): string {
+  const base = String(existing ?? "").trimEnd();
+  const add = String(entry ?? "").trim();
+  if (!base) return `${add}\n`;
+  if (!add) return `${base}\n`;
+  return `${base}\n\n---\n\n${add}\n`;
+}
+
+/** The REPORTS.md entry this PR adds. */
+export function buildPrReportEntry(args: {
+  ideaTitle: string;
+  branch: string;
+  date: string;
+  docsCount: number;
+  newTasks: number;
+  existingDone: number;
+  existingTotal: number;
+}): string {
+  return [
+    `## TheTool: documentation + redevelop plan (${args.date})`,
+    "",
+    `- Branch: \`${args.branch}\``,
+    `- Docs for review: ${args.docsCount}`,
+    `- Existing tasks in this repo: ${args.existingDone}/${args.existingTotal} checked (unchanged)`,
+    `- New redevelop tasks appended: ${args.newTasks}`,
+    `- Generated by TheTool for "${args.ideaTitle}" — reverse-engineered from this repo, review before merging.`,
+  ].join("\n");
+}
+
+/** The pull-request description. */
+export function buildPrBody(args: {
+  repoFullName: string;
+  baseBranch: string;
+  branch: string;
+  docsCount: number;
+  filesAdded: number | null;
+  filesUpdated: number | null;
+  existingDone: number;
+  existingTotal: number;
+  newTasks: number;
+  newPhase: number | null;
+  startHerePath: string;
+}): string {
+  const filesLine =
+    args.filesAdded != null && args.filesUpdated != null
+      ? `- ${args.filesAdded} new file(s), ${args.filesUpdated} existing file(s) updated`
+      : `- ${args.docsCount} document(s) in \`docs/\``;
+  return [
+    `## What this is`,
+    "",
+    `TheTool generated the documentation pack for \`${args.repoFullName}\` from the code that already exists (reverse-engineered — verify before trusting) and appended a redevelop plan for the new scope agreed in Refine.`,
+    "",
+    `## How to use it`,
+    "",
+    `1. Read \`${args.startHerePath}\` first — it orders the documents and the phases.`,
+    `2. Work one phase at a time from \`docs/TASKS.md\` (the existing checked tasks are kept; new phases continue the numbering).`,
+    `3. Append a \`REPORTS.md\` entry after each phase and push to this branch.`,
+    "",
+    `## What's in this PR`,
+    "",
+    filesLine,
+    args.newTasks > 0
+      ? `- \`docs/TASKS.md\` — existing tasks untouched (${args.existingDone}/${args.existingTotal} checked), ${args.newTasks} new task(s) appended as phase ${args.newPhase ?? "?"}`
+      : `- \`docs/TASKS.md\` — existing tasks untouched (${args.existingDone}/${args.existingTotal} checked); no new scope yet`,
+    `- \`REPORTS.md\` — one new entry appended (existing entries kept)`,
+    `- \`${args.startHerePath}\` — the read order for the builder agent`,
+    "",
+    `## Task counts`,
+    "",
+    `- Existing tasks in this repo: ${args.existingDone}/${args.existingTotal} checked`,
+    `- New redevelop tasks: ${args.newTasks}`,
+    "",
+    `> Nothing on \`${args.baseBranch}\` was changed — this PR (\`${args.branch}\`) is the only review surface. Merge it to accept the docs and the plan.`,
+  ].join("\n");
+}

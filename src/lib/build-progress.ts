@@ -21,12 +21,21 @@ export type BuildProgressLatestReport = {
   status: string | null;
 };
 
+/** Last pull request opened for an imported repo (PR export, Task 5). */
+export type BuildProgressPullRequest = {
+  number: number;
+  url: string;
+  state: "open" | "merged" | "closed";
+  branch: string | null;
+};
+
 export type BuildProgressPayload = {
   linked: boolean;
   ok: boolean;
   repoFullName?: string | null;
   repoUrl?: string | null;
   repoPushedAt?: string | null;
+  pr?: BuildProgressPullRequest | null;
   progressPct?: number;
   tasksDone?: number;
   tasksTotal?: number;

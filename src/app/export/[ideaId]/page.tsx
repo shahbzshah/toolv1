@@ -460,6 +460,20 @@ export default function ExportPage() {
     created: boolean;
   } | null>(null);
   const [ghNotice, setGhNotice] = useState<string | null>(null);
+  // Imported GitHub repo: export goes out as a PULL REQUEST only (Task 5).
+  const [importedRepo, setImportedRepo] = useState(false);
+  const [ghPrBusy, setGhPrBusy] = useState(false);
+  const [ghPr, setGhPr] = useState<{
+    number: number;
+    url: string;
+    state: string;
+    created: boolean;
+    branch: string;
+    base: string;
+    added: number | null;
+    updated: number | null;
+    newTasks: number;
+  } | null>(null);
   // showDirectoryPicker (File System Access) only exists in desktop
   // Chrome/Edge — Firefox, Safari and phone browsers don't have it, so the
   // Save to folder button is hidden there instead of failing on tap.
@@ -539,10 +553,12 @@ export default function ExportPage() {
               project?: {
                 shippedAt?: string | null;
                 repoFullName?: string | null;
+                importedAt?: string | null;
               };
             } | null) => {
               if (d?.project) {
                 setShippedAt(d.project.shippedAt ?? null);
+                setImportedRepo(!!d.project.importedAt);
                 const existingRepo = d.project.repoFullName?.split("/").pop();
                 if (existingRepo) setGhRepo(existingRepo);
               }
@@ -640,6 +656,49 @@ export default function ExportPage() {
       setGhError(err instanceof Error ? err.message : "GitHub push failed.");
     } finally {
       setGhPushing(false);
+    }
+  }
+
+  async function pushPullRequest() {
+    if (!idea) return;
+    setGhPrBusy(true);
+    setGhError(null);
+    setGhPr(null);
+    try {
+      const res = await apiFetch("/api/github/repos/pr", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ideaId, tool: selected }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        pr?: {
+          number: number;
+          url: string;
+          state: string;
+          created: boolean;
+          branch: string;
+          base: string;
+        };
+        files?: { added?: number | null; updated?: number | null };
+        tasks?: { newTasks?: number };
+        error?: string;
+      };
+      if (!res.ok || !data?.pr) throw new Error(data.error || "Pull request export failed.");
+      setGhPr({
+        number: data.pr.number,
+        url: data.pr.url,
+        state: data.pr.state,
+        created: data.pr.created,
+        branch: data.pr.branch,
+        base: data.pr.base,
+        added: data.files?.added ?? null,
+        updated: data.files?.updated ?? null,
+        newTasks: data.tasks?.newTasks ?? 0,
+      });
+    } catch (err) {
+      setGhError(err instanceof Error ? err.message : "Pull request export failed.");
+    } finally {
+      setGhPrBusy(false);
     }
   }
 
@@ -1272,6 +1331,68 @@ export default function ExportPage() {
                 <span className="material-symbols text-[20px]">link</span>
                 Reconnect GitHub
               </button>
+            ) : importedRepo ? (
+              <div className="space-y-3">
+                <p className="text-sm leading-relaxed text-muted-foreground">
+                  This project was imported from an existing repo, so changes go out as a{" "}
+                  <strong className="font-medium text-foreground">pull request</strong> on a branch
+                  (<span className="font-mono text-xs">thetool/docs-…</span>). Your default branch is
+                  never touched — review the diff and merge on GitHub when you&apos;re happy.
+                </p>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  The PR adds <span className="font-mono">docs/</span>,{" "}
+                  <span className="font-mono">START_HERE.md</span>, one appended{" "}
+                  <span className="font-mono">REPORTS.md</span> entry, and{" "}
+                  <span className="font-mono">docs/TASKS.md</span> with your existing checked tasks
+                  kept and the new scope appended as the next phase.
+                </p>
+                <button
+                  onClick={() => void pushPullRequest()}
+                  disabled={ghPrBusy || docCount === 0}
+                  className="btn-primary min-h-[48px]"
+                >
+                  <span className="material-symbols text-[20px]">merge</span>
+                  {ghPrBusy ? "Opening pull request…" : "Export as Pull Request"}
+                </button>
+                {docCount === 0 && (
+                  <p className="text-xs text-muted-foreground">
+                    Generate the docs first (Docs page) — the PR carries the pack.
+                  </p>
+                )}
+                {ghPr && (
+                  <div className="space-y-2 rounded-md border border-score-high/30 bg-score-high/10 px-3 py-3">
+                    <p className="flex flex-wrap items-center gap-1.5 text-sm text-score-high">
+                      <span className="material-symbols text-[18px]">check_circle</span>
+                      <span>
+                        PR #{ghPr.number} {ghPr.created ? "opened" : "updated"} on{" "}
+                        <span className="font-mono text-xs">{ghPr.branch}</span>
+                        {ghPr.newTasks > 0 ? ` · ${ghPr.newTasks} new task(s) appended` : ""}
+                        {ghPr.added != null && ghPr.updated != null
+                          ? ` · ${ghPr.added} new / ${ghPr.updated} updated file(s)`
+                          : ""}
+                      </span>
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      Base branch <span className="font-mono">{ghPr.base}</span> is untouched until
+                      you merge.
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <a
+                        href={ghPr.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="btn-secondary inline-flex min-h-[38px] items-center"
+                      >
+                        <span className="material-symbols text-[18px]">open_in_new</span>
+                        Review pull request
+                      </a>
+                      <span className="truncate font-mono text-[11px] text-muted-foreground">
+                        {ghPr.url}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
             ) : (
               <div className="space-y-3">
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-end">

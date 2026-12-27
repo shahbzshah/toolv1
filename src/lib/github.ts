@@ -462,14 +462,52 @@ export async function pushPackToGitHub(opts: {
     }
   }
 
+  const commitSha = await commitFilesToRef({
+    token,
+    repoFullName,
+    branch: defaultBranch,
+    files,
+    message: created
+      ? "Initial commit: export pack from TheTool"
+      : "Update export pack from TheTool",
+    headSha,
+    baseTreeSha,
+  });
+
+  return {
+    repoUrl,
+    repoFullName,
+    commitSha,
+    branch: defaultBranch,
+    filesPushed: paths.length,
+    created,
+  };
+}
+
+/**
+ * The shared Git Data write path (blobs → tree → commit → ref move → verify).
+ * pushPackToGitHub uses it for the default branch, pushFilesToBranch for a PR
+ * branch — one implementation, never two.
+ */
+async function commitFilesToRef(opts: {
+  token: string;
+  repoFullName: string;
+  branch: string;
+  files: Record<string, string>;
+  message: string;
+  headSha: string | null;
+  baseTreeSha: string | null;
+}): Promise<string> {
+  const { token, repoFullName, branch, files, message, headSha, baseTreeSha } = opts;
+  const paths = Object.keys(files);
+
   // Blobs first, in parallel batches of 10 (a pack is ~110 files).
-  const entries: { path: string; mode: "100644"; type: "blob"; sha: string }[] =
-    [];
+  const entries: { path: string; mode: "100644"; type: "blob"; sha: string }[] = [];
   for (let i = 0; i < paths.length; i += 10) {
     const batch = paths.slice(i, i + 10);
     const blobs = await Promise.all(
       batch.map(async (path) => {
-        const blob = (await gh(token, `/repos/${owner}/${repo}/git/blobs`, {
+        const blob = (await gh(token, `/repos/${repoFullName}/git/blobs`, {
           method: "POST",
           body: JSON.stringify({ content: files[path], encoding: "utf-8" }),
         })) as { sha?: string };
@@ -480,7 +518,7 @@ export async function pushPackToGitHub(opts: {
     entries.push(...blobs);
   }
 
-  const tree = (await gh(token, `/repos/${owner}/${repo}/git/trees`, {
+  const tree = (await gh(token, `/repos/${repoFullName}/git/trees`, {
     method: "POST",
     body: JSON.stringify({
       ...(baseTreeSha ? { base_tree: baseTreeSha } : {}),
@@ -489,12 +527,10 @@ export async function pushPackToGitHub(opts: {
   })) as { sha?: string };
   if (!tree.sha) throw new GitHubError("GitHub did not return a tree SHA.", 502);
 
-  const commit = (await gh(token, `/repos/${owner}/${repo}/git/commits`, {
+  const commit = (await gh(token, `/repos/${repoFullName}/git/commits`, {
     method: "POST",
     body: JSON.stringify({
-      message: created
-        ? "Initial commit: export pack from TheTool"
-        : "Update export pack from TheTool",
+      message,
       tree: tree.sha,
       ...(headSha ? { parents: [headSha] } : {}),
     }),
@@ -502,34 +538,189 @@ export async function pushPackToGitHub(opts: {
   if (!commit.sha) throw new GitHubError("GitHub did not return a commit SHA.", 502);
 
   if (headSha) {
-    await gh(token, `/repos/${owner}/${repo}/git/refs/heads/${defaultBranch}`, {
+    await gh(token, `/repos/${repoFullName}/git/refs/heads/${branch}`, {
       method: "PATCH",
       body: JSON.stringify({ sha: commit.sha, force: false }),
     });
   } else {
-    await gh(token, `/repos/${owner}/${repo}/git/refs`, {
+    await gh(token, `/repos/${repoFullName}/git/refs`, {
       method: "POST",
-      body: JSON.stringify({
-        ref: `refs/heads/${defaultBranch}`,
-        sha: commit.sha,
-      }),
+      body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: commit.sha }),
     });
   }
 
   const verify = (await gh(
     token,
-    `/repos/${owner}/${repo}/git/ref/heads/${defaultBranch}`
+    `/repos/${repoFullName}/git/ref/heads/${branch}`
   )) as { object?: { sha?: string } };
   if (verify.object?.sha !== commit.sha) {
     throw new GitHubError("Push did not land on GitHub (ref mismatch).", 502);
   }
+  return commit.sha;
+}
 
-  return {
-    repoUrl,
-    repoFullName,
-    commitSha: commit.sha,
-    branch: defaultBranch,
-    filesPushed: paths.length,
-    created,
+/** HEAD sha of a branch, or null when the branch doesn't exist yet. */
+async function getRefSha(
+  token: string,
+  repoFullName: string,
+  branch: string
+): Promise<string | null> {
+  try {
+    const ref = (await gh(
+      token,
+      `/repos/${repoFullName}/git/ref/heads/${encodeURIComponent(branch)}`
+    )) as { object?: { sha?: string } };
+    return ref.object?.sha ?? null;
+  } catch (err) {
+    if (err instanceof GitHubError && (err.status === 404 || err.status === 409)) return null;
+    throw err;
+  }
+}
+
+async function getCommitTreeSha(
+  token: string,
+  repoFullName: string,
+  sha: string
+): Promise<string | null> {
+  const commit = (await gh(token, `/repos/${repoFullName}/git/commits/${sha}`)) as {
+    tree?: { sha?: string };
   };
+  return commit.tree?.sha ?? null;
+}
+
+export type BranchPushResult = {
+  commitSha: string;
+  branch: string;
+  filesPushed: number;
+  branchCreated: boolean;
+};
+
+/**
+ * Push a file map to a NON-default branch (BUILD-PLAN-CLINE-REPO-IMPORT Task 5):
+ * creates the branch from the base branch HEAD when missing, then commits on
+ * top of it as one commit. Never touches the base branch.
+ */
+export async function pushFilesToBranch(opts: {
+  token: string;
+  repoFullName: string;
+  branch: string;
+  baseBranch: string;
+  files: Record<string, string>;
+  message: string;
+}): Promise<BranchPushResult> {
+  const { token, repoFullName, branch, baseBranch, files, message } = opts;
+  if (Object.keys(files).length === 0) throw new GitHubError("Nothing to push.", 400);
+  if (branch === baseBranch) {
+    throw new GitHubError("Refusing to push the pack straight to the default branch.", 400);
+  }
+  let headSha = await getRefSha(token, repoFullName, branch);
+  let branchCreated = false;
+  if (!headSha) {
+    const baseSha = await getRefSha(token, repoFullName, baseBranch);
+    if (!baseSha) {
+      throw new GitHubError(
+        `The repo has no commits on ${baseBranch} yet — nothing to branch the PR from.`,
+        409
+      );
+    }
+    await gh(token, `/repos/${repoFullName}/git/refs`, {
+      method: "POST",
+      body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: baseSha }),
+    });
+    headSha = baseSha;
+    branchCreated = true;
+  }
+  const baseTreeSha = await getCommitTreeSha(token, repoFullName, headSha);
+  const commitSha = await commitFilesToRef({
+    token,
+    repoFullName,
+    branch,
+    files,
+    message,
+    headSha,
+    baseTreeSha,
+  });
+  return { commitSha, branch, filesPushed: Object.keys(files).length, branchCreated };
+}
+
+export type PullRequestSummary = {
+  number: number;
+  url: string;
+  state: "open" | "merged" | "closed";
+  title: string;
+  head: string;
+  base: string;
+};
+
+function pullRequestFrom(raw: unknown): PullRequestSummary | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const number = Number(r.number);
+  const url = typeof r.html_url === "string" ? r.html_url : "";
+  if (!Number.isFinite(number) || !url) return null;
+  const merged = r.merged === true || typeof r.merged_at === "string";
+  const state: PullRequestSummary["state"] =
+    merged ? "merged" : r.state === "open" ? "open" : "closed";
+  const head = (r.head ?? {}) as { ref?: string };
+  const base = (r.base ?? {}) as { ref?: string };
+  return {
+    number,
+    url,
+    state,
+    title: String(r.title ?? ""),
+    head: String(head.ref ?? ""),
+    base: String(base.ref ?? ""),
+  };
+}
+
+/**
+ * Open a PR, or return the existing open one for that head branch. GitHub
+ * answers 422 "A pull request already exists for …" — that is the duplicate-PR
+ * guard, not an error to surface.
+ */
+export async function openOrGetPullRequest(opts: {
+  token: string;
+  repoFullName: string;
+  title: string;
+  body: string;
+  head: string;
+  base: string;
+}): Promise<PullRequestSummary & { created: boolean }> {
+  const { token, repoFullName, title, body, head, base } = opts;
+  try {
+    const created = (await gh(token, `/repos/${repoFullName}/pulls`, {
+      method: "POST",
+      body: JSON.stringify({ title, body, head, base }),
+    })) as unknown;
+    const pr = pullRequestFrom(created);
+    if (!pr) throw new GitHubError("GitHub did not return the new pull request.", 502);
+    return { ...pr, created: true };
+  } catch (err) {
+    if (!(err instanceof GitHubError) || err.status !== 422 || !/already exists/i.test(err.message)) {
+      throw err;
+    }
+    const owner = repoFullName.split("/")[0] ?? "";
+    const rows = (await gh(
+      token,
+      `/repos/${repoFullName}/pulls?state=open&head=${encodeURIComponent(`${owner}:${head}`)}`
+    )) as unknown;
+    const first = Array.isArray(rows) ? pullRequestFrom(rows[0]) : null;
+    if (!first) throw err;
+    return { ...first, created: false };
+  }
+}
+
+/** Current state of one PR (open / merged / closed), or null when unknown. */
+export async function getPullRequest(
+  token: string,
+  repoFullName: string,
+  number: number
+): Promise<PullRequestSummary | null> {
+  try {
+    const raw = (await gh(token, `/repos/${repoFullName}/pulls/${number}`)) as unknown;
+    return pullRequestFrom(raw);
+  } catch (err) {
+    if (err instanceof GitHubError && (err.status === 404 || err.status === 410)) return null;
+    throw err;
+  }
 }

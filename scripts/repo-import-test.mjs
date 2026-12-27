@@ -40,6 +40,16 @@ import {
   repoDocsContext,
   reverseMarker,
 } from "../src/lib/repo-docs.ts";
+import {
+  PR_TITLE,
+  appendRedevelopPhases,
+  appendReportsEntry,
+  buildPrBody,
+  buildPrReportEntry,
+  planPrAction,
+  prBranchName,
+  readTasksProgress,
+} from "../src/lib/repo-pr.ts";
 
 const root = new URL("../", import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), "utf8");
@@ -450,6 +460,126 @@ check(
   tasksFinal.startsWith(marker) && tasksFinal.includes("## Gap analysis") && !prdFinal.includes("## Gap analysis")
 );
 
+/* ------------------------------- Task 5: PR export (branch, TASKS merge, PR) */
+check(
+  "branch name is thetool/docs-<yyyymmdd-hhmm> (UTC)",
+  prBranchName(new Date("2026-12-27T10:15:00Z")) === "thetool/docs-20261227-1015",
+  prBranchName(new Date("2026-12-27T10:15:00Z"))
+);
+const openPrAction = planPrAction({
+  lastPrNumber: 7,
+  lastPrUrl: "https://github.com/megah/toolv1/pull/7",
+  lastPrBranch: "thetool/docs-20261227-0900",
+  lastPrState: "open",
+  now: new Date("2026-12-27T11:00:00Z"),
+});
+check(
+  "an OPEN pr keeps its branch (no duplicate PR)",
+  openPrAction.action === "update" && openPrAction.branch === "thetool/docs-20261227-0900" && openPrAction.prNumber === 7
+);
+const mergedPrAction = planPrAction({
+  lastPrNumber: 7,
+  lastPrUrl: "https://github.com/megah/toolv1/pull/7",
+  lastPrBranch: "thetool/docs-20261227-0900",
+  lastPrState: "merged",
+  now: new Date("2026-12-27T11:30:00Z"),
+});
+check(
+  "a MERGED/closed pr starts a fresh branch (never rewrites reviewed history)",
+  mergedPrAction.action === "create" && mergedPrAction.branch === "thetool/docs-20261227-1130"
+);
+check(
+  "no previous PR → create",
+  planPrAction({ lastPrNumber: null, lastPrUrl: null, lastPrBranch: null, lastPrState: null, now: new Date("2026-12-27T12:00:00Z") }).action === "create"
+);
+
+const repoTasksMd = `# TASKS — Shop app
+
+## Phase 1 — Setup
+- [x] Create repo
+- [x] Add schema
+
+## Phase 3 — Payments
+- [x] Stripe checkout
+- [ ] Receipts
+`;
+const tasksProgress = readTasksProgress(repoTasksMd);
+check("reads highest phase + checkbox counts", tasksProgress.maxPhase === 3 && tasksProgress.tasksDone === 3 && tasksProgress.tasksTotal === 4);
+const redevelop = appendRedevelopPhases({
+  repoTasks: repoTasksMd,
+  features: ["Bulk CSV import", "Offline mode"],
+  date: "2026-12-27",
+});
+check(
+  "redevelop phase continues the numbering (3 → 4) and lists the new features",
+  redevelop.newPhase === 4 &&
+    redevelop.merged.includes("## Phase 4 — Redevelop") &&
+    redevelop.merged.includes("- [ ] Implement: Bulk CSV import") &&
+    redevelop.merged.includes("- [ ] Implement: Offline mode") &&
+    redevelop.newTasks.length === 5
+);
+check(
+  "existing checked tasks are preserved byte-for-byte (never deleted)",
+  redevelop.merged.includes("- [x] Create repo") &&
+    redevelop.merged.includes("- [x] Add schema") &&
+    redevelop.merged.includes("- [x] Stripe checkout") &&
+    redevelop.merged.includes("- [ ] Receipts") &&
+    redevelop.merged.indexOf("- [x] Create repo") < redevelop.merged.indexOf("## Phase 4")
+);
+const noFeatures = appendRedevelopPhases({ repoTasks: repoTasksMd, features: [], date: "2026-12-27" });
+check("no new scope → repo TASKS untouched", noFeatures.merged === repoTasksMd.trim() && noFeatures.newPhase === null);
+const freshTasks = appendRedevelopPhases({ repoTasks: null, features: ["Dark mode"], date: "2026-12-27" });
+check(
+  "repo without TASKS.md gets the redevelop plan as phase 1 with an honest note",
+  freshTasks.newPhase === 1 &&
+    freshTasks.merged.includes("no TASKS.md") &&
+    freshTasks.merged.includes("## Phase 1 — Redevelop")
+);
+
+const reportEntry = buildPrReportEntry({
+  ideaTitle: "Shop app",
+  branch: "thetool/docs-20261227-1015",
+  date: "2026-12-27",
+  docsCount: 12,
+  newTasks: 6,
+  existingDone: 3,
+  existingTotal: 4,
+});
+const appendedReports = appendReportsEntry("# REPORTS\n\n## Old entry\n- done\n", reportEntry);
+check(
+  "REPORTS entry is appended below the existing ones (append-only)",
+  appendedReports.startsWith("# REPORTS\n\n## Old entry\n- done") &&
+    appendedReports.includes("---") &&
+    appendedReports.includes("thetool/docs-20261227-1015") &&
+    appendedReports.includes("3/4 checked")
+);
+check("appendReportsEntry works on an empty file", appendReportsEntry("", "## New").startsWith("## New"));
+check("REPORTS append keeps every earlier entry", appendReportsEntry(appendedReports, "## Third").includes("## Old entry"));
+
+const prBody = buildPrBody({
+  repoFullName: "megah/toolv1",
+  baseBranch: "main",
+  branch: "thetool/docs-20261227-1015",
+  docsCount: 12,
+  filesAdded: 30,
+  filesUpdated: 5,
+  existingDone: 3,
+  existingTotal: 4,
+  newTasks: 6,
+  newPhase: 4,
+  startHerePath: "START_HERE.md",
+});
+check(
+  "PR body: title, how-to, task counts and 'base untouched' guarantee",
+  PR_TITLE === "TheTool: documentation + redevelop plan" &&
+    prBody.includes("START_HERE.md") &&
+    prBody.includes("30 new file(s), 5 existing file(s) updated") &&
+    prBody.includes("3/4 checked") &&
+    prBody.includes("phase 4") &&
+    prBody.includes("Nothing on `main` was changed") &&
+    prBody.includes("thetool/docs-20261227-1015")
+);
+
 /* ------------------------------------------------------------ source guards */
 const route = read("src/app/api/github/repos/route.ts");
 const importRoute = read("src/app/api/github/repos/import/route.ts");
@@ -566,6 +696,66 @@ check(
 check(
   "panel exposes the Generate docs from repo action",
   panel.includes("Generate docs from repo") && panel.includes("/api/github/repos/docs")
+);
+
+/* Task 5 guards: PR export path, one shared push implementation, PR state */
+const prRoute = read("src/app/api/github/repos/pr/route.ts");
+const exportPage = read("src/app/export/[ideaId]/page.tsx");
+const progressRoute = read("src/app/api/projects/[id]/build-progress/route.ts");
+const progressCard = read("src/components/BuildProgressCard.tsx");
+const prMigration = read("prisma/migrations/20261227110000_repo_pr/migration.sql");
+const ghSrc = read("src/lib/github.ts");
+
+check(
+  "one shared Git Data write path: commitFilesToRef used by BOTH push functions",
+  ghSrc.includes("async function commitFilesToRef(") &&
+    ghSrc.includes("export async function pushFilesToBranch(") &&
+    (ghSrc.match(/commitFilesToRef\(/g) || []).length === 3 &&
+    ghSrc.includes("export async function openOrGetPullRequest(") &&
+    ghSrc.includes("export async function getPullRequest(")
+);
+check(
+  "branch push refuses the default branch and never force-updates a ref",
+  ghSrc.includes("if (branch === baseBranch)") &&
+    ghSrc.includes("force: false") &&
+    !/force:\s*true/.test(ghSrc)
+);
+check(
+  "PR endpoint: imported repos only, branch push (not default), PR opened + stored",
+  prRoute.includes("if (!project.importedAt || !project.repoFullName)") &&
+    prRoute.includes("pushFilesToBranch(") &&
+    prRoute.includes("openOrGetPullRequest(") &&
+    prRoute.includes("planPrAction(") &&
+    prRoute.includes("appendRedevelopPhases(") &&
+    prRoute.includes("appendReportsEntry(") &&
+    prRoute.includes("lastPrUrl: pr.url") &&
+    prRoute.includes("lastPrNumber: pr.number") &&
+    prRoute.includes("lastPrBranch: branch") &&
+    !/pushPackToGitHub/.test(prRoute)
+);
+check(
+  "Project stores the last PR (schema + additive migration)",
+  /lastPrUrl\s+String\?/.test(schema) &&
+    /lastPrNumber\s+Int\?/.test(schema) &&
+    /lastPrBranch\s+String\?/.test(schema) &&
+    isSafeAdditiveMigration(prMigration) &&
+    prMigration.includes('ADD COLUMN IF NOT EXISTS "lastPrNumber"')
+);
+check(
+  "Export page offers Export as Pull Request for imported repos only",
+  exportPage.includes("Export as Pull Request") &&
+    exportPage.includes("/api/github/repos/pr") &&
+    exportPage.includes("importedRepo ?") &&
+    exportPage.includes("setImportedRepo(!!d.project.importedAt)")
+);
+check(
+  "Build Progress shows the PR state (open/merged/closed) and refreshes it server-side",
+  progressRoute.includes("getPullRequest(") &&
+    progressRoute.includes("lastPrNumber: true") &&
+    progressRoute.includes("state: prLive?.state") &&
+    progressCard.includes("data?.pr") &&
+    progressCard.includes("PR #{data.pr.number}") &&
+    progressCard.includes("Open pull request")
 );
 const page = read("src/app/repos/page.tsx");
 const header = read("src/components/AppHeader.tsx");
