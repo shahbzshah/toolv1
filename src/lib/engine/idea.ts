@@ -20,6 +20,11 @@ export type EngineIdeaBrief = {
 };
 
 const STORE_SOURCES = new Set<string>(["appstore", "googleplay"]);
+// Google Trends items already passed the app-angle filter in the adapter
+// (clear junk dropped, borderline AI-classified) — a trending search is a
+// demand signal, not a software description, so the keyword gates below would
+// drop real demand ("how to budget", "invoice generator").
+const TRENDS_SOURCES = new Set<string>(["google-trends"]);
 const NEWS_SOURCES = new Set<string>([
   "techcrunch",
   "theverge",
@@ -90,6 +95,8 @@ export function isAppWebIdeaSignal(
 ): boolean {
   const text = signalText(item);
   if (STORE_SOURCES.has(item.sourceKey)) return true;
+  // Trends items are demand signals already filtered for an app angle.
+  if (TRENDS_SOURCES.has(item.sourceKey)) return true;
   const platform = inferAppWebPlatform(item);
   if (NEWS_SOURCES.has(item.sourceKey)) {
     if (POLITICS_ESSAY_RE.test(text)) return false;
@@ -114,7 +121,12 @@ export function buildIdeaBrief(
   item: Pick<EngineItemInput, "sourceKey" | "title" | "summary" | "tags" | "type">
 ): EngineIdeaBrief {
   const platform =
-    inferAppWebPlatform(item) ?? (STORE_SOURCES.has(item.sourceKey) ? "mobile" : "web");
+    inferAppWebPlatform(item) ??
+    (STORE_SOURCES.has(item.sourceKey)
+      ? "mobile"
+      : TRENDS_SOURCES.has(item.sourceKey)
+        ? "both"
+        : "web");
   const text = signalText(item);
   const category = inferCategory(text);
   const cleanTitle = stripHtml(item.title)

@@ -37,7 +37,8 @@
     "test:demand": "node scripts/demand-test.mjs",
     "test:seo": "node scripts/seo-test.mjs",
     "test:review": "node scripts/review-retry-test.mjs",
-    "test:repos": "node scripts/repo-import-test.mjs"
+    "test:repos": "node scripts/repo-import-test.mjs",
+    "test:trends": "node scripts/google-trends-test.mjs"
   },
   "dependencies": {
     "@google/stitch-sdk": "^0.3.5",

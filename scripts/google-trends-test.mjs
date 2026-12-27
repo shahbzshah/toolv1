@@ -1,0 +1,205 @@
+#!/usr/bin/env node
+/**
+ * BUILD-PLAN-CLINE-GOOGLE-TRENDS — source tests (Task 1: parser fixtures, junk
+ * filter, stale-on-failure, circuit breaker, cache TTL).
+ * Run: node scripts/google-trends-test.mjs (or npm run test:trends)
+ */
+import { readFileSync } from "node:fs";
+import {
+  EMPTY_CIRCUIT,
+  TRENDS_PAUSE_MS,
+  TRENDS_TTL_MS,
+  growthLabelFor,
+  isCircuitPaused,
+  mergeTrendMetrics,
+  parseDailyTrendsJson,
+  parseTrendHistory,
+  parseTrendsRss,
+  readGeoCache,
+  registerTrendsFailure,
+  registerTrendsSuccess,
+  strongestGrowth,
+  trafficBucket,
+  trendAppAngle,
+  trendExploreUrl,
+  writeGeoCache,
+} from "../src/lib/engine/trends-parse.ts";
+
+const root = new URL("../", import.meta.url);
+const read = (p) => readFileSync(new URL(p, root), "utf8");
+let fails = 0;
+const check = (name, cond, detail = "") => {
+  console.log(`${cond ? "PASS" : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
+  if (!cond) fails++;
+};
+
+/* ------------------------------------------------- RSS fixture (real shape) */
+const rssFixture = `<?xml version="1.0" encoding="UTF-8"?>
+<rss xmlns:atom="http://www.w3.org/2005/Atom" xmlns:ht="https://trends.google.com/trending/rss" version="2.0">
+<channel><title>Daily Search Trends</title>
+  <item>
+    <title>invoice generator</title>
+    <ht:approx_traffic>200+</ht:approx_traffic>
+    <pubDate>Sat, 26 Dec 2026 21:20:00 -0800</pubDate>
+    <ht:news_item><ht:news_item_title>New invoicing tool</ht:news_item_title></ht:news_item>
+  </item>
+  <item>
+    <title>hull city vs liverpool &amp; more</title>
+    <ht:approx_traffic>1K+</ht:approx_traffic>
+    <pubDate>Sat, 26 Dec 2026 21:20:00 -0800</pubDate>
+  </item>
+  <item>
+    <title>invoice generator</title>
+    <ht:approx_traffic>200+</ht:approx_traffic>
+  </item>
+  <item><title></title><ht:approx_traffic>100+</ht:approx_traffic></item>
+</channel></rss>`;
+
+const rss = parseTrendsRss(rssFixture, "ke");
+check("RSS: parses queries, geo + dedupes", rss.length === 2 && rss[0].query === "invoice generator" && rss[0].geo === "KE", JSON.stringify(rss.map((r) => r.query)));
+check("RSS: traffic bucket parsed (200+ → 200, 1K+ → 1000)", rss[0].traffic === 200 && rss[1].traffic === 1000);
+check("RSS: entities decoded in queries", rss[1].query === "hull city vs liverpool & more", rss[1].query);
+check("RSS: pubDate parsed", rss[0].publishedAt instanceof Date && !Number.isNaN(rss[0].publishedAt.getTime()));
+check("RSS: trend url is the geo-less explore link", rss[0].url === "https://trends.google.com/trends/explore?q=invoice%20generator");
+check("RSS: empty titles dropped", rss.every((r) => r.query.trim().length > 0));
+
+/* ------------------------------------------ legacy dailytrends JSON fixture */
+const legacy = `)]}'{"default":{"trendingSearchesDays":[{"trendingSearches":[
+  {"title":{"query":"budget planner"},"formattedTraffic":"500+"},
+  {"title":{"query":"budget planner"},"formattedTraffic":"500+"},
+  {"title":{"query":"cuba"},"formattedTraffic":"20000+"}
+]}]}}`;
+const legacyParsed = parseDailyTrendsJson(legacy, "us");
+check(
+  "legacy JSON: parses + dedupes the documented shape",
+  legacyParsed.length === 2 && legacyParsed[0].query === "budget planner" && legacyParsed[0].traffic === 500 && legacyParsed[0].geo === "US"
+);
+check("legacy JSON: junk input returns [] (never throws)", parseDailyTrendsJson("not json", "US").length === 0);
+
+/* ------------------------------------------------------------- traffic bucket */
+check("trafficBucket: 200+ → 200", trafficBucket("200+") === 200);
+check("trafficBucket: 1K+ → 1000", trafficBucket("1K+") === 1000);
+check("trafficBucket: 1.5K+ → 1500", trafficBucket("1.5K+") === 1500);
+check("trafficBucket: 2M+ → 2000000", trafficBucket("2M+") === 2000000);
+check("trafficBucket: empty → 0", trafficBucket("") === 0 && trafficBucket("unknown") === 0);
+
+/* --------------------------------------------------------------- growth label */
+const hist = [
+  { d: "2026-12-25", t: 200, g: "KE" },
+  { d: "2026-12-26", t: 200, g: "KE" },
+];
+check("growth: first sighting is New", growthLabelFor([], "KE", 200, "2026-12-27") === "New");
+check("growth: 5× jump is Breakout", growthLabelFor(hist, "KE", 1000, "2026-12-27") === "Breakout");
+check("growth: mild rise is Rising", growthLabelFor(hist, "KE", 300, "2026-12-27") === "Rising");
+check("growth: same bucket is Steady", growthLabelFor(hist, "KE", 200, "2026-12-27") === "Steady");
+check("growth: drop is Falling", growthLabelFor(hist, "KE", 100, "2026-12-27") === "Falling");
+check("growth: other geo's history does not leak", growthLabelFor(hist, "US", 1000, "2026-12-27") === "New");
+check("strongestGrowth prefers Breakout over Rising/New", strongestGrowth(["New", "Rising", "Breakout", "Steady"]) === "Breakout");
+check("strongestGrowth handles empty input", strongestGrowth([]) === "Steady");
+
+/* ---------------------------------------------------------------- junk filter */
+check("angle: 'invoice generator' is app-shaped", trendAppAngle("invoice generator") === "app");
+check("angle: 'how to budget' is app-shaped", trendAppAngle("how to budget") === "app");
+check("angle: 'pos software for shops' is app-shaped", trendAppAngle("pos software for shops") === "app");
+check("angle: 'hull city vs liverpool' is junk", trendAppAngle("hull city vs liverpool") === "junk");
+check("angle: 'powerball winning numbers' is junk", trendAppAngle("powerball winning numbers") === "junk");
+check("angle: 'weather tomorrow' is junk", trendAppAngle("weather tomorrow") === "junk");
+check("angle: 'trump downplays cuba operation' is junk", trendAppAngle("trump downplays cuba operation") === "junk");
+check("angle: 'landman season 3' is junk", trendAppAngle("landman season 3") === "junk");
+check("angle: a bare name is borderline (AI decides, never auto-kept)", trendAppAngle("chadwick boseman") === "borderline");
+check("angle: too-short junk", trendAppAngle("x") === "junk");
+
+check(
+  "trendExploreUrl encodes the query and stays geo-less",
+  trendExploreUrl("c++ templates") === "https://trends.google.com/trends/explore?q=c%2B%2B%20templates"
+);
+
+/* ------------------------------------------------- cache TTL + stale-on-failure */
+const cache = new Map();
+const t0 = Date.parse("2026-12-27T08:00:00Z");
+writeGeoCache(cache, "KE", rss, t0);
+check("cache: a fresh hit is fresh inside the 6h TTL", readGeoCache(cache, "KE", t0 + 60_000)?.fresh === true);
+check("cache: an entry past 6h is stale-but-readable (served on failure)", readGeoCache(cache, "KE", t0 + TRENDS_TTL_MS + 1)?.fresh === false);
+check("cache: stale entries still return the stored items", readGeoCache(cache, "KE", t0 + TRENDS_TTL_MS + 1)?.entries.length === 2);
+check("cache: miss returns null", readGeoCache(cache, "US", t0) === null);
+check("TTL is exactly 6 hours", TRENDS_TTL_MS === 6 * 60 * 60 * 1000);
+
+/* ------------------------------------------------------------ circuit breaker */
+const t = Date.parse("2026-12-27T08:00:00Z");
+const r429 = registerTrendsFailure(EMPTY_CIRCUIT, { status: 429, message: "HTTP 429 from trends.google.com" }, t);
+check("circuit: 429 pauses 24h", isCircuitPaused(r429, t + 60_000) && r429.pausedUntil === t + TRENDS_PAUSE_MS);
+check("circuit: auto-resumes after the 24h pause", isCircuitPaused(r429, t + TRENDS_PAUSE_MS + 1) === false);
+check("circuit: 403 pauses too", isCircuitPaused(registerTrendsFailure(EMPTY_CIRCUIT, { status: 403 }, t), t + 1));
+const one500 = registerTrendsFailure(EMPTY_CIRCUIT, { status: 500, message: "HTTP 500" }, t);
+check("circuit: one failure does not pause", isCircuitPaused(one500, t + 1) === false && one500.failStreak === 1);
+const two500 = registerTrendsFailure(one500, { status: 500 }, t + 1);
+const three500 = registerTrendsFailure(two500, { status: 500 }, t + 2);
+check("circuit: three failures in a row pause for 15 minutes", isCircuitPaused(three500, t + 60_000) && three500.failStreak === 3);
+const reset = registerTrendsSuccess();
+check("circuit: success resets the breaker", reset.failStreak === 0 && reset.pausedUntil === null);
+
+/* ------------------------------------------------------ history merge (dedupe) */
+const first = mergeTrendMetrics(null, [
+  { geo: "KE", traffic: 200, trafficLabel: "200+", date: "2026-12-26" },
+  { geo: "US", traffic: 500, trafficLabel: "500+", date: "2026-12-26" },
+]);
+check("merge: first day is New with both geos stored", first.growth === "New" && first.geos === "KE,US" && parseTrendHistory(first.history).length === 2);
+check(
+  "merge: same-day ingest does not duplicate a point",
+  parseTrendHistory(mergeTrendMetrics(first, [{ geo: "KE", traffic: 200, trafficLabel: "200+", date: "2026-12-26" }]).history).length === 2
+);
+const nextDay = mergeTrendMetrics(first, [
+  { geo: "KE", traffic: 1000, trafficLabel: "1K+", date: "2026-12-27" },
+  { geo: "US", traffic: 500, trafficLabel: "500+", date: "2026-12-27" },
+]);
+check(
+  "merge: next day's 5× jump is Breakout (KE wins over steady US)",
+  nextDay.growth === "Breakout" && nextDay.geo === "US" && parseTrendHistory(nextDay.history).length === 4
+);
+check(
+  "merge: history stays bounded at 14 points",
+  parseTrendHistory(
+    mergeTrendMetrics(null, Array.from({ length: 20 }, (_, i) => ({ geo: "KE", traffic: 100, trafficLabel: "100+", date: `2026-12-${String(i + 1).padStart(2, "0")}` }))).history
+  ).length === 14
+);
+check(
+  "merge: corrupt stored history is ignored",
+  parseTrendHistory("not json").length === 0 &&
+    mergeTrendMetrics({ history: "{{{" }, [{ geo: "KE", traffic: 100, trafficLabel: "100+", date: "2026-12-27" }]).geos === "KE"
+);
+
+/* ---------------------------------------------------------------- source guards */
+const sources = read("src/lib/engine/sources.ts");
+const adapters = read("src/lib/engine/adapters.ts");
+const idea = read("src/lib/engine/idea.ts");
+const settings = read("src/lib/settings.ts");
+const trends = read("src/lib/engine/trends.ts");
+
+check(
+  'catalog: google-trends source, enabled by default, RSS kind, labelled "Google Trends"',
+  sources.includes('key: "google-trends"') &&
+    sources.includes('label: "Google Trends"') &&
+    /key: "google-trends"[\s\S]{0,200}kind: "rss"[\s\S]{0,400}defaultEnabled: true/.test(sources)
+);
+check(
+  "adapter: case wired + lazily imported (pure tests stay alias-free)",
+  adapters.includes('case "google-trends"') && adapters.includes('await import("./trends.ts")')
+);
+check("idea filter accepts Trends demand signals", idea.includes("TRENDS_SOURCES") && idea.includes("if (TRENDS_SOURCES.has(item.sourceKey)) return true;"));
+check(
+  "kill switch + geos exist as admin settings (env-backed)",
+  settings.includes('key: "GOOGLE_TRENDS_ENABLED"') &&
+    settings.includes('key: "GOOGLE_TRENDS_GEOS"') &&
+    settings.includes('env: "GOOGLE_TRENDS_ENABLED"')
+);
+check(
+  "trends.ts: 6h cache, 24h pause, stale-on-failure, fail-soft collect",
+  trends.includes("readGeoCache(geoCache, geo, nowMs)") &&
+    trends.includes("isCircuitPaused(cur, nowMs)") &&
+    trends.includes("stale = true") &&
+    trends.includes("registerTrendsFailure") &&
+    trends.includes("export async function collectTrends")
+);
+
+console.log(`\n${fails === 0 ? "ALL PASS" : `${fails} FAILED`}`);
+process.exitCode = fails === 0 ? 0 : 1;

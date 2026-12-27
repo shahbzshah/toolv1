@@ -13,6 +13,8 @@ const SOURCE_WEIGHT: Record<string, number> = {
   googleplay: 10,
   angellist: 10,
   indiehackers: 10,
+  // Google Trends is a demand signal (rising searches), not a product post.
+  "google-trends": 16,
 };
 
 const SIGNAL_TERMS: Array<[RegExp, number]> = [

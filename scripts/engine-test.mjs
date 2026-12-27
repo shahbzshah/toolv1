@@ -46,8 +46,10 @@ const expectedKeys = [
   "techcrunch", "theverge", "wired", "producthunt", "angellist",
   "hackernews", "indiehackers", "github", "appstore", "googleplay",
   "gartner", "forrester",
+  // boss-approved RSS source (BUILD-PLAN-CLINE-GOOGLE-TRENDS)
+  "google-trends",
 ];
-ok("registry has all 12 requested sources", ENGINE_SOURCES.length === expectedKeys.length && expectedKeys.every((k) => ENGINE_SOURCES.some((s) => s.key === k)));
+ok("registry has all 12 requested sources + Google Trends", ENGINE_SOURCES.length === expectedKeys.length && expectedKeys.every((k) => ENGINE_SOURCES.some((s) => s.key === k)));
 ok("Google Play / AngelList / Indie Hackers are scrapers", ["googleplay", "angellist", "indiehackers"].every((k) => ENGINE_SOURCES.find((s) => s.key === k)?.kind === "scrape"));
 ok("Known-blocked scrapers start disabled", ["angellist", "indiehackers"].every((k) => ENGINE_SOURCES.find((s) => s.key === k)?.defaultEnabled === false));
 ok("all source kinds are rss/api/scrape", ENGINE_SOURCES.every((s) => ["rss", "api", "scrape"].includes(s.kind)));

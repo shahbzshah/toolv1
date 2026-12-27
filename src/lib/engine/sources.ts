@@ -18,7 +18,11 @@ export type EngineSourceKey =
   | "appstore"
   | "googleplay"
   | "gartner"
-  | "forrester";
+  | "forrester"
+  // Boss-approved exception to the official-API rule: Google Trends has no
+  // free official API, so the public RSS feed is used (cache 6h, polite rate,
+  // kill-switch setting) — see BUILD-PLAN-CLINE-GOOGLE-TRENDS.
+  | "google-trends";
 
 export type EngineSourceKind = "rss" | "api" | "scrape";
 export type EngineTokenKind = "producthunt" | "github" | null;
@@ -157,6 +161,17 @@ export const ENGINE_SOURCES: EngineSourceMeta[] = [
     defaultEnabled: false,
     needsToken: null,
     homepage: "https://www.indiehackers.com",
+  },
+  {
+    key: "google-trends",
+    label: "Google Trends",
+    kind: "rss",
+    access: "Public Trends RSS (no auth; cached 6h, auto-pauses on rate limit)",
+    description:
+      "Rising daily searches per geo (default KE, US) — growth is derived from this app's own stored traffic history, never invented.",
+    defaultEnabled: true,
+    needsToken: null,
+    homepage: "https://trends.google.com",
   },
 ];
 

@@ -195,6 +195,20 @@ export const SETTING_DEFS = [
     env: "DESIGN_PILOT_MODE",
   },
   {
+    key: "GOOGLE_TRENDS_ENABLED",
+    label: "Google Trends source (on | off)",
+    hint: "Kill switch for the Google Trends idea source. on (default) = daily trending searches are read from the public Trends RSS (cached 6h, auto-pauses 24h on a rate limit). off = the source is skipped and its items are hidden from the inbox.",
+    secret: false,
+    env: "GOOGLE_TRENDS_ENABLED",
+  },
+  {
+    key: "GOOGLE_TRENDS_GEOS",
+    label: "Google Trends geos (comma separated)",
+    hint: "Two-letter country codes to fetch, e.g. KE,US — default KE,US, max 6.",
+    secret: false,
+    env: "GOOGLE_TRENDS_GEOS",
+  },
+  {
     key: "DEV_NO_AUTH_UNTIL",
     label: "Dev login bypass until (optional)",
     hint: "Local development only — ignored in production. While this names a future time (ISO date, e.g. 2026-11-28T05:00:00Z), login is off and every visitor uses the app as the owner. Settings, GitHub and share links still need a real login. Empty means normal login.",

@@ -352,6 +352,16 @@ async function indieHackers(): Promise<EngineItemInput[]> {
   );
 }
 
+/**
+ * Google Trends (BUILD-PLAN-CLINE-GOOGLE-TRENDS). Loaded lazily: the module
+ * reads admin settings + the DB-backed circuit, which the pure adapter tests
+ * must not pull in. Fails soft — any outage returns no items.
+ */
+async function googleTrends(ctx: AdapterContext): Promise<EngineItemInput[]> {
+  const { fetchTrendsItems } = await import("./trends.ts");
+  return fetchTrendsItems({ now: ctx.now, userId: ctx.userId });
+}
+
 async function angelList(): Promise<EngineItemInput[]> {
   return scrapeLinkPages(
     "angellist",
@@ -393,6 +403,8 @@ export async function fetchSourceItems(
       return angelList();
     case "indiehackers":
       return indieHackers();
+    case "google-trends":
+      return googleTrends(ctx);
     default:
       return [];
   }
