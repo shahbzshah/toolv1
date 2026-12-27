@@ -27,6 +27,19 @@ import {
   redactSecrets,
   summarizeFolders,
 } from "../src/lib/repo-analysis.ts";
+import {
+  appendGapSection,
+  applyReverseMarker,
+  deriveStackLock,
+  deriveTechDecisions,
+  finalizeImportedDocContent,
+  gapAnalysisSection,
+  hasReverseMarker,
+  mapRepoDocPathToKind,
+  planRepoDocImport,
+  repoDocsContext,
+  reverseMarker,
+} from "../src/lib/repo-docs.ts";
 
 const root = new URL("../", import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), "utf8");
@@ -350,6 +363,93 @@ check(
   !KEY_FILE_PATHS.includes(".env") && !KEY_FILE_PATHS.includes(".env.local")
 );
 
+/* ------------------------------ Task 4: reverse docs (marker, prompt, import) */
+const marker = reverseMarker("megah/toolv1", new Date("2026-12-27T10:00:00Z"));
+check(
+  "reverse marker names the repo and the date",
+  marker === "> **Reverse-engineered from existing repo megah/toolv1 on 2026-12-27 — verify before trusting.**",
+  marker
+);
+const marked = applyReverseMarker("# PRD\n\nBody", marker);
+check("marker is prepended once", marked.startsWith(marker) && marked.endsWith("# PRD\n\nBody"));
+check("marker is idempotent", applyReverseMarker(marked, marker) === marked && hasReverseMarker(marked));
+
+const ctx = repoDocsContext(brief, marker);
+check(
+  "prompt context: existing-app warning + brief facts + required marker",
+  ctx.includes("ALREADY EXISTS") &&
+    ctx.includes("Repository: megah/toolv1") &&
+    ctx.includes("Detected stack:") &&
+    ctx.includes(marker) &&
+    /never invent/i.test(ctx)
+);
+check("stack lock derived from detected stack", deriveStackLock(brief).includes("Next.js") && deriveStackLock(null) === "");
+const decisions = deriveTechDecisions(brief);
+check(
+  "tech decisions derived only from what the repo pins (Next.js, no database/auth claimed)",
+  decisions.frontend?.startsWith("Next.js") &&
+    decisions.backend?.startsWith("Next.js") &&
+    !("database" in decisions) &&
+    !("auth" in decisions)
+);
+const pgDecisions = deriveTechDecisions({
+  ...brief,
+  manifests: [{ path: "package.json", dependencies: ["next", "@prisma/client", "pg", "next-auth"], pinned: [] }],
+});
+check(
+  "PostgreSQL + NextAuth detected when the deps say so",
+  pgDecisions.database === "PostgreSQL (Prisma)" && pgDecisions.auth === "NextAuth"
+);
+
+check(
+  "repo doc paths map to canonical kinds",
+  mapRepoDocPathToKind("docs/PRD.md") === "PRD" &&
+    mapRepoDocPathToKind("docs/TECH_SPEC.md") === "TECHNICAL_SPEC" &&
+    mapRepoDocPathToKind("docs/TASKS.md") === "TASKS" &&
+    mapRepoDocPathToKind("docs/PRD_v2.md") === "PRD" &&
+    mapRepoDocPathToKind("README.md") === null &&
+    mapRepoDocPathToKind("docs/random-notes.md") === null
+);
+const docPlan = planRepoDocImport(
+  [
+    { path: "docs/PRD.md", content: "# Repo PRD\nshort" },
+    { path: "docs/PRD_v2.md", content: "# Repo PRD\n\nlonger body than v1" },
+    { path: "docs/ARCHITECTURE.md", content: "# Arch" },
+    { path: "docs/notes.md", content: "not a kind" },
+  ],
+  marker
+);
+check(
+  "doc import plan maps kinds, marks them and keeps the longer duplicate",
+  docPlan.docs.length === 2 &&
+    docPlan.docs.every((d) => d.content.startsWith(marker)) &&
+    docPlan.docs.find((d) => d.kind === "PRD")?.path === "docs/PRD_v2.md" &&
+    docPlan.duplicates.includes("docs/PRD.md") &&
+    docPlan.unmapped.includes("docs/notes.md")
+);
+const gap = gapAnalysisSection(brief, new Date("2026-12-27T10:00:00Z"));
+check(
+  "gap analysis states facts only (tests/CI/TODO/tasks/pinned versions)",
+  gap.startsWith("## Gap analysis — facts from the existing repo (2026-12-27)") &&
+    gap.includes("test files detected") &&
+    gap.includes("CI workflow detected") &&
+    gap.includes("TODO / FIXME markers") &&
+    gap.includes("1/3 checked") &&
+    gap.includes("no latest-version comparison") &&
+    gap.includes("next@14.2.0")
+);
+const withGap = appendGapSection("# TASKS\n\n## Phase 1\n- [ ] a\n", gap);
+check(
+  "gap section appends idempotently (regeneration keeps exactly one)",
+  withGap.includes("## Gap analysis") && appendGapSection(withGap, gap) === withGap
+);
+const tasksFinal = finalizeImportedDocContent({ kind: "TASKS", content: "# TASKS", marker, gapSection: gap });
+const prdFinal = finalizeImportedDocContent({ kind: "PRD", content: "# PRD", marker, gapSection: gap });
+check(
+  "TASKS carries the gap section, other kinds only the marker",
+  tasksFinal.startsWith(marker) && tasksFinal.includes("## Gap analysis") && !prdFinal.includes("## Gap analysis")
+);
+
 /* ------------------------------------------------------------ source guards */
 const route = read("src/app/api/github/repos/route.ts");
 const importRoute = read("src/app/api/github/repos/import/route.ts");
@@ -425,6 +525,47 @@ check(
     panel.includes("Imported repo analysis") &&
     panel.includes("Refresh analysis") &&
     panel.includes("/api/github/repos/analysis")
+);
+
+/* Task 4 guards: docgen wiring + the repo-docs endpoint */
+const docgen = read("src/lib/docgen.ts");
+const docsRoute = read("src/app/api/github/repos/docs/route.ts");
+
+check(
+  "docgen feeds the import brief + marker into the prompt context",
+  docgen.includes('from "@/lib/repo-docs"') &&
+    docgen.includes("parseRepoBrief(idea.project.importBrief)") &&
+    docgen.includes("repoDocsContext(") &&
+    docgen.includes("${repoBlock}")
+);
+check(
+  "generated docs are finalized with the marker on BOTH paths (AI + deterministic)",
+  docgen.includes("importCtx.finalize(kind, result.content)") &&
+    docgen.includes("deterministicFinal ? deterministicFinal(content) : content") &&
+    docgen.includes("finalizeImportedDocContent")
+);
+check(
+  "repo-docs endpoint: owner-scoped, never overwrites an existing doc",
+  docsRoute.includes("where: { id: projectId, userId: auth.user.id }") &&
+    docsRoute.includes("existingKinds.has(doc.kind)") &&
+    docsRoute.includes("skippedExisting.push")
+);
+check(
+  "repo-docs endpoint reuses the existing pack + gates AI",
+  docsRoute.includes("runDocPack(idea.id") && docsRoute.includes("checkAiAccess(auth.user.id)") && docsRoute.includes("packOnly")
+);
+check(
+  "repo-docs endpoint only READS the repo (no push/write to GitHub)",
+  docsRoute.includes("getGitHubFile(connection.token") &&
+    !/pushPackToGitHub|createOrUpdateFileContents|\/git\/refs/.test(docsRoute)
+);
+check(
+  "derived stack/decisions never overwrite user edits",
+  docsRoute.includes("!project.stackLock?.trim()") && docsRoute.includes("!mergedDecisions[key]?.trim()")
+);
+check(
+  "panel exposes the Generate docs from repo action",
+  panel.includes("Generate docs from repo") && panel.includes("/api/github/repos/docs")
 );
 const page = read("src/app/repos/page.tsx");
 const header = read("src/components/AppHeader.tsx");

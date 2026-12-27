@@ -33,7 +33,7 @@ export type RepoBrief = {
   treeTruncated: boolean;
   docs: string[];
   keyFiles: string[];
-  manifests: Array<{ path: string; dependencies: string[] }>;
+  manifests: Array<{ path: string; dependencies: string[]; pinned?: string[] }>;
   tasks: { path: string; done: number; total: number } | null;
   reports: { path: string; entries: number } | null;
   commits: RepoBriefCommit[];
@@ -129,12 +129,13 @@ export function detectEntryPoints(entries: RepoTreeEntry[], limit = 6): string[]
 }
 
 /** Dependencies from one manifest file, tolerant of format (never throws). */
-export function parseManifest(path: string, text: string): string[] {
+export function parseManifestEntries(path: string, text: string): Array<{ name: string; spec: string }> {
   const src = String(text ?? "");
-  const out = new Set<string>();
-  const add = (name: string) => {
+  const out = new Map<string, string>();
+  const add = (name: string, spec = "") => {
     const clean = String(name ?? "").trim().replace(/^["']|["']$/g, "");
-    if (clean && clean.length <= 80) out.add(clean);
+    if (!clean || clean.length > 80) return;
+    if (!out.has(clean)) out.set(clean, String(spec ?? "").trim().slice(0, 40));
   };
   try {
     if (/package\.json$/i.test(path)) {
@@ -142,13 +143,13 @@ export function parseManifest(path: string, text: string): string[] {
         dependencies?: Record<string, string>;
         devDependencies?: Record<string, string>;
       };
-      for (const k of Object.keys(json.dependencies ?? {})) add(k);
-      for (const k of Object.keys(json.devDependencies ?? {})) add(k);
+      for (const [k, v] of Object.entries(json.dependencies ?? {})) add(k, String(v ?? ""));
+      for (const [k, v] of Object.entries(json.devDependencies ?? {})) add(k, String(v ?? ""));
     } else if (/requirements.*\.txt$/i.test(path)) {
       for (const line of src.split(/\r?\n/)) {
         if (line.trim().startsWith("#")) continue;
-        const m = line.match(/^\s*([A-Za-z0-9._-]+)/);
-        if (m) add(m[1]);
+        const m = line.match(/^\s*([A-Za-z0-9._-]+)\s*(.*)$/);
+        if (m) add(m[1], m[2] ?? "");
       }
     } else if (/pubspec\.yaml$/i.test(path)) {
       let inDeps = false;
@@ -162,22 +163,22 @@ export function parseManifest(path: string, text: string): string[] {
           continue;
         }
         if (!inDeps) continue;
-        const m = line.match(/^\s{2}([A-Za-z0-9_]+):/);
-        if (m) add(m[1]);
+        const m = line.match(/^\s{2}([A-Za-z0-9_]+):\s*(.*)$/);
+        if (m) add(m[1], m[2] ?? "");
       }
     } else if (/composer\.json$/i.test(path)) {
       const json = JSON.parse(src) as {
         require?: Record<string, string>;
         "require-dev"?: Record<string, string>;
       };
-      for (const k of Object.keys(json.require ?? {})) add(k);
-      for (const k of Object.keys(json["require-dev"] ?? {})) add(k);
+      for (const [k, v] of Object.entries(json.require ?? {})) add(k, String(v ?? ""));
+      for (const [k, v] of Object.entries(json["require-dev"] ?? {})) add(k, String(v ?? ""));
     } else if (/go\.mod$/i.test(path)) {
       const block = src.match(/require\s*\(([\s\S]*?)\)/);
       const lines = (block ? block[1] : src).split(/\r?\n/);
       for (const line of lines) {
-        const m = line.trim().match(/^([a-z0-9.-]+\/[A-Za-z0-9._/-]+)\s+v/);
-        if (m) add(m[1]);
+        const m = line.trim().match(/^([a-z0-9.-]+\/[A-Za-z0-9._/-]+)\s+(v\S+)/);
+        if (m) add(m[1], m[2]);
       }
     } else if (/Cargo\.toml$/i.test(path)) {
       let inDeps = false;
@@ -191,14 +192,27 @@ export function parseManifest(path: string, text: string): string[] {
           continue;
         }
         if (!inDeps) continue;
-        const m = line.match(/^\s*([A-Za-z0-9_-]+)\s*=/);
-        if (m) add(m[1]);
+        const m = line.match(/^\s*([A-Za-z0-9_-]+)\s*=\s*(.*)$/);
+        if (m) add(m[1], (m[2] ?? "").replace(/^["']|["']$/g, ""));
       }
     }
   } catch {
     // A malformed manifest is a fact about the repo, not a crash.
   }
-  return [...out].slice(0, 80);
+  return [...out.entries()].slice(0, 80).map(([name, spec]) => ({ name, spec }));
+}
+
+/** Dependency names only (what the stack detector reads). */
+export function parseManifest(path: string, text: string): string[] {
+  return parseManifestEntries(path, text).map((e) => e.name);
+}
+
+/** "name@spec" for every dependency whose version is pinned in the manifest. */
+export function pinnedVersions(entries: Array<{ name: string; spec: string }>): string[] {
+  return entries
+    .filter((e) => e.spec && /\d/.test(e.spec))
+    .map((e) => `${e.name}@${e.spec}`)
+    .slice(0, 60);
 }
 
 /* ------------------------------------------------------------- redaction -- */
@@ -384,10 +398,14 @@ export function buildRepoBrief(input: {
     const inTree = entries.find((e) => e.type === "blob" && MANIFEST_RE.test(e.path));
     if (inTree) notes.push(`${inTree.path} exists but was not read (over the size budget or skipped).`);
   }
-  const manifests = manifestPaths.map((path) => ({
-    path,
-    dependencies: parseManifest(path, files[path] ?? ""),
-  }));
+  const manifests = manifestPaths.map((path) => {
+    const entries = parseManifestEntries(path, files[path] ?? "");
+    return {
+      path,
+      dependencies: entries.map((e) => e.name),
+      pinned: pinnedVersions(entries),
+    };
+  });
   const dependencies = manifests.flatMap((m) => m.dependencies);
 
   const docs = entries

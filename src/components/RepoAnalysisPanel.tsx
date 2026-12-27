@@ -51,6 +51,9 @@ export default function RepoAnalysisPanel({ projectId }: { projectId: string }) 
   const [imported, setImported] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [genNote, setGenNote] = useState("");
+  const [genError, setGenError] = useState("");
   const [error, setError] = useState("");
 
   const load = useCallback(async () => {
@@ -104,6 +107,74 @@ export default function RepoAnalysisPanel({ projectId }: { projectId: string }) 
 
   if (loading || imported !== true) return null;
 
+  /**
+   * "Generate docs from repo": one call imports the repo's own docs + derives
+   * the stack, then the Finish-pack slice runs (looped through the existing
+   * /api/github/repos/docs packOnly mode) until the pack reports done.
+   */
+  async function generateDocsFromRepo() {
+    if (generating) return;
+    setGenerating(true);
+    setGenError("");
+    setGenNote("Reading the repo's docs…");
+    try {
+      let imported = 0;
+      let stackNote = "";
+      let done = false;
+      let ready = 0;
+      let total = 0;
+      for (let slice = 0; slice < 12 && !done; slice++) {
+        const res = await apiFetch("/api/github/repos/docs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ projectId, ...(slice > 0 ? { packOnly: true } : {}) }),
+        });
+        const data = (await readJson(res)) as {
+          ok?: boolean;
+          error?: string;
+          importedDocs?: Array<{ kind: string; path: string }>;
+          skippedExisting?: Array<{ kind: string; path: string }>;
+          stackDerived?: boolean;
+          decisionsUpdated?: boolean;
+          aiBlocked?: string | null;
+          pack?: {
+            done: boolean;
+            status: { ready: number; total: number };
+            failed: Array<{ kind: string; error: string }>;
+          } | null;
+        } | null;
+        if (!res.ok || !data?.ok) {
+          setGenError(data?.error || "Generating docs failed — try again.");
+          return;
+        }
+        if (slice === 0) {
+          imported = data.importedDocs?.length ?? 0;
+          if (data.stackDerived || data.decisionsUpdated) stackNote = " · stack set from the repo";
+        }
+        ready = data.pack?.status.ready ?? ready;
+        total = data.pack?.status.total ?? total;
+        if (data.aiBlocked) {
+          setGenNote(
+            `Imported ${imported} doc${imported === 1 ? "" : "s"} from the repo${stackNote}. ` +
+              `The rest needs AI: ${data.aiBlocked}`
+          );
+          return;
+        }
+        done = data.pack?.done ?? true;
+        setGenNote(`Generating docs… ${ready}/${total} ready`);
+      }
+      setGenNote(
+        `Done — ${imported} doc${imported === 1 ? "" : "s"} imported from the repo, ${ready}/${total} docs ready${stackNote}. ` +
+          `Reload to see them.`
+      );
+      void load();
+    } catch {
+      setGenError("Could not reach the server — try again.");
+    } finally {
+      setGenerating(false);
+    }
+  }
+
   return (
     <Card className="print-hide mt-4 p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -136,11 +207,31 @@ export default function RepoAnalysisPanel({ projectId }: { projectId: string }) 
           )}
           {refreshing ? "Reading repo…" : "Refresh analysis"}
         </button>
+        <button
+          type="button"
+          onClick={() => void generateDocsFromRepo()}
+          disabled={generating}
+          className="btn-primary inline-flex min-h-[34px] items-center gap-1.5 text-xs disabled:opacity-40"
+        >
+          {generating && <Spinner className="h-3.5 w-3.5" />}
+          {generating ? "Generating…" : "Generate docs from repo"}
+        </button>
       </div>
 
       {error && (
         <p role="alert" className="mt-3 text-sm text-score-low">
           {error}
+        </p>
+      )}
+
+      {genError && (
+        <p role="alert" className="mt-3 text-sm text-score-low">
+          {genError}
+        </p>
+      )}
+      {genNote && (
+        <p role="status" className="mt-3 font-mono text-[11px] leading-relaxed text-muted-foreground">
+          {genNote}
         </p>
       )}
 
