@@ -2704,3 +2704,55 @@ produced **0 items** — an empty Trends inbox even though the fetch itself work
   (One `engineSourceRun` row is left `running` from my first probe, whose page-eval was cut at 30s after the items
   were already written; the next run completed `ok` and the count stayed 7 — no duplicate items.)
 
+
+---
+
+## ENGINE — stale `engineSourceRun` cleanup + reaper guard (2026-12-27)
+
+**Commit**: `c6c6282` — ENGINE: stale-run reaper.
+
+**Finding (step 1 — the row I flagged was NOT stuck)**
+Grepped the live runs API (`GET /api/engine/runs`) on the signed-in session:
+
+| id | source | startedAt | status | end state |
+|---|---|---|---|---|
+| `cmy5r1xf2000e104c6200echy` | google-trends | 2026-12-27T11:13:00.015Z | **ok** | finished 11:15:11 · found 7 · inserted 6 · updated 1 · analyzed 1 |
+| `cmy5r4s0p001c104ccqrkx8tn` | google-trends | 2026-12-27T11:15:12.986Z | **ok** | finished 11:16:03 · found 7 · updated 7 · analyzed 3 |
+
+The probe's client-side abort (my 30 s page-eval cut) did **not** kill the serverless function — it kept running and wrote its
+run row through to `ok` (that row is the one that inserted the 6 weak items + updated `bank`). So **no row was marked
+failed**: overwriting a correct `ok` record with `error` would have falsified the audit trail and contradicted the 7
+items it actually wrote. Global stuck check (admin report) confirms `stuckCount: 0` across all users.
+
+**Guard (step 3)**
+- `src/lib/engine/reaper-policy.ts` (new, pure): `STALE_RUN_MS = 15 min`, `STALE_RUN_NOTE`
+  ("Run left \"running\" over 15 minutes — marked failed by the stale-run reaper; superseded by the next sync."),
+  `isStaleRunningRun(run, now, staleMs)` — status must be "running" AND started strictly more than 15 min ago.
+- `src/lib/engine/reaper.ts` (new): `reapStaleEngineRuns({ userId?, note?, now?, staleMs? })` → `findMany` stuck ids →
+  `updateMany` **status "error", error = note, finishedAt = now** (rows kept, never deleted), returns
+  `{ reaped, ids, stuckRemaining }`; fail-soft (a reaper error logs and returns zeros — it can never break a sync).
+  `listStuckEngineRuns()` = read-only report (id, userId, sourceKey, startedAt, ageMinutes).
+- `src/lib/engine/sync.ts`: `syncUserEngine` now calls `await reapStaleEngineRuns({ userId, now: opts.now })` **before**
+  `ensureEngineConfigs` / before any `prisma.engineSourceRun.create` — so every sync self-heals.
+- `src/app/api/admin/engine-runs/reap/route.ts` (new, admin-only via `isAdminUser`, 403 otherwise):
+  `GET` → `{ thresholdMs, note, stuckCount, stuck[] }` (read-only), `POST` → runs the reaper now
+  (optional `{ note }`) → `{ ok, reaped, ids, stuckRemaining }`.
+
+**Verification (step 4, live)**
+- `GET /api/admin/engine-runs/reap` → `{ stuckCount: 0, stuck: [], thresholdMs: 900000 }` — **zero rows stuck
+  "running" older than 15 min** (all users). `POST` → `{ reaped: 0, ids: [], stuckRemaining: 0 }` (nothing to reap).
+- Fresh `POST /api/engine/sync { sourceKeys: ["google-trends"] }` → run `cmy5s6y0w000eb1c5aviyagxj`
+  **status ok** · found 7 · inserted 5 · updated 2 · analyzed 3 · `running` rows afterwards: **0**.
+- Inbox check right after: **12** trends items, **12 distinct queries** (no duplicates) — 1 app-shaped `bank`
+  (KE, score 58.6) + 11 news-spike fallbacks (score 10). The count is 12 rather than 7 because Google's RSS rotated
+  between runs: this run's 7 = 3 weak KE + 3 weak US + `bank` (2 updated + 5 new queries); the earlier run's weak items
+  stay until dismissed. Dedupe verified by 12 distinct titles.
+
+**Tests / build (step 5)**
+- `scripts/engine-test.mjs` → **41 passed, 0 failed** (new: threshold = 15 min; stale boundaries incl. exactly-15-min
+  and missing/garbage/ISO `startedAt`; ok/error rows never reaped; note wording; reaper called BEFORE
+  `engineSourceRun.create`; updateMany + status/error/finishedAt and no delete; fail-soft; admin-only route).
+- Every `scripts/*-test.mjs` → exit 0; `npx tsc --noEmit` → exit 0.
+- Deploy: pushed `c6c6282`, `GET /api/admin/engine-runs/reap` returned **401** unauthenticated right after (route live),
+  then 200 from the signed-in admin session → Vercel deploy of `c6c6282` is serving.
+
