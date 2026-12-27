@@ -206,6 +206,26 @@ export async function listGitHubRepos(
   };
 }
 
+/**
+ * One repo's metadata (GET /repos/{owner}/{repo}) — used by repo import to
+ * verify the repo is reachable with THIS user's token before creating a
+ * project. A 404 propagates as GitHubError so the route can say "not
+ * reachable" instead of a generic failure.
+ */
+export async function getGitHubRepo(
+  token: string,
+  fullName: string
+): Promise<import("./github-repos.ts").RepoRow> {
+  const { isValidRepoFullName, mapRepoRow } = await import("./github-repos.ts");
+  if (!isValidRepoFullName(fullName)) {
+    throw new GitHubError("That is not a valid owner/repo name.", 400);
+  }
+  const data = await gh(token, `/repos/${String(fullName).trim()}`);
+  const row = mapRepoRow(data);
+  if (!row) throw new GitHubError("GitHub returned an unexpected repo payload.", 502);
+  return row;
+}
+
 /** Latest commit on the repo's default branch (null for an empty repo). */
 export async function getLatestGitHubCommit(
   token: string,

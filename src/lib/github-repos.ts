@@ -22,6 +22,15 @@ export type RepoRow = {
 
 export const REPOS_PER_PAGE = 100;
 
+/** "owner/repo" — letters, digits, . _ - on both sides, no path tricks. */
+export function isValidRepoFullName(raw: string): boolean {
+  const value = String(raw ?? "").trim();
+  if (!value || value.length > 140) return false;
+  const parts = value.split("/");
+  if (parts.length !== 2) return false;
+  return parts.every((p) => /^[A-Za-z0-9_.-]+$/.test(p) && p !== "." && p !== "..");
+}
+
 function str(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }

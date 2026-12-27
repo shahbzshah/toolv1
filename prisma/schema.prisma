@@ -203,6 +203,12 @@ model Project {
   repoFullName String?        // "owner/repo"
   repoUrl      String?        // https://github.com/owner/repo
   repoPushedAt DateTime?
+  /// Set when the project was imported from an EXISTING GitHub repo
+  /// (BUILD-PLAN-CLINE-REPO-IMPORT): docs are reverse-engineered and any
+  /// change goes out as a pull request, never straight to the default branch.
+  importedAt    DateTime?
+  /// The imported repo's default branch (PR base); null for Tool-created repos.
+  defaultBranch String?
   notes        String?        @db.Text
   decisions    String?        // JSON array of applied refine decisions — persists the decisions log
   coverageOverrides String?   // JSON object { "<versionKey>": { "<feature>": boolean } } — Stitch coverage audit ticks

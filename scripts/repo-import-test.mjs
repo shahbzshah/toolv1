@@ -8,11 +8,13 @@
 import { readFileSync } from "node:fs";
 import {
   filterRepos,
+  isValidRepoFullName,
   mapRepoRow,
   mapRepoRows,
   parseNextPage,
   prettifyRepoName,
 } from "../src/lib/github-repos.ts";
+import { planRepoImport, reuseImportPayload } from "../src/lib/repo-import.ts";
 
 const root = new URL("../", import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), "utf8");
@@ -115,8 +117,116 @@ check("prettifies camelCase", prettifyRepoName("cashFlowApp") === "Cash Flow App
 check("prettifies plain names", prettifyRepoName("shopfront") === "Shopfront");
 check("empty name falls back honestly", prettifyRepoName("") === "Imported repo");
 
+/* ------------------------------------------- Task 2: import mapping + reuse */
+const now = new Date("2026-12-27T09:00:00Z");
+const repoFixture = mapRepoRow(fixture[0]);
+const created = planRepoImport(repoFixture, null, now);
+check("import creates a project for a new repo", created.action === "create");
+check(
+  "project is linked to the repo, status docs, marked imported",
+  created.action === "create" &&
+    created.project.repoFullName === "megah/toolv1" &&
+    created.project.repoUrl === "https://github.com/megah/toolv1" &&
+    created.project.status === "docs" &&
+    created.project.importedAt === now &&
+    created.project.defaultBranch === "main" &&
+    created.project.repoPushedAt instanceof Date
+);
+check(
+  "project name is the prettified repo name",
+  created.action === "create" && created.project.name === "Toolv1"
+);
+check(
+  "preferences record the repo, privacy and language (import context)",
+  created.action === "create" &&
+    created.project.preferences.includes("Imported from GitHub: megah/toolv1") &&
+    created.project.preferences.includes("public repo") &&
+    created.project.preferences.includes("Main language: TypeScript")
+);
+check(
+  "idea takes the repo description as pitch, no junk features, approved",
+  created.action === "create" &&
+    created.idea.pitch === "Idea engine + PRD pack" &&
+    created.idea.features === "[]" &&
+    created.idea.status === "approved" &&
+    created.idea.title === "Toolv1"
+);
+const noDesc = planRepoImport(
+  { ...repoFixture, description: null, private: true, name: "private-notes", fullName: "megah/private-notes" },
+  null,
+  now
+);
+check(
+  "no description → honest fallback pitch naming the repo",
+  noDesc.action === "create" && noDesc.idea.pitch === "Imported from GitHub: megah/private-notes"
+);
+check(
+  "private repos are marked private in the import context",
+  noDesc.action === "create" && noDesc.project.preferences.includes("private repo")
+);
+const reused = planRepoImport(repoFixture, { id: "proj-1", ideaId: "idea-1" }, now);
+check(
+  "importing the same repo again reuses the existing project (idempotent)",
+  reused.action === "reuse" &&
+    reused.projectId === "proj-1" &&
+    reused.ideaId === "idea-1" &&
+    reused.docsUrl === "/docs/idea-1" &&
+    reused.refineUrl === "/refine/proj-1/idea-1"
+);
+check(
+  "reuse payload handles a project without an idea",
+  JSON.stringify(reuseImportPayload({ id: "proj-2", ideaId: null })) ===
+    JSON.stringify({ projectId: "proj-2", ideaId: null, docsUrl: null, refineUrl: null })
+);
+check("owner/repo validation accepts real names", isValidRepoFullName("octocat/hello-world") && isValidRepoFullName("megah/tool_v1.js"));
+check(
+  "owner/repo validation rejects traversal and junk",
+  !isValidRepoFullName("octocat") &&
+    !isValidRepoFullName("../etc/passwd") &&
+    !isValidRepoFullName("owner/repo/extra") &&
+    !isValidRepoFullName("owner/..") &&
+    !isValidRepoFullName("") &&
+    !isValidRepoFullName("owner/repo name")
+);
+
 /* ------------------------------------------------------------ source guards */
 const route = read("src/app/api/github/repos/route.ts");
+const importRoute = read("src/app/api/github/repos/import/route.ts");
+const schema = read("prisma/schema.prisma");
+const migrationSql = read("prisma/migrations/20261227090000_repo_import/migration.sql");
+const { isSafeAdditiveMigration } = await import("./deploy-migrate.mjs");
+
+check(
+  "import endpoint: real session, owner-scoped idempotency, verified repo, no push",
+  importRoute.includes("requireUser(req, { allowBypass: false })") &&
+    importRoute.includes("importedAt: { not: null }") &&
+    importRoute.includes("getGitHubRepo(connection.token, fullName)") &&
+    importRoute.includes("planRepoImport(repo, null, new Date())") &&
+    !/pushPackToGitHub|createOrUpdateFileContents/.test(importRoute)
+);
+check(
+  "import endpoint maps GitHub errors honestly (401 reconnect, 404 repo, 403 rate)",
+  importRoute.includes('err.status === 401') &&
+    importRoute.includes('err.status === 404') &&
+    importRoute.includes("needsReconnect: true") &&
+    importRoute.includes("rate limit")
+);
+check(
+  "import creates one project + one idea and returns the docs url",
+  importRoute.includes("prisma.project.create") &&
+    importRoute.includes("prisma.idea.create") &&
+    importRoute.includes("docsUrl: `/docs/${idea.id}`")
+);
+check(
+  "Project carries importedAt + defaultBranch in the schema",
+  /importedAt\s+DateTime\?/.test(schema) && /defaultBranch\s+String\?/.test(schema)
+);
+check(
+  "migration is additive, idempotent and BOM-free",
+  isSafeAdditiveMigration(migrationSql) &&
+    migrationSql.includes('ADD COLUMN IF NOT EXISTS "importedAt"') &&
+    migrationSql.includes('ADD COLUMN IF NOT EXISTS "defaultBranch"')
+);
 const page = read("src/app/repos/page.tsx");
 const header = read("src/components/AppHeader.tsx");
 const github = read("src/lib/github.ts");
