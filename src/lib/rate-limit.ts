@@ -86,6 +86,10 @@ export function rateLimitRuleForPath(pathname: string): RateLimitRule | null {
   if (/^\/api\/github\/repos(\/|$)/.test(pathname)) {
     return GITHUB_REPOS_RULE;
   }
+  // Google Trends keyword lookup (Refine "Check demand").
+  if (pathname === "/api/trends/demand") {
+    return { key: "trends-demand", max: 30, windowMs: MINUTE };
+  }
   const ai = AI_RATE_LIMITED.some(
     (p) => pathname === p || pathname.startsWith(p + "/")
   );

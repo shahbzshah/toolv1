@@ -13,6 +13,7 @@ import { inferAppPlatform } from "@/lib/platforms";
 import { draftIdeaFromSource } from "@/lib/refine-draft";
 import { sentenceSafeCut } from "@/lib/doc-health";
 import type { EngineAnalysis } from "@/lib/engine/sources";
+import { trendFactFromMetrics, formatTrendContext } from "@/lib/trend-context";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -50,6 +51,7 @@ export async function POST(
       platformHint: true,
       ideaBrief: true,
       analysis: true,
+      metrics: true,
       status: true,
     },
   });
@@ -178,6 +180,20 @@ export async function POST(
     .filter(Boolean)
     .join("\n\n")
     .slice(0, 16000);
+  // Trends item → real demand proof travels with the project: Refine chat and
+  // every generated doc read project.preferences, so the PRD cites the geo and
+  // the dates instead of inventing a percentage.
+  let trendMetrics: Record<string, unknown> | null = null;
+  if (item.sourceKey === "google-trends" && item.metrics) {
+    try {
+      trendMetrics = JSON.parse(item.metrics) as Record<string, unknown>;
+    } catch {
+      trendMetrics = null;
+    }
+  }
+  const trendBlock =
+    item.sourceKey === "google-trends" ? formatTrendContext(trendFactFromMetrics(item.title, trendMetrics)) : "";
+  const preferencesWithTrend = [trendBlock, preferences].filter(Boolean).join("\n\n").slice(0, 16000);
   const platform =
     source.platform === "mobile" || item.platformHint === "mobile"
       ? "mobile"
@@ -196,7 +212,7 @@ export async function POST(
       category: (source.category || "from-engine").slice(0, 120),
       platform,
       status: "refine",
-      preferences: preferences || null,
+      preferences: preferencesWithTrend || null,
     },
     select: { id: true },
   });

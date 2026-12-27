@@ -280,5 +280,86 @@ check(
   ideasPage.includes('it.badge === "Breakout" ? "sc-toppick" : "sc-item-kw"') && ideasPage.includes("▲ Breakout")
 );
 
+/* ============================================ Task 3: Refine demand proof === */
+const { formatTrendContext, trendFactFromMetrics } = await import("../src/lib/trend-context.ts");
+
+const metricsFixture = {
+  growth: "Breakout",
+  geos: "KE,US",
+  geo: "US",
+  traffic: 1000,
+  trafficLabel: "1K+",
+  date: "2026-12-27",
+  history: JSON.stringify([
+    { d: "2026-12-26", t: 200, g: "KE" },
+    { d: "2026-12-27", t: 1000, g: "KE" },
+  ]),
+};
+const fact = trendFactFromMetrics("invoice generator", metricsFixture);
+check("fact built from stored metrics", !!fact && fact.growth === "Breakout" && fact.geos.join(",") === "KE,US" && fact.points.length === 2 && fact.trafficLabel === "1K+");
+check("fact is null when there is nothing real to show", trendFactFromMetrics("x", null) === null && trendFactFromMetrics("x", {}) === null && trendFactFromMetrics("", metricsFixture) === null);
+
+const block = formatTrendContext(fact);
+check(
+  "prompt block cites query, geos, growth label, buckets + dates, explore link",
+  block.includes('Query: "invoice generator"') &&
+    block.includes("Geos: KE, US") &&
+    block.includes("Growth label: Breakout") &&
+    block.includes("2026-12-26 KE 200+") &&
+    block.includes("2026-12-27 KE 1000+") &&
+    block.includes("Latest traffic bucket: 1K+") &&
+    block.includes("trends.google.com/trends/explore?q=invoice%20generator")
+);
+check(
+  "prompt block forbids invented numbers and contains no invented percentage",
+  /never state a percentage/i.test(block) && !/\d+\s*%/.test(block)
+);
+check(
+  "EXCLUDES: no data → empty block (the prompt then says nothing about trends)",
+  formatTrendContext(null) === "" && formatTrendContext(trendFactFromMetrics("x", {})) === ""
+);
+check(
+  "fact from percentages-style growth still formats honestly (label as stored)",
+  formatTrendContext({ query: "q", growth: "+250%", geos: ["KE"], trafficLabel: null, points: [], exploreUrl: "https://trends.google.com/trends/explore?q=q" }).includes("Growth label: +250%")
+);
+
+const chatSrc = read("src/app/api/refine/chat/route.ts");
+const toRefineSrc = read("src/app/api/engine/items/[id]/to-refine/route.ts");
+const refinePage = read("src/app/refine/[projectId]/[ideaId]/page.tsx");
+const panelSrc = read("src/components/TrendDemandPanel.tsx");
+const demandRoute = read("src/app/api/trends/demand/route.ts");
+const demandLib = read("src/lib/engine/trend-demand.ts");
+
+check(
+  "Refine chat injects the trend block into its context",
+  chatSrc.includes("lookupTrendDemand(auth.user.id, idea.title)") &&
+    chatSrc.includes("formatTrendContext(trendDemand?.fact ?? null)") &&
+    chatSrc.includes('trendBlock ? `\\n${trendBlock}` : ""')
+);
+check(
+  "to-refine carries the demand block in project.preferences (Refine chat + PRD docgen read it)",
+  toRefineSrc.includes("formatTrendContext(trendFactFromMetrics(item.title, trendMetrics))") &&
+    toRefineSrc.includes("preferences: preferencesWithTrend || null")
+);
+check(
+  "Refine page renders the demand panel and the Check demand box",
+  refinePage.includes("<TrendDemandPanel query={idea?.title ?? \"\"} />") &&
+    panelSrc.includes("Check demand") &&
+    panelSrc.includes("/api/trends/demand")
+);
+check(
+  "demand panel shows honest states (no data / paused / off) and never fakes related queries",
+  panelSrc.includes("Related queries: not carried by Google") &&
+    demandLib.includes('"no-data"') &&
+    demandLib.includes('"paused"') &&
+    demandLib.includes('"disabled"')
+);
+check(
+  "demand endpoint: real session, keyword required, rate-limited",
+  demandRoute.includes("requireUser(req, { allowBypass: false })") &&
+    demandRoute.includes('error: "Missing q."') &&
+    read("src/lib/rate-limit.ts").includes('pathname === "/api/trends/demand"')
+);
+
 console.log(`\n${fails === 0 ? "ALL PASS" : `${fails} FAILED`}`);
 process.exitCode = fails === 0 ? 0 : 1;

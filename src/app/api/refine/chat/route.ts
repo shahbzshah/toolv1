@@ -9,6 +9,8 @@ import {
   cleanFeatureList,
   MIN_BRIEF_FEATURES,
 } from "@/lib/scout/review-brief";
+import { lookupTrendDemand } from "@/lib/engine/trend-demand";
+import { formatTrendContext } from "@/lib/trend-context";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -170,6 +172,10 @@ export async function POST(req: Request) {
   const briefDoc = await prisma.document
     .findUnique({ where: { ideaId_kind: { ideaId: idea.id, kind: "REFINED_BRIEF" } } })
     .catch(() => null);
+  // Google Trends demand proof (real numbers only; empty string when there is
+  // no data, so the model says nothing instead of inventing a percentage).
+  const trendDemand = await lookupTrendDemand(auth.user.id, idea.title).catch(() => null);
+  const trendBlock = formatTrendContext(trendDemand?.fact ?? null);
   const context = [
     `App idea: ${idea.title}`,
     `Current pitch: ${idea.pitch}`,
@@ -185,6 +191,7 @@ export async function POST(req: Request) {
     idea.project.preferences
       ? `\nMarket analysis:\n${idea.project.preferences}`
       : "",
+    trendBlock ? `\n${trendBlock}` : "",
   ].join("\n");
 
   const history = await prisma.refineMessage.findMany({

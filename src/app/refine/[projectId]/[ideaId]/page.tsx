@@ -14,6 +14,7 @@ import { usePageTitle } from "@/lib/usePageTitle";
 import QuotaIndicator from "@/components/QuotaIndicator";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import ScoutMarkdown from "@/components/scout/ScoutMarkdown";
+import TrendDemandPanel from "@/components/TrendDemandPanel";
 import { timeAgo } from "@/lib/hunter/ui";
 import { MIN_BRIEF_FEATURES } from "@/lib/scout/review-brief";
 import { Card, EmptyState, Expander, Modal, Spinner, toast } from "@/components/ui";
@@ -1413,6 +1414,9 @@ export default function RefinePage({
               </div>
             )}
           </Card>
+
+          {/* Demand proof: Google Trends numbers for the idea title + a keyword check */}
+          <TrendDemandPanel query={idea?.title ?? ""} />
 
           {/* Draft from analysis — also shown when the feature list is empty
               or junk (<4), so a failed intake draft never blocks the user. */}
