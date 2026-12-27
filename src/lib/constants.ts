@@ -94,7 +94,7 @@ export const DOC_KINDS: DocKindDef[] = [
     title: "Coding Rules & Conventions",
     skipDesignContext: true,
     instructions:
-      "Include: naming conventions (files, variables, components, DB), code style rules, file organization rules, git commit conventions, testing expectations, and things to never do. Make rules concrete and enforceable. Then include a MANDATORY Security Checklist section with a concrete, enforceable rule for EACH of these 20 items — no item may be skipped or summarized away: " +
+      "Include: naming conventions (files, variables, components, DB), code style rules, file organization rules, git commit conventions, testing expectations, and things to never do. Make rules concrete and enforceable. Then include a MANDATORY Security Checklist section with a concrete, enforceable rule for EACH of these 24 items — no item may be skipped or summarized away: " +
       "1. Hide API keys — all secrets in environment variables only, never in source code, client bundles, or logs; separate public vs secret keys. " +
       "2. Purge Git secrets — no secrets ever committed; .gitignore/.env.example patterns; rotate any exposed credential immediately; scrub history if leaked. " +
       "3. Use public DB key — client apps use only the public/anon key; service_role/admin keys stay server-side only. " +
@@ -110,11 +110,15 @@ export const DOC_KINDS: DocKindDef[] = [
       "13. Parameterize queries — ORM or parameterized statements only; zero string-interpolated SQL. " +
       "14. Validate all input — server-side schema validation (e.g. zod) on every endpoint; reject unknown fields. " +
       "15. Escape user content — escape/sanitize all user content at render; CSP as backstop against XSS. " +
-      "16. Restrict file uploads — allowlist file types, size caps, scan content, store outside web root, never execute uploads. " +
+      "16. Restrict file uploads and storage — allowlist file types, size caps, scan content, store outside web root, never execute uploads; storage buckets private by default, user files served only via short-lived signed URLs after an ownership check, never public-by-link. " +
       "17. Trim API responses — return only fields the client needs; strip password hashes, tokens, internal IDs. " +
       "18. Add security headers — Content-Security-Policy, Strict-Transport-Security, X-Frame-Options, X-Content-Type-Options, Referrer-Policy. " +
       "19. Force HTTPS — redirect all HTTP to HTTPS; HSTS with preload; no mixed content. " +
-      "20. Scan dependencies — lockfiles committed; automated vulnerability scanning (e.g. npm audit/Dependabot); patch critical CVEs promptly.",
+      "20. Scan dependencies — lockfiles committed; automated vulnerability scanning (e.g. npm audit/Dependabot); patch critical CVEs promptly; before installing any package, verify it actually exists on the official registry with the exact name (AI-hallucinated and typosquatted package names are an attack vector) and prefer well-maintained packages. " +
+      "21. Server sets the price — prices, totals, discounts and entitlements are computed server-side from trusted data only; never accept an amount, price or plan sent by the browser. " +
+      "22. Lock admin surfaces — admin pages and endpoints are authorized server-side on every request (role check), never merely hidden from navigation; an unauthenticated or non-admin request to any admin route must fail. " +
+      "23. Cap AI and paid-API usage — per-user and global rate limits plus a hard daily/monthly spend cap with alerts on every AI or paid third-party endpoint, so abuse or a bug cannot drain the balance overnight. " +
+      "24. Verify payment webhooks — confirm payment state only from the gateway server-side: verify webhook signatures, re-check the transaction with the provider API, and make fulfillment idempotent; never trust a browser redirect or client claim that payment succeeded.",
   },
   {
     kind: "ARCHITECTURE",
