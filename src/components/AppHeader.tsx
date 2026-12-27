@@ -449,7 +449,7 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
                   : "text-muted-foreground hover:bg-muted hover:text-foreground"
               }`}
             >
-              <span aria-hidden className="material-symbols text-[18px] leading-none">inventory_2</span>
+              <span aria-hidden className="material-symbols text-[18px] leading-none">inventory</span>
               <span className="flex-1 whitespace-nowrap">My Repos</span>
             </Link>
             <Link
@@ -872,7 +872,7 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
                 Build Progress
               </Link>
               <Link href="/repos" onClick={() => setDrawerOpen(false)} className="btn-ghost justify-start">
-                <span aria-hidden className="material-symbols text-[18px] leading-none">inventory_2</span>
+                <span aria-hidden className="material-symbols text-[18px] leading-none">inventory</span>
                 My Repos
               </Link>
               <Link href="/settings" onClick={() => setDrawerOpen(false)} className="btn-ghost justify-start">

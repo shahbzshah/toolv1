@@ -863,6 +863,12 @@ check(
   "nav item exists in the sidebar AND the mobile drawer",
   (header.match(/href="\/repos"/g) || []).length >= 2 && header.includes("My Repos")
 );
+check(
+  "nav icon uses a glyph that exists in the self-hosted Material Symbols subset",
+  // checked live against /fonts/material-symbols-outlined.woff2: inventory_2
+  // has NO ligature there (rendered 60px of raw text), inventory does (24px).
+  header.includes('>inventory</span>') && !header.includes("inventory_2")
+);
 
 console.log(`\n${fails === 0 ? "ALL PASS" : `${fails} FAILED`}`);
 process.exitCode = fails === 0 ? 0 : 1;
