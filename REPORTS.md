@@ -2657,3 +2657,42 @@ at ~24px.
 `scripts/repo-import-test.mjs` so `inventory_2` cannot come back. `scripts/repo-import-test.mjs` → ALL PASS,
 `npx tsc --noEmit` → exit 0.
 
+
+---
+
+## FIX — Google Trends inbox empty (junk filter dropped every RSS title) (2026-12-27)
+
+**Commit**: `b537854` — FIX: Google Trends inbox empty (rebased onto `c6a5a32`).
+
+**Root cause**: the Google Trends junk filter was absolute. Real RSS days are often 100% celebrity/sport/news
+(`diego forlan`, `hull city vs liverpool`, `chadwick boseman`, …), so `trendAppAngle` dropped every title and the source
+produced **0 items** — an empty Trends inbox even though the fetch itself worked.
+
+**Fix (top-3-per-geo fallback, scored low)**
+- `src/lib/engine/trends-parse.ts`: new pure `selectTrendEntries(entries, { accepted, accept, maxWeakPerGeo })` —
+  app-shaped (and AI-accepted borderline) entries **always** pass as normal (`weak: false`); each geo then keeps its
+  **top 3** remaining entries in Google's own feed order as weak fallbacks. `TRENDS_WEAK_PER_GEO = 3`, `trendEntryKey`.
+- `src/lib/engine/trends.ts`: `collectTrends` uses it; a weak item gets `metrics.weak = 1`, tag `news spike`, summary
+  "… · news spike — weak app angle", and its growth label is still stored (real data) but not badged. An item surfaced as
+  weak in one geo and app-shaped in another is **not** weak (any real sighting wins).
+- `src/lib/engine/score.ts`: `isWeakTrendItem` + `TREND_WEAK_MAX_SCORE = 10` — weak items take `raw − 30` clamped to
+  ≤ 10, so **every** real app-shaped trend (≥ ~12 even a week old) ranks above them; app-shaped trends score exactly as
+  before (growth + KE boost + 7-day decay untouched).
+- `src/lib/engine/sync.ts`: the `weak` flag survives the history merge (`merged.weak = …`).
+- `src/app/api/ideas/feed/route.ts`: weak → badge **"News spike — weak app angle"** (app-shaped keep the growth badge);
+  weak rows are excluded from the Hunter trend-badge lookup.
+- `src/app/api/engine/trends/spikes/route.ts`: weak rows never become "Trend spike" cards.
+- `src/lib/trend-context.ts` + `src/lib/engine/trend-demand.ts`: a weak spike yields **no** demand-proof fact (never
+  cited in a PRD / Refine prompt); "Check demand" says plainly that the keyword only appeared as a news spike.
+- `src/app/ideas/page.tsx`: the badge tooltip explains the weak label ("kept so the inbox never goes empty, scored low").
+- `scripts/google-trends-test.mjs`: **all-junk RSS fixture (6 KE + 6 US real junk titles) → 3 items per geo, weak,
+  top-of-feed order, 6 dropped**; app-shaped entries stay normal and list first; AI-accepted borderline counts as
+  app-shaped; `maxWeakPerGeo: 0` restores strict mode; weak score ≤ 10 and below app-shaped (also a week-old app-shaped
+  trend still beats a fresh weak spike); weak → no demand fact; guards for the badge text, sync flag, spikes/Hunter
+  exclusion.
+
+**Verified**
+- `node scripts/google-trends-test.mjs` → **ALL PASS**; every `scripts/*-test.mjs` → exit 0; `npx tsc --noEmit` → exit 0;
+  `npx next build` → succeeded.
+- Live proof (after deploy): Google Trends sync run + inbox count — see the entry appended below once measured.
+
