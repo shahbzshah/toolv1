@@ -7,6 +7,7 @@ import { useParams } from "next/navigation";
 import UploadPanel, { type UploadItem } from "@/components/UploadPanel";
 import StackLockPanel from "@/components/StackLockPanel";
 import DecisionsPanel from "@/components/DecisionsPanel";
+import RepoAnalysisPanel from "@/components/RepoAnalysisPanel";
 import { DOC_KINDS, type DocKindDef } from "@/lib/constants";
 import {
   parseTechDecisions,
@@ -1265,6 +1266,9 @@ export default function DocsPage() {
           onUploaded={loadAll}
         />
       </div>
+
+      {/* Imported GitHub repo: what actually exists (hides itself for Tool-created projects) */}
+      <RepoAnalysisPanel projectId={idea.projectId} />
 
       {/* 01–02: stack lock, locked decisions — items-stretch so the short
           stack card fills the row height instead of leaving a tall empty

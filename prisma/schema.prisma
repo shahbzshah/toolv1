@@ -209,6 +209,10 @@ model Project {
   importedAt    DateTime?
   /// The imported repo's default branch (PR base); null for Tool-created repos.
   defaultBranch String?
+  /// Imported-repo analysis brief: bounded JSON snapshot of what exists in the
+  /// repo (stack, folders, docs, tasks, commits, facts). Secrets are redacted
+  /// before this is written (src/lib/repo-snapshot.ts).
+  importBrief   String?  @db.Text
   notes        String?        @db.Text
   decisions    String?        // JSON array of applied refine decisions — persists the decisions log
   coverageOverrides String?   // JSON object { "<versionKey>": { "<feature>": boolean } } — Stitch coverage audit ticks

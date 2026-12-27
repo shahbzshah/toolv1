@@ -226,6 +226,64 @@ export async function getGitHubRepo(
   return row;
 }
 
+/** Byte counts per language (GET /repos/{full}/languages). */
+export async function getGitHubLanguages(
+  token: string,
+  repoFullName: string
+): Promise<Record<string, number>> {
+  const data = await gh(token, `/repos/${repoFullName}/languages`);
+  const out: Record<string, number> = {};
+  if (data && typeof data === "object") {
+    for (const [name, bytes] of Object.entries(data as Record<string, unknown>)) {
+      const n = Number(bytes);
+      if (Number.isFinite(n) && n > 0) out[name] = n;
+    }
+  }
+  return out;
+}
+
+/**
+ * Full recursive file tree for a ref. `truncated` is GitHub's own flag (the
+ * listing stops at its internal limit) — callers must surface it honestly.
+ */
+export async function getGitHubTree(
+  token: string,
+  repoFullName: string,
+  ref: string
+): Promise<{ entries: Array<{ path: string; type: "blob" | "tree"; size: number | null }>; truncated: boolean }> {
+  const { parseTree } = await import("./repo-analysis.ts");
+  const data = await gh(
+    token,
+    `/repos/${repoFullName}/git/trees/${encodeURIComponent(ref)}?recursive=1`
+  );
+  return parseTree(data);
+}
+
+/** Most recent commits (message + date), newest first. Empty repo → []. */
+export async function listGitHubCommits(
+  token: string,
+  repoFullName: string,
+  limit = 20
+): Promise<Array<{ message: string; date: string | null }>> {
+  try {
+    const rows = (await gh(
+      token,
+      `/repos/${repoFullName}/commits?per_page=${Math.max(1, Math.min(50, limit))}`
+    )) as Array<{
+      commit?: { message?: string; author?: { date?: string }; committer?: { date?: string } };
+    }>;
+    if (!Array.isArray(rows)) return [];
+    return rows.slice(0, limit).map((r) => ({
+      message: String(r?.commit?.message ?? "").split(/\r?\n/)[0]?.slice(0, 240) ?? "",
+      date: r?.commit?.committer?.date ?? r?.commit?.author?.date ?? null,
+    }));
+  } catch (err) {
+    // Empty repo answers 409 "Git Repository is empty." — no commits is a fact, not a failure.
+    if (err instanceof GitHubError && (err.status === 409 || err.status === 404)) return [];
+    throw err;
+  }
+}
+
 /** Latest commit on the repo's default branch (null for an empty repo). */
 export async function getLatestGitHubCommit(
   token: string,

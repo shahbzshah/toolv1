@@ -15,6 +15,18 @@ import {
   prettifyRepoName,
 } from "../src/lib/github-repos.ts";
 import { planRepoImport, reuseImportPayload } from "../src/lib/repo-import.ts";
+import {
+  briefToPrompt,
+  buildRepoBrief,
+  detectEntryPoints,
+  detectPackageManager,
+  detectStack,
+  KEY_FILE_PATHS,
+  parseManifest,
+  parseTree,
+  redactSecrets,
+  summarizeFolders,
+} from "../src/lib/repo-analysis.ts";
 
 const root = new URL("../", import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), "utf8");
@@ -189,6 +201,155 @@ check(
     !isValidRepoFullName("owner/repo name")
 );
 
+/* ------------------------------- Task 3: snapshot parsing + stack detection */
+const treeJson = {
+  truncated: false,
+  tree: [
+    { path: "src", type: "tree" },
+    { path: "src/index.ts", type: "blob", size: 1200 },
+    { path: "src/lib/util.ts", type: "blob", size: 800 },
+    { path: "docs", type: "tree" },
+    { path: "docs/PRD.md", type: "blob", size: 4000 },
+    { path: "docs/TASKS.md", type: "blob", size: 900 },
+    { path: "app", type: "tree" },
+    { path: "app/layout.tsx", type: "blob", size: 900 },
+    { path: "app/page.tsx", type: "blob", size: 1500 },
+    { path: "node_modules/react/index.js", type: "blob", size: 10 },
+    { path: ".github", type: "tree" },
+    { path: ".github/workflows/ci.yml", type: "blob", size: 300 },
+    { path: "__tests__/util.test.ts", type: "blob", size: 400 },
+    { path: "package.json", type: "blob", size: 900 },
+    { path: "README.md", type: "blob", size: 2000 },
+    { path: ".env", type: "blob", size: 120 },
+    { path: ".env.example", type: "blob", size: 200 },
+    { path: "pnpm-lock.yaml", type: "blob", size: 90000 },
+  ],
+};
+const parsedTree = parseTree(treeJson);
+check("tree parser keeps blobs + trees, reads truncated flag", parsedTree.entries.length === 18 && parsedTree.truncated === false);
+check("tree parser reports truncated honestly", parseTree({ truncated: true, tree: [] }).truncated === true);
+const folders = summarizeFolders(parsedTree.entries);
+check(
+  "folder summary counts files and skips node_modules",
+  folders.find((f) => f.path === "src")?.files === 2 &&
+    folders.find((f) => f.path === "app")?.files === 2 &&
+    !folders.some((f) => f.path === "node_modules")
+);
+check(
+  "entry points detected from the tree",
+  detectEntryPoints(parsedTree.entries).includes("src/index.ts") &&
+    detectEntryPoints(parsedTree.entries).includes("app/layout.tsx")
+);
+check("package manager detected from the lockfile", detectPackageManager(parsedTree.entries) === "pnpm");
+check(
+  "package.json dependencies parsed",
+  JSON.stringify(parseManifest("package.json", JSON.stringify({ dependencies: { next: "14", react: "18" }, devDependencies: { typescript: "5" } }))) ===
+    JSON.stringify(["next", "react", "typescript"])
+);
+check(
+  "requirements.txt parsed (comments skipped)",
+  JSON.stringify(parseManifest("requirements.txt", "# comment\nfastapi==0.1\nsqlalchemy\n")) ===
+    JSON.stringify(["fastapi", "sqlalchemy"])
+);
+check(
+  "pubspec.yaml dependencies parsed",
+  JSON.stringify(parseManifest("pubspec.yaml", "name: app\ndependencies:\n  flutter:\n    sdk: flutter\n  http: ^1.0.0\n")) ===
+    JSON.stringify(["flutter", "http"])
+);
+check(
+  "go.mod requires parsed",
+  parseManifest("go.mod", "module x\nrequire (\n  github.com/gin-gonic/gin v1.9.0\n)\n").includes("github.com/gin-gonic/gin")
+);
+check("malformed manifest never throws", Array.isArray(parseManifest("package.json", "{bad json")));
+const stack = detectStack({
+  languages: { TypeScript: 700000, CSS: 50000, JavaScript: 20000 },
+  dependencies: ["next", "react", "@prisma/client", "tailwindcss", "typescript"],
+  entries: parsedTree.entries,
+});
+check(
+  "stack detection: Next.js + React + Prisma + Tailwind + App Router + CI",
+  ["TypeScript", "Next.js", "React", "Prisma", "Tailwind CSS", "Next.js App Router", "GitHub Actions"].every((s) => stack.includes(s)),
+  stack.join(", ")
+);
+
+/* ------------------------------------------ Task 3: redaction + brief build */
+const dirty = [
+  "AWS_KEY=AKIAIOSFODNN7EXAMPLE",
+  "GITHUB_TOKEN=ghp_1234567890abcdefghijklmnopqrstuvwx",
+  "OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwxyz012345",
+  "Authorization: Bearer abcdefghijklmnopqrstuvwxyz.123456",
+  "DB_PASSWORD=hunter2secret",
+  "-----BEGIN RSA PRIVATE KEY-----",
+  "MIIEowIBAAKCAQEAt",
+  "-----END RSA PRIVATE KEY-----",
+].join("\n");
+const cleaned = redactSecrets(dirty);
+check(
+  "redaction strips keys, tokens, bearer values and private key blocks",
+  cleaned.redacted >= 5 &&
+    !cleaned.text.includes("AKIAIOSFODNN7EXAMPLE") &&
+    !cleaned.text.includes("ghp_1234567890") &&
+    !cleaned.text.includes("sk-abcdefghijklmnop") &&
+    !cleaned.text.includes("hunter2secret") &&
+    !cleaned.text.includes("MIIEowIBAAKCAQEAt") &&
+    cleaned.text.includes("DB_PASSWORD=[REDACTED]")
+);
+check("clean text is left alone", redactSecrets("nothing secret here").redacted === 0);
+
+const brief = buildRepoBrief({
+  repo: {
+    fullName: "megah/toolv1",
+    description: "Idea engine",
+    defaultBranch: "main",
+    private: true,
+    archived: false,
+    pushedAt: "2026-12-26T10:00:00Z",
+    htmlUrl: "https://github.com/megah/toolv1",
+  },
+  languages: { TypeScript: 700000, CSS: 50000 },
+  entries: parsedTree.entries,
+  treeTruncated: false,
+  files: {
+    "package.json": JSON.stringify({ dependencies: { next: "14.2.0", react: "18.3.1" }, devDependencies: { typescript: "5.5.4" } }),
+    "README.md": "# Tool\n\n## Install\nnpm i\n\n## Usage\nrun\n",
+    "docs/TASKS.md": "# TASKS\n## Phase 1\n- [x] one\n- [ ] two\n- [ ] three\n",
+    "REPORTS.md": "# REPORTS\n## T1\n- done\n## T2\n- done\n",
+    ".env.example": "MEGAHAI_API_KEY=\n",
+  },
+  skippedFiles: ["Cargo.toml"],
+  commits: [{ message: "Initial commit", date: "2026-12-20T10:00:00Z" }],
+  now: new Date("2026-12-27T10:00:00Z"),
+});
+check("brief: tasks progress from docs/TASKS.md", brief.tasks?.done === 1 && brief.tasks?.total === 3 && brief.tasks?.path === "docs/TASKS.md");
+check("brief: reports entries counted", brief.reports?.entries === 2);
+check("brief: docs listed from the tree", brief.docs.includes("docs/PRD.md") && brief.docs.includes("README.md"));
+check(
+  "brief: facts are real (CI, tests, env example, secrets file present)",
+  brief.facts.hasCi === true &&
+    brief.facts.hasTests === true &&
+    brief.facts.envExample === true &&
+    brief.facts.secretsFilePresent === true
+);
+check("brief: no README sections invented (license/config missing)", brief.facts.missingReadmeSections.includes("license"));
+check(
+  "brief: skipped files + secrets file become honest notes",
+  brief.notes.some((n) => n.includes("Skipped 1 key file")) && brief.notes.some((n) => n.includes("never read"))
+);
+check("brief: truncated when a file was skipped", brief.truncated === true);
+const prompt = briefToPrompt(brief);
+check(
+  "prompt text carries facts and never a secret",
+  prompt.includes("megah/toolv1") &&
+    prompt.includes("Detected stack:") &&
+    prompt.includes("TASKS file: docs/TASKS.md — 1/3 tasks checked") &&
+    !/AKIA|ghp_|sk-[a-z0-9]{20}/i.test(prompt)
+);
+check("prompt for no brief is empty", briefToPrompt(null) === "");
+check(
+  ".env is never in the key-file list (secrets are never fetched)",
+  !KEY_FILE_PATHS.includes(".env") && !KEY_FILE_PATHS.includes(".env.local")
+);
+
 /* ------------------------------------------------------------ source guards */
 const route = read("src/app/api/github/repos/route.ts");
 const importRoute = read("src/app/api/github/repos/import/route.ts");
@@ -226,6 +387,44 @@ check(
   isSafeAdditiveMigration(migrationSql) &&
     migrationSql.includes('ADD COLUMN IF NOT EXISTS "importedAt"') &&
     migrationSql.includes('ADD COLUMN IF NOT EXISTS "defaultBranch"')
+);
+
+/* Task 3 guards: snapshot bounds, redaction before store, analysis endpoint */
+const snapshot = read("src/lib/repo-snapshot.ts");
+const analysisRoute = read("src/app/api/github/repos/analysis/route.ts");
+const briefMigration = read("prisma/migrations/20261227100000_repo_brief/migration.sql");
+const docsPage = read("src/app/docs/[ideaId]/page.tsx");
+const panel = read("src/components/RepoAnalysisPanel.tsx");
+
+check(
+  "snapshot bounds: 200 KB per key file, 400 KB total, 3000 tree entries",
+  snapshot.includes("MAX_KEY_FILE_BYTES = 200_000") &&
+    snapshot.includes("MAX_TOTAL_FILE_BYTES = 400_000") &&
+    snapshot.includes("MAX_TREE_ENTRIES = 3_000")
+);
+check(
+  "snapshot redacts every key file before it is used",
+  snapshot.includes("redactSecrets(capped).text") && snapshot.includes("redactSecrets(c.message).text")
+);
+check(
+  "analysis endpoint is owner-scoped and never pushes",
+  analysisRoute.includes("where: { id: projectId, userId }") &&
+    analysisRoute.includes("requireUser(req, { allowBypass: false })") &&
+    analysisRoute.includes("importedAt") &&
+    !/pushPackToGitHub|createOrUpdateFileContents/.test(analysisRoute)
+);
+check(
+  "importBrief column is additive in the schema + migration",
+  /importBrief\s+String\?/.test(schema) &&
+    isSafeAdditiveMigration(briefMigration) &&
+    briefMigration.includes('ADD COLUMN IF NOT EXISTS "importBrief"')
+);
+check(
+  "Docs page renders the analysis panel (self-hiding for non-imported projects)",
+  docsPage.includes("RepoAnalysisPanel projectId={idea.projectId}") &&
+    panel.includes("Imported repo analysis") &&
+    panel.includes("Refresh analysis") &&
+    panel.includes("/api/github/repos/analysis")
 );
 const page = read("src/app/repos/page.tsx");
 const header = read("src/components/AppHeader.tsx");
