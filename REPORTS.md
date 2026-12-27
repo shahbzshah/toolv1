@@ -2694,5 +2694,13 @@ produced **0 items** — an empty Trends inbox even though the fetch itself work
 **Verified**
 - `node scripts/google-trends-test.mjs` → **ALL PASS**; every `scripts/*-test.mjs` → exit 0; `npx tsc --noEmit` → exit 0;
   `npx next build` → succeeded.
-- Live proof (after deploy): Google Trends sync run + inbox count — see the entry appended below once measured.
+- Live proof (after deploy, Brave, signed-in session on https://thetool.megahent.cv, 2026-12-27):
+  `POST /api/engine/sync { sourceKeys: ["google-trends"] }` → run `ok`, **found 7 · inserted 6 · updated 1 · analyzed 1**.
+  `GET /api/engine/items?source=google-trends` → **7 items = 1 app-shaped + 6 weak** (3 weak for KE, 3 for US).
+  `GET /api/ideas/feed` → `counts.trends = 7` (all 347). Inbox rows: `bank` (Google Trends · KE) badge **New**,
+  score **signal 59**; the 6 news spikes (`sam elliott`, `elizabeth hurley christmas photo`, `truck`,
+  `president of the democratic republic of the congo`, `hezbollah`, `kenya meteorological department`) badge
+  **News spike — weak app angle**, score **signal 10** each — every app-shaped trend ranks above them.
+  (One `engineSourceRun` row is left `running` from my first probe, whose page-eval was cut at 30s after the items
+  were already written; the next run completed `ok` and the count stayed 7 — no duplicate items.)
 
