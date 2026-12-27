@@ -2211,4 +2211,21 @@ warning).
 `/hunter/opportunities/cmy3vzwgp00ii1219gdhh1ysv` (review panel run: succeeds or one clean error
 card with manual Retry, cached review stays visible, no 502 spam in the console/network).
 
+### Live test result (2f710ce, Vercel READY) + follow-up
+
+- Live `POST /api/hunter/opportunities/cmy3vzwgp00ii1219gdhh1ysv/review` runs on the deployed build:
+  revision 2, 3, 4, 5 all **succeeded** (SSE 200, "Reviewed just now · revision N"), zero console errors.
+- Forced 502 (page-world fetch stub returning `{error, retryable:true}`) → **one** inline error card,
+  `role="alert"`, text "The review panel couldn't finish … MegahAI returned an error (502) … Nothing
+  retries on its own — press Retry to send one more run. Your last review below is unchanged.", the
+  cached review (revision 3) stayed on screen, no request fired for 15 s afterwards (no auto-retry),
+  and the manual **Retry review** button sent exactly one real POST (`POST …/review -> 200`).
+- Single-flight: three clicks in the same task produced exactly **1** `POST …/review`
+  (`document.documentElement[data-ziggy-review-posts]="1"`).
+- Follow-up found by the live check: the Settings → System vault secret rows
+  (`type={s.secret ? "password" : "text"}`) were still outside a form (6 password fields, 0 forms on
+  `/settings?tab=admin-system`). Wrapped each secret row in a `<form>` (Enter/Save = the existing
+  save action, `name` = the setting key) and extended `review-retry-test` R9 to also match dynamic
+  password `type={…"password"…}`. `npx tsc --noEmit` exit 0; `review-retry-test` ALL PASS.
+
 

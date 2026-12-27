@@ -146,7 +146,8 @@ check(
 
 // --- R9: every password input lives inside a <form> --------------------------
 function passwordInputsOutsideForm(src) {
-  const re = /<form\b|<\/form>|type="password"/g;
+  // Literal type="password" plus dynamic type={cond ? "password" : "text"}.
+  const re = /<form\b|<\/form>|type="password"|type=\{[^}]*"password"/g;
   let depth = 0;
   let outside = 0;
   let m;
@@ -164,7 +165,7 @@ for (const path of [
   "src/app/stitch/[projectId]/[ideaId]/page.tsx",
 ]) {
   const src = read(path);
-  const total = (src.match(/type="password"/g) || []).length;
+  const total = (src.match(/type="password"|type=\{[^}]*"password"/g) || []).length;
   const outside = passwordInputsOutsideForm(src);
   check(`R9 ${path.split("/").pop()} password inputs all inside a form (${total} inputs, ${outside} outside)`, total > 0 && outside === 0);
 }

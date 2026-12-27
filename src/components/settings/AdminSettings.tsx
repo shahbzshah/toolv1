@@ -514,15 +514,21 @@ function SystemVaultPanel() {
                     Saved in the database, but this deployment cannot decrypt it — its AUTH_SECRET differs from the one that saved it (common when two deployments share one database). Enter the value again here, or align AUTH_SECRET and redeploy.
                   </p>
                 )}
-                <div className="mt-2 flex flex-wrap gap-2">
+                <form
+                  className="mt-2 flex flex-wrap gap-2"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if ((values[s.key] ?? "").trim() && saving !== s.key) void save(s.key);
+                  }}
+                >
                   {s.multiline ? (
                     <textarea value={values[s.key] ?? ""} onChange={(e) => setValues((v) => ({ ...v, [s.key]: e.target.value }))} rows={3} placeholder={s.configured ? "Enter new value" : `Enter ${s.label.toLowerCase()}`} className="input-paper min-w-[240px] flex-1 font-mono text-xs" />
                   ) : (
-                    <input type={s.secret ? "password" : "text"} autoComplete="off" value={values[s.key] ?? ""} onChange={(e) => setValues((v) => ({ ...v, [s.key]: e.target.value }))} placeholder={s.configured ? "Enter new value" : `Enter ${s.label.toLowerCase()}`} className="input-paper min-w-[240px] flex-1 font-mono text-xs" />
+                    <input type={s.secret ? "password" : "text"} name={s.key.toLowerCase()} autoComplete="off" value={values[s.key] ?? ""} onChange={(e) => setValues((v) => ({ ...v, [s.key]: e.target.value }))} placeholder={s.configured ? "Enter new value" : `Enter ${s.label.toLowerCase()}`} className="input-paper min-w-[240px] flex-1 font-mono text-xs" />
                   )}
-                  <button type="button" onClick={() => void save(s.key)} disabled={saving === s.key || !(values[s.key] ?? "").trim()} className="btn-secondary">{saving === s.key ? "Saving..." : s.configured ? "Replace" : "Save"}</button>
+                  <button type="submit" disabled={saving === s.key || !(values[s.key] ?? "").trim()} className="btn-secondary">{saving === s.key ? "Saving..." : s.configured ? "Replace" : "Save"}</button>
                   {s.configured && <button type="button" onClick={() => setDeleteKey(s.key)} disabled={saving === s.key} className="btn-ghost text-score-low">Remove</button>}
-                </div>
+                </form>
                 </div>
               );
             })}
