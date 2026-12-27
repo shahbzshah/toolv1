@@ -2305,3 +2305,40 @@ Plan: `BUILD-PLAN-CLINE-REPO-IMPORT.md` (boss decisions: docs + redevelop, PR-br
 - Not verified live: `prisma migrate deploy` against the shared DB and a real import (no DB/`.env` locally). Migration is
   additive-only and was checked with the repo's own safe-migration validator.
 
+
+## REPO-IMPORT T3 — Repo analysis snapshot (2026-12-27)
+
+**Commit**: `4ca6d85` — REPO-IMPORT T3: repo analysis snapshot.
+
+**What changed**
+- `src/lib/repo-analysis.ts` (new, pure): `parseTree`, `summarizeFolders` (skips node_modules/.next/dist…),
+  `detectEntryPoints`, `parseManifest` (package.json / requirements.txt / pubspec.yaml / composer.json / go.mod /
+  Cargo.toml), `detectPackageManager`, `detectStack` (languages + manifest deps + tree signals), `redactSecrets`
+  (PEM blocks, AWS keys, ghp_/github_pat_/xox*/sk-/AIza/Bearer, `*_SECRET|TOKEN|PASSWORD|API_KEY=…`), `countTodos`,
+  `readmeHeadings` / `missingReadmeSections`, `buildRepoBrief` (assembles the stored brief; reuses
+  `parseTasksProgress` + `parseReportsProgress` from `build-progress.ts`), `briefToPrompt` (compact factual prompt text).
+- `src/lib/repo-snapshot.ts` (new, server): `buildRepoSnapshot(token, repo)` — metadata + languages + recursive tree
+  (`?recursive=1`) + last 20 commits + key files ONLY from `KEY_FILE_PATHS` (`.env` is never fetched; its presence is
+  recorded), **bounds: 200 KB per key file, 400 KB total read, 3000 tree entries**; every fetched string and commit
+  message goes through `redactSecrets` before it is stored; `parseRepoBrief` reads the JSON defensively.
+- `src/lib/github.ts`: `getGitHubLanguages`, `getGitHubTree` (parseTree), `listGitHubCommits` (20, empty repo → []).
+- `src/app/api/github/repos/analysis/route.ts` (new): `GET ?projectId=` returns the stored brief (or `imported:false`);
+  `POST { projectId }` rebuilds + stores it. Owner-scoped (`where: { id: projectId, userId }`), real session, honest
+  409/401/404/403/429 errors, never pushes.
+- `prisma/schema.prisma` + `prisma/migrations/20261227100000_repo_brief/migration.sql`: `Project.importBrief String? @db.Text`
+  (additive, `ADD COLUMN IF NOT EXISTS`, BOM-free).
+- `src/components/RepoAnalysisPanel.tsx` (new) + `src/app/docs/[ideaId]/page.tsx`: "Imported repo analysis" panel on the
+  Docs page (stack chips, files, docs found, tasks checked, CI/tests/TODO facts, top folders, entry points, recent commits,
+  honest notes, **Refresh analysis**) — self-hides for Tool-created projects.
+- `scripts/repo-import-test.mjs`: Task 3 fixtures (tree parsing/truncation, folder summarisation, entry points, 4 manifest
+  formats, stack detection, secret redaction, brief build with tasks/reports/facts/notes, prompt has no secret, `.env`
+  never in the key-file list) + guards (bounds constants, redaction before use, owner-scoped route, additive migration,
+  Docs page wiring).
+
+**Verified**
+- `node scripts/repo-import-test.mjs` → **ALL PASS** (`exit 0`).
+- `node scripts/migration-bom-test.mjs` → **ALL PASS**; `npx prisma generate` ok; `npx tsc --noEmit` → exit 0.
+- Not verified live: a real repo read against GitHub (needs Megah's connected token + DB). Live step for Ziggy: import a
+  real repo → Docs page shows the analysis panel → **Refresh analysis** re-reads it; a private repo with `.env` shows
+  "secrets file present" and no secret value anywhere.
+
