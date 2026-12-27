@@ -2540,3 +2540,33 @@ Plan: `BUILD-PLAN-CLINE-GOOGLE-TRENDS.md` (RSS-only route approved by Megah 2026
 - `node scripts/google-trends-test.mjs` → **ALL PASS**; every `scripts/*-test.mjs` → exit 0; `npx tsc --noEmit` → exit 0.
 - Not verified live: a real crawl run with Trends items (needs the DB + a connected run).
 
+
+## TRENDS T3 — Refine demand proof (2026-12-27)
+
+**Commit**: `d2527e7` — TRENDS T3: Refine demand proof.
+
+**What changed**
+- `src/lib/trend-context.ts` (new, pure): `trendFactFromMetrics` (growth label, geos, traffic bucket, stored bucket
+  points, explore URL — from real stored metrics only) and `formatTrendContext` (the prompt block: query, geos, growth
+  label, latest bucket, dated bucket history, explore link, and the rule "never state a percentage or growth number
+  that is not written here"). **No data → empty string**, so prompts say nothing about trends instead of inventing one.
+- `src/lib/engine/trend-demand.ts` (new, server): `lookupTrendDemand(userId, query)` — stored `EngineItem` first, then
+  one polite `collectTrends` (6h geo cache), 10-minute lookup cache; honest statuses `ok | no-data | paused | disabled`
+  with plain-English notes; `related` is always `[]` because the public RSS carries no related queries (stated in the
+  UI instead of faking them).
+- `src/app/api/trends/demand/route.ts` (new): `GET ?q=` (real session, 400 on missing q, 30/min bucket) + rate-limit
+  rule in `src/lib/rate-limit.ts`.
+- `src/components/TrendDemandPanel.tsx` (new) + `src/app/refine/[projectId]/[ideaId]/page.tsx`: **Demand · Google
+  Trends** panel under Product Identity — growth badge (Breakout loud), geo pills, traffic bucket, a tiny bucket-history
+  sparkline (real points), explore link, and a **Check demand** keyword box with honest no-data / paused / off states.
+- `src/app/api/refine/chat/route.ts`: the trend block is appended to the Refine chat context (real numbers only).
+- `src/app/api/engine/items/[id]/to-refine/route.ts`: a Trends item carries the demand block into `project.preferences`
+  (read by Refine chat AND by every generated doc — the PRD cites geo + dates), Metrics added to the item select.
+- `scripts/google-trends-test.mjs`: Task 3 fixtures (fact build, empty/no-data excludes, block content, no invented %,
+  percentage-style label formatting) + guards (chat injection, to-refine preferences, panel mount + Check demand box,
+  honest states, endpoint auth + rate limit).
+
+**Verified**
+- `node scripts/google-trends-test.mjs` → **ALL PASS**; every `scripts/*-test.mjs` → exit 0; `npx tsc --noEmit` → exit 0.
+- Not verified live: the panel against a real trending keyword and a real PRD citing it (needs DB + AI key).
+
