@@ -2272,3 +2272,36 @@ Plan: `BUILD-PLAN-CLINE-REPO-IMPORT.md` (boss decisions: docs + redevelop, PR-br
   the fetch itself is the documented GitHub endpoint with the user's own token. Live step for Ziggy: open **My Repos** →
   private + public repos listed, search filters, badge state correct.
 
+
+## REPO-IMPORT T2 — Import repo → Project (2026-12-27)
+
+**Commit**: `885f4` (short) — REPO-IMPORT T2.
+
+**What changed**
+- `prisma/schema.prisma`: `Project.importedAt DateTime?` (set only for imported repos) + `Project.defaultBranch String?` (the PR base).
+- `prisma/migrations/20261227090000_repo_import/migration.sql`: additive, idempotent (`ADD COLUMN IF NOT EXISTS`), **no BOM**
+  (first bytes `2d 2d 20`), passes `isSafeAdditiveMigration()` and the BOM migration test.
+- `src/lib/repo-import.ts` (new, pure): `planRepoImport(repo, existing, now)` decides reuse vs create and builds the project draft
+  (prettified name, `status: "docs"`, `repoFullName/repoUrl/repoPushedAt`, `importedAt`, `defaultBranch`, import context in
+  `preferences`) + the one idea draft (title = repo name, pitch = repo description or `Imported from GitHub: owner/repo`,
+  `features: "[]"`, `status: "approved"`); `reuseImportPayload(existing)` builds the idempotent re-import response.
+- `src/lib/github.ts`: `getGitHubRepo(token, fullName)` — `GET /repos/{owner}/{repo}` through `gh()` (404 propagates as GitHubError);
+  `src/lib/github-repos.ts`: `isValidRepoFullName` (rejects traversal / extra path segments).
+- `src/app/api/github/repos/import/route.ts` (new): `POST { fullName }`. Real session; owner-scoped idempotency lookup
+  (`repoFullName` case-insensitive + `importedAt not null`) → returns the existing project (`existing: true`, 200) and never
+  duplicates; otherwise verifies the repo with the user's token, creates Project + Idea, returns `docsUrl` (`/docs/<ideaId>`),
+  `refineUrl`, `exportUrl` (201). Honest errors: 400 bad name, 409 no connection (`needsReconnect`), 401 dead token
+  (`needsReconnect`), 404 repo not reachable, 429 GitHub rate limit, 502/500 otherwise. Nothing is pushed to GitHub here.
+- `scripts/repo-import-test.mjs`: Task 2 fixtures (create mapping, pitch fallback, private context, idempotent reuse, reuse without
+  idea, owner/repo validation) + source guards (session, idempotency key, `getGitHubRepo`, no push call, error mapping, schema
+  fields, migration additive + BOM-free).
+
+**Verified**
+- `node scripts/repo-import-test.mjs` → **ALL PASS** (`exit 0`, 47 checks).
+- `node scripts/migration-bom-test.mjs` → **ALL PASS** (`exit 0`).
+- `npx prisma generate` regenerated the client; `npx tsc --noEmit` → exit 0.
+- Build Progress link verified by construction: import writes `repoFullName`/`repoUrl` on the Project, which is what
+  `GET /api/projects/[id]/build-progress` reads (`linked: true`).
+- Not verified live: `prisma migrate deploy` against the shared DB and a real import (no DB/`.env` locally). Migration is
+  additive-only and was checked with the repo's own safe-migration validator.
+
