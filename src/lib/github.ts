@@ -166,6 +166,46 @@ export async function getGitHubFile(
   }
 }
 
+/**
+ * The signed-in user's repositories, newest push first (BUILD-PLAN-CLINE-REPO-IMPORT
+ * Task 1). Includes private repos via affiliation=owner,collaborator,organization_member.
+ * Returns the raw rows + the next page parsed from GitHub's Link header (gh()
+ * drops headers, and the list needs it for pagination). cache: "no-store" —
+ * repo lists must never be served stale.
+ */
+export async function listGitHubRepos(
+  token: string,
+  page = 1
+): Promise<{ rows: unknown[]; nextPage: number | null }> {
+  const { parseNextPage, REPOS_PER_PAGE } = await import("./github-repos.ts");
+  const current = Math.max(1, Math.floor(page) || 1);
+  const params = new URLSearchParams({
+    per_page: String(REPOS_PER_PAGE),
+    sort: "pushed",
+    affiliation: "owner,collaborator,organization_member",
+    page: String(current),
+  });
+  const res = await fetch(`${API}/user/repos?${params.toString()}`, {
+    cache: "no-store",
+    headers: {
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const message =
+      (data as { message?: string }).message || `GitHub API error ${res.status}.`;
+    throw new GitHubError(message, res.status);
+  }
+  return {
+    rows: Array.isArray(data) ? data : [],
+    nextPage: parseNextPage(res.headers.get("link")),
+  };
+}
+
 /** Latest commit on the repo's default branch (null for an empty repo). */
 export async function getLatestGitHubCommit(
   token: string,

@@ -35,6 +35,13 @@ const BUILD_PROGRESS_RULE: RateLimitRule = {
   max: 30,
   windowMs: MINUTE,
 };
+// Repo import (list, import, analysis, PR export) — every one of these calls
+// GitHub with the user's own token, so it shares one bucket.
+const GITHUB_REPOS_RULE: RateLimitRule = {
+  key: "github-repos",
+  max: 30,
+  windowMs: MINUTE,
+};
 
 /** Expensive / abuse-prone endpoints behind the AI budget bucket. */
 const AI_RATE_LIMITED = [
@@ -74,6 +81,10 @@ export function rateLimitRuleForPath(pathname: string): RateLimitRule | null {
   // only reads our cached endpoint (never GitHub directly from the client).
   if (/^\/api\/projects\/[^/]+\/build-progress$/.test(pathname)) {
     return BUILD_PROGRESS_RULE;
+  }
+  // My Repos + repo import (list, import, analysis, PR export).
+  if (/^\/api\/github\/repos(\/|$)/.test(pathname)) {
+    return GITHUB_REPOS_RULE;
   }
   const ai = AI_RATE_LIMITED.some(
     (p) => pathname === p || pathname.startsWith(p + "/")

@@ -441,6 +441,18 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
               <span className="flex-1 whitespace-nowrap">Build Progress</span>
             </Link>
             <Link
+              href="/repos"
+              aria-current={pathname.startsWith("/repos") ? "page" : undefined}
+              className={`flex items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors ${
+                pathname.startsWith("/repos")
+                  ? "bg-white/[0.07] font-semibold text-foreground"
+                  : "text-muted-foreground hover:bg-muted hover:text-foreground"
+              }`}
+            >
+              <span aria-hidden className="material-symbols text-[18px] leading-none">inventory_2</span>
+              <span className="flex-1 whitespace-nowrap">My Repos</span>
+            </Link>
+            <Link
               href="/settings"
               aria-current={pathname.startsWith("/settings") ? "page" : undefined}
               className={`flex items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors ${
@@ -858,6 +870,10 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
               <Link href="/build-progress" onClick={() => setDrawerOpen(false)} className="btn-ghost justify-start">
                 <span aria-hidden className="material-symbols text-[18px] leading-none">monitoring</span>
                 Build Progress
+              </Link>
+              <Link href="/repos" onClick={() => setDrawerOpen(false)} className="btn-ghost justify-start">
+                <span aria-hidden className="material-symbols text-[18px] leading-none">inventory_2</span>
+                My Repos
               </Link>
               <Link href="/settings" onClick={() => setDrawerOpen(false)} className="btn-ghost justify-start">
                 <span aria-hidden className="material-symbols text-[18px] leading-none">settings</span>
