@@ -2383,3 +2383,45 @@ Plan: `BUILD-PLAN-CLINE-REPO-IMPORT.md` (boss decisions: docs + redevelop, PR-br
   parallel doc system was added.
 - Not verified live: an actual doc generation run against a real imported repo (needs Megah's token + DB + AI key).
 
+
+## REPO-IMPORT T5 — Redevelop: new phases + PR export (2026-12-27)
+
+**Commit**: `3c6866c` — REPO-IMPORT T5: Export as Pull Request.
+
+**What changed**
+- `src/lib/repo-pr.ts` (new, pure): `prBranchName` (`thetool/docs-<yyyymmdd-hhmm>`, UTC), `planPrAction` (open PR →
+  same branch, merged/closed/none → fresh branch: duplicate-PR guard), `readTasksProgress`, `appendRedevelopPhases`
+  (existing TASKS text kept verbatim, new phase numbered max+1, features → tasks + tests/docs/commit tasks;
+  no features → TASKS untouched), `appendReportsEntry` (append-only), `buildPrReportEntry`, `buildPrBody`
+  (`PR_TITLE` = "TheTool: documentation + redevelop plan").
+- `src/lib/github.ts`: **one** Git Data write path — internal `commitFilesToRef` (blobs → tree → commit → ref move →
+  verify) now used by BOTH `pushPackToGitHub` (default branch) and the new `pushFilesToBranch` (PR branch; creates the
+  branch from the base HEAD when missing, refuses `branch === baseBranch`, never `force: true`). Added
+  `openOrGetPullRequest` (422 "already exists" → returns the open PR instead of erroring) and `getPullRequest`
+  (open / merged / closed).
+- `src/app/api/github/repos/pr/route.ts` (new): `POST { ideaId, tool? }` — imported projects ONLY (Tool-created projects
+  keep direct push); builds the export pack, merges the repo's own `docs/TASKS.md`/`TASKS.md` with the new redevelop
+  phases (path preserved; pack copy dropped when the repo keeps TASKS at the root), appends ONE `REPORTS.md` entry to
+  the existing file, counts new vs updated files from the repo tree, pushes ONE commit to the PR branch, opens/reuses
+  the PR, stores `lastPrUrl/lastPrNumber/lastPrBranch`, clears the build-progress cache. Never calls
+  `pushPackToGitHub` — the default branch is untouched by construction.
+- `prisma/schema.prisma` + `prisma/migrations/20261227110000_repo_pr/migration.sql`: `Project.lastPrUrl/lastPrNumber/
+  lastPrBranch` (additive, `ADD COLUMN IF NOT EXISTS`, BOM-free).
+- `src/lib/build-progress.ts` + `/api/projects/[id]/build-progress` + `BuildProgressCard.tsx`: payload carries
+  `pr { number, url, state, branch }`; state refreshed from GitHub on a fresh read (fail-soft), card shows
+  "PR #n open — review & merge" / merged / closed with the PR link.
+- `src/app/export/[ideaId]/page.tsx`: **Export as Pull Request** (only for imported projects, which no longer show the
+  direct-push form) with the branch/base explanation, result line (new/updated files, appended tasks) and the PR link.
+- `scripts/repo-import-test.mjs`: Task 5 fixtures (branch name, duplicate-PR guard open vs merged, TASKS merge + numbering
+  + checked-task preservation + no-scope/no-TASKS cases, REPORTS append, PR body) + guards (single push implementation,
+  no force, PR route never calls the default-branch push, schema+migration, Export page gate, Build Progress PR state).
+- `scripts/github-export-test.mjs`: 2a literal updated (`git/refs/heads/${branch}` — the ref move now lives in the shared
+  helper); same invariant.
+
+**Verified**
+- `node scripts/repo-import-test.mjs` → **ALL PASS**; **every** `scripts/*-test.mjs` → exit 0.
+- `npx prisma generate` ok; `npx tsc --noEmit` → exit 0.
+- Not verified live: a real PR against a real repo (needs Megah's token + DB + generated docs). Live step for Ziggy:
+  imported project → Export → **Export as Pull Request** → PR appears, `main` unchanged, merge it, then **Refresh** on
+  Build Progress shows "PR #n merged".
+
