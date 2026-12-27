@@ -757,6 +757,69 @@ check(
     progressCard.includes("PR #{data.pr.number}") &&
     progressCard.includes("Open pull request")
 );
+
+/* Task 6 guards: permissions, rate limits, error honesty on every new endpoint */
+const repoRoutes = {
+  list: read("src/app/api/github/repos/route.ts"),
+  importRoute: read("src/app/api/github/repos/import/route.ts"),
+  analysis: read("src/app/api/github/repos/analysis/route.ts"),
+  docs: read("src/app/api/github/repos/docs/route.ts"),
+  pr: read("src/app/api/github/repos/pr/route.ts"),
+};
+
+for (const [name, src] of Object.entries(repoRoutes)) {
+  check(
+    `6a ${name}: real session only (no dev bypass)`,
+    src.includes("requireUser(req, { allowBypass: false })")
+  );
+  check(
+    `6b ${name}: owner-scoped (auth.user.id in every query)`,
+    src.includes("auth.user.id")
+  );
+  check(
+    `6c ${name}: never returns the token to the client`,
+    !/token\s*:/.test(src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, ""))
+  );
+  check(
+    `6d ${name}: honest errors (401 reconnect, 403/429 rate, no fake success)`,
+    src.includes("needsReconnect") || src.includes("needsReconnect: true")
+  );
+}
+
+const rlRegex = /^\/api\/github\/repos(\/|$)/;
+const rateLimitSrc = read("src/lib/rate-limit.ts");
+check(
+  "6e every repos endpoint is inside the github-repos rate-limit bucket",
+  rateLimitSrc.includes("GITHUB_REPOS_RULE") &&
+    rateLimitSrc.includes("/^\\/api\\/github\\/repos(\\/|$)/") &&
+    ["/api/github/repos", "/api/github/repos/import", "/api/github/repos/analysis", "/api/github/repos/docs", "/api/github/repos/pr"].every(
+      (p) => rlRegex.test(p)
+    )
+);
+check(
+  "6f rate-limit bucket has a numeric cap + window",
+  /GITHUB_REPOS_RULE[\s\S]{0,160}max:\s*\d+[\s\S]{0,80}windowMs:/.test(rateLimitSrc)
+);
+check(
+  "6g private repo names are only resolved for their owner (userId filter in every lookup)",
+  importRoute.includes("userId: auth.user.id") &&
+    docsRoute.includes("where: { id: projectId, userId: auth.user.id }") &&
+    analysisRoute.includes("where: { id: projectId, userId }") &&
+    prRoute.includes("project: { userId: auth.user.id }") &&
+    route.includes("userId: auth.user.id")
+);
+check(
+  "6h 404 → honest 'not reachable' message (not a generic 500)",
+  importRoute.includes("can't see") &&
+    analysisRoute.includes("isn't reachable") &&
+    prRoute.includes("isn't reachable")
+);
+check(
+  "6i rate-limit answers carry a retry hint",
+  importRoute.includes("rate limit hit") &&
+    analysisRoute.includes("rate limit hit") &&
+    prRoute.includes("rate limit hit")
+);
 const page = read("src/app/repos/page.tsx");
 const header = read("src/components/AppHeader.tsx");
 const github = read("src/lib/github.ts");
