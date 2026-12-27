@@ -2514,3 +2514,29 @@ Plan: `BUILD-PLAN-CLINE-GOOGLE-TRENDS.md` (RSS-only route approved by Megah 2026
 - `node scripts/google-trends-test.mjs` → **ALL PASS**; every `scripts/*-test.mjs` → exit 0; `npx tsc --noEmit` → exit 0.
 - Spike fetch is real network output (table above).
 
+
+## TRENDS T2 — Ideas inbox + scoring (2026-12-27)
+
+**Commit**: `1d83c04` — TRENDS T2: Trends in the Ideas inbox.
+
+**What changed**
+- `src/lib/engine/score.ts`: `trendGrowthBoost` (Breakout 18 > "+200%" 14 > Rising 12 > "+100%" 10 > New 8 >
+  Steady 4 > Falling −2; percentage strings supported for a richer feed), `trendGeoBoost` (KE / any KE geo +4),
+  Trends items decay over **7 days** (recency linear over 7 instead of 14) so a week-old spike sinks; the boost is
+  added to the final score (still clamped 0–100).
+- `src/lib/engine/sync.ts`: for `google-trends` the stored `metrics` are read back and today's buckets are merged with
+  the history **before** scoring (`mergeTrendMetrics`), so the growth label and its boost reflect the real day-over-day
+  jump; the same query across geos/days stays ONE `EngineItem` (canonical explore URL) with its history appended.
+- `src/lib/ideas/types.ts`: `FeedSource`/`FeedCounts` gain `trends`, `FeedItem.badge`, new **Google Trends** chip.
+- `src/app/api/ideas/feed/route.ts`: trends items map to the `trends` chip, label `Google Trends · KE/US` (from stored
+  `metrics.geos`), and carry `badge` = growth label.
+- `src/app/ideas/page.tsx`: the badge renders **loud** for Breakout (`▲ Breakout`, same emphasis as Top pick) and quiet
+  for other labels, with a tooltip stating it comes from stored daily traffic buckets (not a percentage).
+- `scripts/google-trends-test.mjs`: Task 2 fixtures — boost ordering, geo boost, score ordering
+  (Breakout > Rising > Steady), KE vs US delta, 7-day decay curve, bounded score, canonical-hash dedupe, cross-geo/day
+  history merge, plus guards (sync merges before scoring, inbox chip/label/badge, loud Breakout).
+
+**Verified**
+- `node scripts/google-trends-test.mjs` → **ALL PASS**; every `scripts/*-test.mjs` → exit 0; `npx tsc --noEmit` → exit 0.
+- Not verified live: a real crawl run with Trends items (needs the DB + a connected run).
+
