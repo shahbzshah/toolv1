@@ -2425,3 +2425,42 @@ Plan: `BUILD-PLAN-CLINE-REPO-IMPORT.md` (boss decisions: docs + redevelop, PR-br
   imported project → Export → **Export as Pull Request** → PR appears, `main` unchanged, merge it, then **Refresh** on
   Build Progress shows "PR #n merged".
 
+
+## REPO-IMPORT T6 — Guardrails + live proof (2026-12-27)
+
+**Commit**: `e91523b` — REPO-IMPORT T6: guardrail locks.
+
+**What changed**
+- `scripts/repo-import-test.mjs`: per-endpoint guards for all five `/api/github/repos*` routes — real session only
+  (`requireUser(req, { allowBypass: false })`), owner scoping (`auth.user.id` in every query), **token never in a
+  response** (comments stripped before the check), `needsReconnect` on auth failures; rate-limit bucket covers every
+  repos path with a numeric cap + window; 404 answers name the real cause ("can't see" / "isn't reachable"); rate-limit
+  answers carry the retry hint.
+
+**Verified locally**
+- `node scripts/repo-import-test.mjs` → **ALL PASS** (`exit 0`).
+- Every `scripts/*-test.mjs` → exit 0.
+- `npx tsc --noEmit` → exit 0.
+- `npx next build` → **succeeded** (all routes compiled, incl. `/repos` 3.39 kB and the five API routes).
+- Guardrail audit: 5/5 endpoints `requireUser(req, { allowBypass: false })`, `auth.user.id` present in each, no
+  `token:` key in any response, `GITHUB_REPOS_RULE` = 30 requests/min per IP covering `/api/github/repos/**`.
+- Live site probe `HEAD https://thetool.megahent.cv/` → 200 (serving the previous build: T1–T6 are local, not pushed).
+
+**Live proof checklist (needs Megah's connected GitHub + a deploy; NOT run — no credentials/DB in this environment)**
+
+| # | Step | Status |
+|---|---|---|
+| 1 | Connect GitHub (Settings/Export) | not run live — OAuth connect flow unchanged |
+| 2 | `/repos` lists private + public repos | not run live (fetch itself is `GET /user/repos` with the user token, `cache: "no-store"`) |
+| 3 | Import a real repo | not run live |
+| 4 | Analysis panel shows stack | not run live |
+| 5 | Generate docs | not run live |
+| 6 | Build Progress shows the repo | not run live (reads `repoFullName` written at import) |
+| 7 | Export as PR | not run live |
+| 8 | PR appears on GitHub, `main` untouched | not run live (branch push refuses `baseBranch`; no `pushPackToGitHub` call in the PR route) |
+| 9 | Merge PR manually → Refresh Build Progress moves | not run live |
+
+Steps for Ziggy: connect GitHub → **My Repos** → import a repo → Docs page shows **Imported repo analysis** → **Generate
+docs from repo** → Build Progress lists it → Export page → **Export as Pull Request** → PR on GitHub, default branch
+unchanged → merge → **Refresh** on Build Progress → "PR #n merged" + new %, committed tasks, new REPORTS entry.
+
