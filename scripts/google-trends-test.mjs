@@ -18,7 +18,10 @@ import {
   readGeoCache,
   registerTrendsFailure,
   registerTrendsSuccess,
+  selectTrendEntries,
   strongestGrowth,
+  TRENDS_WEAK_PER_GEO,
+  trendEntryKey,
   trafficBucket,
   trendAppAngle,
   trendExploreUrl,
@@ -497,5 +500,156 @@ check(
     trendsLibSrc.includes("export async function fetchTrendsItems")
 );
 
+/* ==================== FIX: empty inbox — top-3-per-geo news-spike fallback */
+const junkRss = (geo, names) => `<?xml version="1.0"?><rss xmlns:ht="https://trends.google.com/trending/rss"><channel>
+${names
+  .map(
+    (n, i) =>
+      `<item><title>${n}</title><ht:approx_traffic>${i === 0 ? "2K+" : "200+"}</ht:approx_traffic><pubDate>Sat, 26 Dec 2026 21:20:00 -0800</pubDate></item>`
+  )
+  .join("\n")}
+</channel></rss>`;
+const keJunk = [
+  "diego forlan",
+  "hull city vs liverpool",
+  "weather tomorrow",
+  "kilmarnock vs rangers",
+  "powerball winning numbers",
+  "fulham f.c. vs brighton",
+];
+const usJunk = [
+  "chadwick boseman",
+  "landman season 3",
+  "ben stiller",
+  "powerball winning numbers",
+  "sj sharks",
+  "kendall jenner",
+];
+const allJunkEntries = [
+  ...parseTrendsRss(junkRss("KE", keJunk), "KE"),
+  ...parseTrendsRss(junkRss("US", usJunk), "US"),
+];
+check(
+  "all-junk fixture: every query really is junk/borderline (none app-shaped)",
+  allJunkEntries.every((e) => trendAppAngle(e.query) !== "app") && allJunkEntries.length === 12,
+  allJunkEntries.map((e) => `${e.query}:${trendAppAngle(e.query)}`).join(" | ")
+);
+const picked = selectTrendEntries(allJunkEntries);
+const perGeo = (geo) => picked.selected.filter((s) => s.entry.geo === geo);
+check(
+  "all-junk RSS fixture still yields 3 per geo (KE and US)",
+  perGeo("KE").length === 3 && perGeo("US").length === 3,
+  `KE=${perGeo("KE").length} US=${perGeo("US").length}`
+);
+check("all-junk picks are marked weak", picked.selected.every((s) => s.weak === true));
+check(
+  "the weak picks are the TOP of Google's feed order (first 3 of each geo)",
+  perGeo("KE").map((s) => s.entry.query).join("|") === keJunk.slice(0, 3).join("|") &&
+    perGeo("US").map((s) => s.entry.query).join("|") === usJunk.slice(0, 3).join("|")
+);
+check("the rest is reported as dropped, not silently lost", picked.dropped === 6 && TRENDS_WEAK_PER_GEO === 3);
+
+/* app-shaped entries keep normal selection and never lose to a weak slot */
+const mixedEntries = [
+  ...parseTrendsRss(junkRss("KE", ["diego forlan", "hull city vs liverpool", "weather tomorrow", "champions league final"]), "KE"),
+  ...parseTrendsRss(junkRss("KE", ["invoice generator"]), "KE"),
+];
+const mixed = selectTrendEntries(mixedEntries);
+check(
+  "app-shaped trend stays normal (weak=false) and the geo still gets 3 weak fallbacks",
+  mixed.selected.filter((s) => !s.weak).map((s) => s.entry.query).join(",") === "invoice generator" &&
+    mixed.selected.filter((s) => s.weak && s.entry.geo === "KE").length === 3
+);
+check(
+  "app-shaped entries are listed before the weak fallbacks",
+  mixed.selected[0].weak === false && mixed.selected.slice(1).every((s) => s.weak)
+);
+check(
+  "AI-accepted borderline entry counts as app-shaped (accepted set honoured)",
+  selectTrendEntries(
+    [{ query: "chadwick boseman", geo: "US", traffic: 200, trafficLabel: "200+", publishedAt: null, url: "u" }],
+    { accepted: new Set([trendEntryKey({ geo: "US", query: "chadwick boseman" })]) }
+  ).selected[0].weak === false
+);
+check(
+  "maxWeakPerGeo=0 keeps the strict old behaviour (nothing weak)",
+  selectTrendEntries(allJunkEntries, { maxWeakPerGeo: 0 }).selected.length === 0
+);
+
+/* scoring: weak items sit under every real app-shaped trend */
+const { isWeakTrendItem, TREND_WEAK_MAX_SCORE } = await import("../src/lib/engine/score.ts");
+const weakItem = (daysAgo) => ({
+  sourceKey: "google-trends",
+  title: "diego forlan",
+  summary: "Google Trends KE — 2K+ searches · news spike — weak app angle",
+  publishedAt: new Date(Date.parse("2026-12-27T10:00:00Z") - daysAgo * 86_400_000),
+  metrics: { growth: "Breakout", geos: "KE", geo: "KE", weak: 1 },
+  tags: ["google trends", "ke", "news spike"],
+  platformHint: "both",
+  type: "trend",
+});
+const appItem = (daysAgo) => ({
+  ...weakItem(daysAgo),
+  title: "invoice generator",
+  tags: ["google trends", "ke", "breakout"],
+  metrics: { growth: "Breakout", geos: "KE", geo: "KE", weak: 0 },
+});
+check(
+  "isWeakTrendItem reads metrics.weak === 1",
+  isWeakTrendItem(weakItem(0)) && !isWeakTrendItem(appItem(0)) && !isWeakTrendItem({ sourceKey: "hackernews", metrics: {} })
+);
+const weakScore = computeSignalScore(weakItem(0), scoreNow);
+const appScore = computeSignalScore(appItem(0), scoreNow);
+check(
+  "weak news-spike score is capped low and below the app-shaped trend",
+  weakScore <= TREND_WEAK_MAX_SCORE && weakScore < appScore && TREND_WEAK_MAX_SCORE <= 10,
+  `weak=${weakScore} app=${appScore}`
+);
+check(
+  "even a week-old app-shaped trend still outranks a fresh weak spike",
+  computeSignalScore(appItem(7), scoreNow) > computeSignalScore(weakItem(0), scoreNow),
+  `app(7d)=${computeSignalScore(appItem(7), scoreNow)} vs weak(0d)=${weakScore}`
+);
+
+/* weak items are not demand proof, not Hunter badges, not spike cards */
+check(
+  "weak item yields no trend demand fact (never cited as app demand)",
+  trendFactFromMetrics("diego forlan", { growth: "Breakout", geos: "KE", weak: 1, history: JSON.stringify([{ d: "2026-12-27", t: 2000, g: "KE" }]) }) === null
+);
+check(
+  "app-shaped metrics still yield a fact",
+  !!trendFactFromMetrics("invoice generator", { growth: "Rising", geos: "KE", weak: 0, history: JSON.stringify([{ d: "2026-12-27", t: 200, g: "KE" }]) })
+);
+
+const trendsSrc = read("src/lib/engine/trends.ts");
+const scoreSrc = read("src/lib/engine/score.ts");
+const syncSrc2 = read("src/lib/engine/sync.ts");
+const feedSrc2 = read("src/app/api/ideas/feed/route.ts");
+const spikesSrc2 = read("src/app/api/engine/trends/spikes/route.ts");
+check(
+  "collectTrends keeps the top-3-per-geo fallback and marks weak on the item",
+  trendsSrc.includes("selectTrendEntries(entries, { accepted })") &&
+    trendsSrc.includes("weak: weak ? 1 : 0") &&
+    trendsSrc.includes("news spike — weak app angle")
+);
+check(
+  "weak flag survives the sync history merge",
+  syncSrc2.includes("merged.weak = Number(rawItem.metrics?.weak ?? 0) === 1 ? 1 : 0")
+);
+check(
+  'inbox badge reads "News spike — weak app angle" for weak items, growth label otherwise',
+  feedSrc2.includes('"News spike — weak app angle"') && feedSrc2.includes("weakTrend")
+);
+check(
+  "weak items excluded from Hunter badges AND Trend spike cards",
+  feedSrc2.includes("if (Number(metrics.weak ?? 0) === 1) return null;") &&
+    spikesSrc2.includes("if (Number(metrics.weak ?? 0) === 1) continue;")
+);
+check(
+  "score caps weak trends (TREND_WEAK_MAX_SCORE) so app-shaped trends rank above",
+  scoreSrc.includes("TREND_WEAK_MAX_SCORE") && scoreSrc.includes("if (isWeakTrendItem(item))")
+);
+
 console.log(`\n${fails === 0 ? "ALL PASS" : `${fails} FAILED`}`);
 process.exitCode = fails === 0 ? 0 : 1;
+

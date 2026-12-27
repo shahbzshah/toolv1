@@ -244,6 +244,67 @@ export function trendBadgeForKeyword(
   return best.growth === "Breakout" || best.growth === "Rising" ? best : null;
 }
 
+/* --------------------------------------- "news spike" fallback (empty inbox) */
+
+/** How many non-app (junk-shaped) entries each geo keeps as a weak fallback. */
+export const TRENDS_WEAK_PER_GEO = 3;
+
+/** Stable key for one entry inside the selection pass. */
+export function trendEntryKey(entry: { geo: string; query: string }): string {
+  return `${String(entry.geo ?? "").toUpperCase()}|${String(entry.query ?? "").trim().toLowerCase()}`;
+}
+
+export type SelectedTrendEntry = { entry: TrendsEntry; weak: boolean };
+
+/**
+ * Which entries become ideas. App-shaped entries (or AI-accepted borderline
+ * ones) ALWAYS pass and stay normal. On top of that, every geo keeps its top
+ * N (Google's own feed order) of the remaining entries as a weak
+ * "news spike — weak app angle" fallback — so a day where the whole feed is
+ * celebrity/sports still lands 3 items per geo instead of an empty inbox.
+ * Weak entries are scored low (see score.ts) and never earn a Hunter badge,
+ * spike card or demand-proof citation.
+ */
+export function selectTrendEntries(
+  entries: TrendsEntry[],
+  opts: {
+    accepted?: Set<string>;
+    accept?: (entry: TrendsEntry) => boolean;
+    maxWeakPerGeo?: number;
+  } = {}
+): { selected: SelectedTrendEntry[]; dropped: number } {
+  const list = (entries ?? []).filter(Boolean);
+  const maxWeak = Math.max(0, Math.min(10, opts.maxWeakPerGeo ?? TRENDS_WEAK_PER_GEO));
+  const accepted =
+    opts.accepted ??
+    new Set(
+      list
+        .filter((e) => (opts.accept ? opts.accept(e) : trendAppAngle(e.query) === "app"))
+        .map((e) => trendEntryKey(e))
+    );
+
+  const selected: SelectedTrendEntry[] = [];
+  const used = new Set<string>();
+  for (const entry of list) {
+    const key = trendEntryKey(entry);
+    if (!accepted.has(key) || used.has(key)) continue;
+    used.add(key);
+    selected.push({ entry, weak: false });
+  }
+  const weakPerGeo = new Map<string, number>();
+  for (const entry of list) {
+    const key = trendEntryKey(entry);
+    if (used.has(key)) continue;
+    const geo = String(entry.geo ?? "").toUpperCase();
+    const count = weakPerGeo.get(geo) ?? 0;
+    if (count >= maxWeak) continue;
+    weakPerGeo.set(geo, count + 1);
+    used.add(key);
+    selected.push({ entry, weak: true });
+  }
+  return { selected, dropped: list.length - selected.length };
+}
+
 /**
  * One-line UI notice for the Trends source (Task 5): "" when healthy, the
  * paused message when the breaker tripped, the off message when the kill

@@ -85,6 +85,8 @@ export async function GET(req: Request) {
           }
           const growth = String(metrics.growth ?? "");
           if (!growth) return null;
+          // News-spike fallbacks are not app signal — no Hunter badge for them.
+          if (Number(metrics.weak ?? 0) === 1) return null;
           const geos = String(metrics.geos ?? metrics.geo ?? "")
             .split(",")
             .map((g) => g.trim().toUpperCase())
@@ -219,9 +221,14 @@ export async function GET(req: Request) {
           : r.sourceKey === "google-trends"
             ? `Google Trends${geos ? ` · ${geos.split(",").join("/")}` : ""}`
             : (ENGINE_LABEL[r.sourceKey] ?? r.sourceKey);
+      const weakTrend = r.sourceKey === "google-trends" && Number(metrics.weak ?? 0) === 1;
       const badge =
-        r.sourceKey === "google-trends" && typeof metrics.growth === "string"
-          ? String(metrics.growth)
+        r.sourceKey === "google-trends"
+          ? weakTrend
+            ? "News spike — weak app angle"
+            : typeof metrics.growth === "string"
+              ? String(metrics.growth)
+              : null
           : null;
       const sc = Math.round(r.signalScore);
       items.push({

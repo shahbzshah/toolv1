@@ -25,6 +25,8 @@ export function trendFactFromMetrics(
 ): TrendFact | null {
   const q = String(query ?? "").trim();
   if (!q || !metrics) return null;
+  // A "news spike — weak app angle" item is NOT demand proof for an app idea.
+  if (Number((metrics as Record<string, unknown>).weak ?? 0) === 1) return null;
   const growth = typeof metrics.growth === "string" ? metrics.growth : "";
   const geosRaw = typeof metrics.geos === "string" ? metrics.geos : typeof metrics.geo === "string" ? metrics.geo : "";
   const geos = geosRaw

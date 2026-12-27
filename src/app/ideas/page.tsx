@@ -47,7 +47,11 @@ function IdeaCard({
             {it.badge ? (
               <span
                 className={it.badge === "Breakout" ? "sc-toppick" : "sc-item-kw"}
-                title="Google Trends growth — derived from this app's stored daily traffic buckets, not a percentage"
+                title={
+                  it.badge.startsWith("News spike")
+                    ? "Google Trends daily trending search with a weak app angle — kept so the inbox never goes empty (scored low)"
+                    : "Google Trends growth — derived from this app's stored daily traffic buckets, not a percentage"
+                }
               >
                 {it.badge === "Breakout" ? "▲ Breakout" : it.badge}
               </span>

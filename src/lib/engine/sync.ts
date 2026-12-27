@@ -170,7 +170,10 @@ export async function syncUserEngine(
             trafficLabel: String(rawItem.metrics?.trafficLabel ?? ""),
             date: p.d,
           }));
-          item = { ...rawItem, metrics: mergeTrendMetrics(prevObj, candidates) };
+          // `weak` (news-spike fallback) must survive the history merge.
+          const merged = mergeTrendMetrics(prevObj, candidates);
+          merged.weak = Number(rawItem.metrics?.weak ?? 0) === 1 ? 1 : 0;
+          item = { ...rawItem, metrics: merged };
         }
         const baseScore = computeSignalScore(item, now.getTime());
         const tagsForScore = (item.tags ?? []).map((t) => t.toLowerCase());

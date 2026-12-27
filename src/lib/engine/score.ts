@@ -73,6 +73,19 @@ export function trendGeoBoost(geo: unknown): number {
 }
 
 /**
+ * "News spike — weak app angle" cap: the junk-shaped fallback items Google's
+ * feed forces into the inbox top out here, so any real app-shaped trend
+ * (≥ ~12 even after a week of decay) always ranks above them.
+ */
+export const TREND_WEAK_MAX_SCORE = 10;
+
+/** True for a Trends item kept only as the weak fallback (metrics.weak = 1). */
+export function isWeakTrendItem(item: { sourceKey?: string; metrics?: Record<string, unknown> | null }): boolean {
+  if (item?.sourceKey !== "google-trends") return false;
+  return Number((item.metrics as Record<string, unknown> | null | undefined)?.weak ?? 0) === 1;
+}
+
+/**
  * Rank a normalized item 0–100 using recency, engagement, idea-signal terms
  * and source weight. Pure function (tests pass a fixed `now`).
  */
@@ -118,5 +131,10 @@ export function computeSignalScore(
 
   const raw =
     recency + engagementScore + keywordScore + sourceScore * 0.4 + platformBonus + typeBonus + trendBoost;
+  // Weak "news spike" Trends items are kept only so the inbox is never empty —
+  // they rank under every real app-shaped trend and never outscore one.
+  if (isWeakTrendItem(item)) {
+    return Math.round(Math.max(0, Math.min(TREND_WEAK_MAX_SCORE, raw - 30)) * 10) / 10;
+  }
   return Math.round(Math.max(0, Math.min(100, raw)) * 10) / 10;
 }

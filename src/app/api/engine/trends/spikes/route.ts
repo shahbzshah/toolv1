@@ -53,6 +53,8 @@ export async function GET(req: Request) {
         .split(",")
         .map((g) => g.trim().toUpperCase())
         .filter(Boolean);
+      // News-spike fallbacks (weak app angle) are never "Trend spike" cards.
+      if (Number(metrics.weak ?? 0) === 1) continue;
       candidates.push({
         id: row.id,
         query: row.title,

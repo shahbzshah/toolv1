@@ -89,7 +89,8 @@ export async function lookupTrendDemand(
       select: { title: true, metrics: true, fetchedAt: true },
     });
     if (row) {
-      const fact = trendFactFromMetrics(row.title, parseMetrics(row.metrics));
+      const rowMetrics = parseMetrics(row.metrics);
+      const fact = trendFactFromMetrics(row.title, rowMetrics);
       if (fact) {
         return store({
           ...base,
@@ -97,6 +98,15 @@ export async function lookupTrendDemand(
           status: "ok",
           fact,
           note: `From Google Trends daily trending searches (${fact.geos.join(", ") || "global"}) — growth is derived from this app's stored daily traffic buckets.`,
+        });
+      }
+      // Stored, but only as a "news spike — weak app angle" fallback: that is
+      // not demand proof for an app, so say so instead of dressing it up.
+      if (Number((rowMetrics as Record<string, unknown> | null)?.weak ?? 0) === 1) {
+        return store({
+          ...base,
+          status: "no-data",
+          note: `“${query}” only appeared as a news spike (weak app angle) — that is not app demand, so there is nothing to prove.`,
         });
       }
     }

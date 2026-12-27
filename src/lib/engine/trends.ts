@@ -21,8 +21,11 @@ import {
   registerTrendsFailure,
   registerTrendsSuccess,
   strongestGrowth,
+  selectTrendEntries,
   trendAppAngle,
+  trendEntryKey,
   trendExploreUrl,
+  type SelectedTrendEntry,
   writeGeoCache,
   type TrendCandidate,
   type TrendsCircuit,
@@ -215,50 +218,53 @@ export async function collectTrends(
     await saveCircuit(registerTrendsSuccess());
   }
 
-  // Junk filter: clear app-shaped queries pass, clear junk drops, borderline
-  // asks the model (cached). Without a user the borderline ones are skipped —
-  // never silently treated as app ideas.
-  const kept: TrendsEntry[] = [];
-  let dropped = 0;
+  // Junk filter: app-shaped queries pass as normal ideas; borderline asks the
+  // model (cached); everything else is junk — EXCEPT each geo's top 3, which
+  // are kept as a weak "news spike" fallback so a day of all-celebrity RSS
+  // still lands 3 items per geo instead of an empty inbox.
+  const accepted = new Set<string>();
   let classified = 0;
   for (const entry of entries) {
     const angle = trendAppAngle(entry.query);
     if (angle === "app") {
-      kept.push(entry);
+      accepted.add(trendEntryKey(entry));
       continue;
     }
-    if (angle === "junk") {
-      dropped += 1;
-      continue;
-    }
+    if (angle === "junk") continue;
     if (opts.classify !== false && classified < MAX_BORDERLINE_CLASSIFIED) {
       classified += 1;
-      const yes = await classifyBorderline(entry.query, opts.userId ?? null);
-      if (yes) kept.push(entry);
-      else dropped += 1;
-      continue;
+      if (await classifyBorderline(entry.query, opts.userId ?? null)) {
+        accepted.add(trendEntryKey(entry));
+      }
     }
-    dropped += 1;
   }
+  const { selected, dropped } = selectTrendEntries(entries, { accepted });
 
   // One item per query (any geo): the canonical explore URL makes the sync
   // upsert key stable across geos and days.
-  const groups = new Map<string, TrendsEntry[]>();
-  for (const entry of kept) {
-    const list = groups.get(entry.url) ?? [];
-    list.push(entry);
-    groups.set(entry.url, list);
+  const groups = new Map<string, SelectedTrendEntry[]>();
+  for (const pick of selected) {
+    const list = groups.get(pick.entry.url) ?? [];
+    list.push(pick);
+    groups.set(pick.entry.url, list);
   }
 
   const items: EngineItemInput[] = [];
-  for (const [url, list] of groups) {
+  for (const [url, picks] of groups) {
+    const list = picks.map((p) => p.entry);
+    // Weak only when EVERY geo that surfaced it is a news spike — one real
+    // app-shaped sighting makes the idea a normal one.
+    const weak = picks.every((p) => p.weak);
     const candidates: TrendCandidate[] = list.map((e) => ({
       geo: e.geo,
       traffic: e.traffic,
       trafficLabel: e.trafficLabel,
       date: dayKey(e.publishedAt ?? now),
     }));
-    const metrics = mergeTrendMetrics(null, candidates);
+    const metrics: Record<string, number | string | null> = {
+      ...mergeTrendMetrics(null, candidates),
+      weak: weak ? 1 : 0,
+    };
     const geoLabels = [...new Set(list.map((e) => e.geo))];
     const growth = String(metrics.growth ?? "New");
     const latest = [...list].sort(
@@ -270,10 +276,18 @@ export async function collectTrends(
       type: "trend",
       title: latest.query,
       url,
-      summary: `Google Trends ${geoLabels.join("/")} — ${latest.trafficLabel} searches · ${growth}${
-        latest.publishedAt ? ` (${dayKey(latest.publishedAt)})` : ""
-      }`,
-      tags: ["google trends", ...geoLabels.map((g) => g.toLowerCase()), growth.toLowerCase()],
+      summary: weak
+        ? `Google Trends ${geoLabels.join("/")} — ${latest.trafficLabel} searches · news spike — weak app angle${
+            latest.publishedAt ? ` (${dayKey(latest.publishedAt)})` : ""
+          }`
+        : `Google Trends ${geoLabels.join("/")} — ${latest.trafficLabel} searches · ${growth}${
+            latest.publishedAt ? ` (${dayKey(latest.publishedAt)})` : ""
+          }`,
+      tags: [
+        "google trends",
+        ...geoLabels.map((g) => g.toLowerCase()),
+        weak ? "news spike" : growth.toLowerCase(),
+      ],
       publishedAt: latest.publishedAt ?? now,
       metrics,
     });
