@@ -34,6 +34,45 @@ const SIGNAL_TERMS: Array<[RegExp, number]> = [
 ];
 
 /**
+ * Google Trends demand boost (BUILD-PLAN-CLINE-GOOGLE-TRENDS Task 2):
+ * Breakout > "+200%" > Rising > New > Steady > Falling. Accepts both our
+ * bucket-derived labels and percentage strings, in case a richer feed lands.
+ */
+export function trendGrowthBoost(label: unknown): number {
+  const raw = String(label ?? "").trim();
+  if (!raw) return 0;
+  const pct = raw.match(/^\+?\s*(\d+(?:\.\d+)?)\s*%$/);
+  if (pct) {
+    const n = Number(pct[1]);
+    if (n >= 200) return 14;
+    if (n >= 100) return 10;
+    if (n >= 50) return 6;
+    return 3;
+  }
+  switch (raw.toLowerCase()) {
+    case "breakout":
+      return 18;
+    case "rising":
+      return 12;
+    case "new":
+      return 8;
+    case "steady":
+      return 4;
+    case "falling":
+      return -2;
+    default:
+      return 0;
+  }
+}
+
+/** Home-market lift: a local (KE) trend is more actionable for this builder. */
+export function trendGeoBoost(geo: unknown): number {
+  const raw = String(geo ?? "").toUpperCase();
+  if (!raw) return 0;
+  return raw.split(",").includes("KE") ? 4 : 0;
+}
+
+/**
  * Rank a normalized item 0–100 using recency, engagement, idea-signal terms
  * and source weight. Pure function (tests pass a fixed `now`).
  */
@@ -44,12 +83,17 @@ export function computeSignalScore(
   >,
   now: number = Date.now()
 ): number {
-  // Recency: 35 max, linear over 14 days.
+  const isTrend = item.sourceKey === "google-trends";
+  // Recency: 35 max, linear over 14 days. Trends decay faster (7 days) so a
+  // week-old spike sinks instead of sitting at the top of the inbox.
   let recency = 12;
   if (item.publishedAt instanceof Date && !Number.isNaN(item.publishedAt.getTime())) {
     const ageDays = Math.max(0, (now - item.publishedAt.getTime()) / 86_400_000);
-    recency = Math.max(0, 35 * (1 - ageDays / 14));
+    recency = Math.max(0, 35 * (1 - ageDays / (isTrend ? 7 : 14)));
   }
+  const trendBoost = isTrend
+    ? trendGrowthBoost(item.metrics?.growth) + trendGeoBoost(item.metrics?.geos ?? item.metrics?.geo)
+    : 0;
 
   // Engagement: logarithmic, 25 max.
   const m = item.metrics ?? {};
@@ -72,6 +116,7 @@ export function computeSignalScore(
   const platformBonus = item.platformHint && item.platformHint !== "unknown" ? 3 : 0;
   const typeBonus = item.type === "product" || item.type === "repo" ? 3 : item.type === "store" ? 2 : 0;
 
-  const raw = recency + engagementScore + keywordScore + sourceScore * 0.4 + platformBonus + typeBonus;
+  const raw =
+    recency + engagementScore + keywordScore + sourceScore * 0.4 + platformBonus + typeBonus + trendBoost;
   return Math.round(Math.max(0, Math.min(100, raw)) * 10) / 10;
 }

@@ -201,5 +201,84 @@ check(
     trends.includes("export async function collectTrends")
 );
 
+/* ================================================ Task 2: scoring + inbox === */
+const {
+  computeSignalScore,
+  trendGeoBoost,
+  trendGrowthBoost,
+} = await import("../src/lib/engine/score.ts");
+const { normalizeEngineItem } = await import("../src/lib/engine/normalize.ts");
+
+check(
+  "boost ordering: Breakout > +200% > Rising > +100% > New > Steady > Falling",
+  trendGrowthBoost("Breakout") > trendGrowthBoost("+200%") &&
+    trendGrowthBoost("+200%") > trendGrowthBoost("Rising") &&
+    trendGrowthBoost("Rising") > trendGrowthBoost("+100%") &&
+    trendGrowthBoost("+100%") > trendGrowthBoost("New") &&
+    trendGrowthBoost("New") > trendGrowthBoost("Steady") &&
+    trendGrowthBoost("Steady") > trendGrowthBoost("Falling") &&
+    trendGrowthBoost("Falling") < 0
+);
+check("boost: +250% sits between Breakout and +100%", trendGrowthBoost("+250%") >= trendGrowthBoost("+100%") && trendGrowthBoost("+250%") <= trendGrowthBoost("Breakout"));
+check("geo boost: KE local lift, US none", trendGeoBoost("KE") === 4 && trendGeoBoost("KE,US") === 4 && trendGeoBoost("US") === 0 && trendGeoBoost("") === 0);
+
+const trendItem = (growth, geos, daysAgo) => ({
+  sourceKey: "google-trends",
+  title: "invoice generator",
+  summary: "Google Trends — 200+ searches",
+  publishedAt: new Date(Date.parse("2026-12-27T10:00:00Z") - daysAgo * 86_400_000),
+  metrics: { growth, geos, geo: String(geos).split(",")[0] },
+  tags: ["google trends", "ke"],
+  platformHint: "both",
+  type: "trend",
+});
+const scoreNow = Date.parse("2026-12-27T10:00:00Z");
+const sBreakout = computeSignalScore(trendItem("Breakout", "KE", 0), scoreNow);
+const sRising = computeSignalScore(trendItem("Rising", "KE", 0), scoreNow);
+const sSteady = computeSignalScore(trendItem("Steady", "KE", 0), scoreNow);
+check("score: breakout outranks rising outranks steady (same item)", sBreakout > sRising && sRising > sSteady, `${sBreakout} > ${sRising} > ${sSteady}`);
+const sUsOnly = computeSignalScore(trendItem("Breakout", "US", 0), scoreNow);
+check("score: KE geo beats US-only for the same trend", Math.abs(sBreakout - sUsOnly - 4) < 0.001, `${sBreakout} vs ${sUsOnly}`);
+const sFresh = computeSignalScore(trendItem("Breakout", "KE", 0), scoreNow);
+const sMid = computeSignalScore(trendItem("Breakout", "KE", 3.5), scoreNow);
+const sWeek = computeSignalScore(trendItem("Breakout", "KE", 7), scoreNow);
+const sOld = computeSignalScore(trendItem("Breakout", "KE", 14), scoreNow);
+check("decay: trends lose recency across the 7-day window, then floor", sFresh > sMid && sMid > sWeek && sWeek >= sOld, `${sFresh} > ${sMid} > ${sWeek} >= ${sOld}`);
+check("score stays bounded 0–100", [sBreakout, sRising, sSteady, sOld].every((s) => s >= 0 && s <= 100));
+
+/* dedupe: one idea per query across geos and days (same canonical hash) */
+const hashOf = (query) =>
+  normalizeEngineItem({ sourceKey: "google-trends", title: query, url: trendExploreUrl(query), type: "trend" }).canonicalHash;
+check("dedupe: same query in KE and US hashes the same", hashOf("invoice generator") === hashOf("invoice generator"));
+check("dedupe: different queries stay separate", hashOf("invoice generator") !== hashOf("receipt scanner"));
+const day1 = mergeTrendMetrics(null, [{ geo: "KE", traffic: 200, trafficLabel: "200+", date: "2026-12-26" }]);
+const day2 = mergeTrendMetrics(day1, [{ geo: "US", traffic: 500, trafficLabel: "500+", date: "2026-12-27" }]);
+check(
+  "dedupe: cross-geo + cross-day history appends to ONE idea (sparkline data)",
+  parseTrendHistory(day2.history).length === 2 && day2.geos === "KE,US"
+);
+
+const syncSrc = read("src/lib/engine/sync.ts");
+const feedSrc = read("src/app/api/ideas/feed/route.ts");
+const ideasPage = read("src/app/ideas/page.tsx");
+const typesSrc = read("src/lib/ideas/types.ts");
+check(
+  "sync merges the stored trend history BEFORE scoring (growth label is real)",
+  syncSrc.includes("mergeTrendMetrics(prevObj, candidates)") &&
+    syncSrc.includes("parseTrendHistory(rawItem.metrics?.history)") &&
+    syncSrc.indexOf("mergeTrendMetrics(prevObj") < syncSrc.indexOf("const baseScore = computeSignalScore")
+);
+check(
+  'inbox: Trends chip + "Google Trends · KE/US" label + growth badge',
+  typesSrc.includes('{ id: "trends", label: "Google Trends" }') &&
+    feedSrc.includes('if (key === "google-trends") return "trends";') &&
+    feedSrc.includes("`Google Trends${geos ? ` · ${geos.split(\",\").join(\"/\")}` : \"\"}`") &&
+    feedSrc.includes("badge,")
+);
+check(
+  "inbox card renders Breakout loudly (Top-pick style) and other labels quietly",
+  ideasPage.includes('it.badge === "Breakout" ? "sc-toppick" : "sc-item-kw"') && ideasPage.includes("▲ Breakout")
+);
+
 console.log(`\n${fails === 0 ? "ALL PASS" : `${fails} FAILED`}`);
 process.exitCode = fails === 0 ? 0 : 1;

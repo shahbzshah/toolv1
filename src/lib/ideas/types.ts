@@ -11,6 +11,7 @@ export type FeedSource =
   | "producthunt"
   | "github"
   | "news"
+  | "trends"
   | "added";
 
 export type FeedKind = "playstore" | "crawl" | "engine";
@@ -43,6 +44,8 @@ export type FeedItem = {
   keyword?: string;
   /** Platform hint from the engine ("mobile" | "web" | …). */
   platform?: string | null;
+  /** Google Trends growth label (Breakout / Rising / New / Steady / Falling). */
+  badge?: string | null;
 };
 
 export type FeedCounts = {
@@ -53,6 +56,7 @@ export type FeedCounts = {
   producthunt: number;
   github: number;
   news: number;
+  trends: number;
   added: number;
   saved: number;
   newToday: number;
@@ -71,6 +75,7 @@ export const FEED_CHIPS: Array<{ id: FeedChipId; label: string }> = [
   { id: "producthunt", label: "Product Hunt" },
   { id: "github", label: "GitHub" },
   { id: "news", label: "News" },
+  { id: "trends", label: "Google Trends" },
   { id: "added", label: "Added by you" },
   { id: "saved", label: "Saved" },
 ];

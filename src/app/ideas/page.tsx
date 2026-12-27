@@ -44,6 +44,14 @@ function IdeaCard({
         <div className="sc-icard-main">
           <div className="sc-icard-tags">
             <span className="sc-src-tag">{it.sourceLabel}</span>
+            {it.badge ? (
+              <span
+                className={it.badge === "Breakout" ? "sc-toppick" : "sc-item-kw"}
+                title="Google Trends growth — derived from this app's stored daily traffic buckets, not a percentage"
+              >
+                {it.badge === "Breakout" ? "▲ Breakout" : it.badge}
+              </span>
+            ) : null}
             {it.keyword ? <span className="sc-item-kw">kw: {it.keyword}</span> : null}
             {it.platform ? <span className="sc-item-kw">{it.platform}</span> : null}
             {topPick ? <span className="sc-toppick">Top pick</span> : null}

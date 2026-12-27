@@ -11,6 +11,7 @@ import {
   isAppWebIdeaSignal,
 } from "./idea.ts";
 import { computeSignalScore } from "./score.ts";
+import { mergeTrendMetrics, parseTrendHistory } from "./trends-parse.ts";
 import {
   ENGINE_SOURCE_MAP,
   isEngineSourceKey,
@@ -134,14 +135,43 @@ export async function syncUserEngine(
       const existing = hashes.length
         ? await prisma.engineItem.findMany({
             where: { userId, canonicalHash: { in: hashes } },
-            select: { canonicalHash: true },
+            // Google Trends needs the stored history to derive the day-over-day
+            // growth label (same query across days = one idea, history appended).
+            select: { canonicalHash: true, metrics: sourceKey === "google-trends" },
           })
         : [];
       const existingSet = new Set(existing.map((e) => e.canonicalHash));
+      const prevTrendMetrics = new Map<string, string | null>();
+      if (sourceKey === "google-trends") {
+        for (const row of existing as Array<{ canonicalHash: string; metrics?: string | null }>) {
+          prevTrendMetrics.set(row.canonicalHash, row.metrics ?? null);
+        }
+      }
       let inserted = 0;
       let updated = 0;
 
-      for (const item of items) {
+      for (const rawItem of items) {
+        let item = rawItem;
+        if (sourceKey === "google-trends") {
+          // Merge today's traffic buckets with the stored history BEFORE
+          // scoring, so the growth label (and its boost) is the real jump.
+          const prevRaw = prevTrendMetrics.get(rawItem.canonicalHash) ?? null;
+          let prevObj: Record<string, unknown> | null = null;
+          if (prevRaw) {
+            try {
+              prevObj = JSON.parse(prevRaw) as Record<string, unknown>;
+            } catch {
+              prevObj = null;
+            }
+          }
+          const candidates = parseTrendHistory(rawItem.metrics?.history).map((p) => ({
+            geo: p.g,
+            traffic: p.t,
+            trafficLabel: String(rawItem.metrics?.trafficLabel ?? ""),
+            date: p.d,
+          }));
+          item = { ...rawItem, metrics: mergeTrendMetrics(prevObj, candidates) };
+        }
         const baseScore = computeSignalScore(item, now.getTime());
         const tagsForScore = (item.tags ?? []).map((t) => t.toLowerCase());
         const affinity = tagsForScore.length

@@ -18,6 +18,7 @@ function sourceForEngine(key: string): FeedSource {
   if (key === "hackernews") return "hackernews";
   if (key === "producthunt") return "producthunt";
   if (key === "github") return "github";
+  if (key === "google-trends") return "trends";
   if (key === "manual") return "added";
   return "news";
 }
@@ -141,13 +142,33 @@ export async function GET(req: Request) {
         fetchedAt: true,
         publishedAt: true,
         platformHint: true,
+        metrics: true,
       },
       orderBy: { fetchedAt: "desc" },
     });
     for (const r of engineRows) {
       if (r.fetchedAt >= startOfDay) newToday += 1;
       const src = sourceForEngine(r.sourceKey);
-      const label = r.sourceKey === "manual" ? "Added by you" : (ENGINE_LABEL[r.sourceKey] ?? r.sourceKey);
+      let metrics: Record<string, unknown> = {};
+      try {
+        const parsed = r.metrics ? JSON.parse(r.metrics) : {};
+        if (parsed && typeof parsed === "object") metrics = parsed as Record<string, unknown>;
+      } catch {
+        metrics = {};
+      }
+      const geos = String(metrics.geos ?? metrics.geo ?? "").trim();
+      // Trends items carry their own badge: "Google Trends · KE/US" + the
+      // growth label (Breakout is rendered loud in the inbox).
+      const label =
+        r.sourceKey === "manual"
+          ? "Added by you"
+          : r.sourceKey === "google-trends"
+            ? `Google Trends${geos ? ` · ${geos.split(",").join("/")}` : ""}`
+            : (ENGINE_LABEL[r.sourceKey] ?? r.sourceKey);
+      const badge =
+        r.sourceKey === "google-trends" && typeof metrics.growth === "string"
+          ? String(metrics.growth)
+          : null;
       const sc = Math.round(r.signalScore);
       items.push({
         id: `eng:${r.id}`,
@@ -164,6 +185,7 @@ export async function GET(req: Request) {
         saved: false,
         refId: r.id,
         platform: r.platformHint,
+        badge,
       });
     }
 
@@ -175,6 +197,7 @@ export async function GET(req: Request) {
       producthunt: 0,
       github: 0,
       news: 0,
+      trends: 0,
       added: 0,
       saved: 0,
       newToday,
