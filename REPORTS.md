@@ -2464,3 +2464,53 @@ Steps for Ziggy: connect GitHub → **My Repos** → import a repo → Docs page
 docs from repo** → Build Progress lists it → Export page → **Export as Pull Request** → PR on GitHub, default branch
 unchanged → merge → **Refresh** on Build Progress → "PR #n merged" + new %, committed tasks, new REPORTS entry.
 
+
+---
+
+# BUILD-PLAN-CLINE-GOOGLE-TRENDS — Google Trends idea source
+
+Plan: `BUILD-PLAN-CLINE-GOOGLE-TRENDS.md` (RSS-only route approved by Megah 2026-12-27).
+
+## TRENDS T1 — Spike + source adapter (2026-12-27)
+
+**Commit**: `513f359` — TRENDS T1: Google Trends source adapter.
+
+**Spike record (run from this machine, 2026-12-27)**
+| Route | Result |
+|---|---|
+| `GET trends.google.com/trending/rss?geo=KE` | **200**, 21.8 KB, 10 `<item>`s (`ht:approx_traffic` 100+…`, `pubDate`, `ht:news_item`) |
+| `GET trends.google.com/trending/rss?geo=US` | **200**, 19.7 KB, 10 items |
+| `GET trends.google.com/trends/api/dailytrends?…&geo=KE\|US` | **404** (endpoint retired) |
+| `GET trends.google.com/trends/api/explore` (widget JSON) | **429** on the first call (no cookies / datacenter IP) |
+
+**Decision (approved)**: RSS only. Consequence stated honestly: the RSS carries an approximate-traffic **bucket**
+(200+, 1K+…), not a percentage — so the growth label is derived from this app's own stored history
+(New / Rising / Breakout / Falling / Steady; "Breakout" = ≥2.5× the previous bucket). No percentage is ever invented.
+
+**What changed**
+- `src/lib/engine/trends-parse.ts` (new, pure): `parseTrendsRss` (queries, geo, `ht:approx_traffic`, `pubDate`, dedupe),
+  `parseDailyTrendsJson` (documented legacy shape, unused), `trafficBucket` ("1.5K+" → 1500), `growthLabelFor`,
+  `strongestGrowth`, `trendAppAngle` (junk filter: sports fixtures / celebrity / news / lottery / weather dropped;
+  app-shaped kept; everything else borderline → AI only), `trendExploreUrl` (geo-less so cross-geo dedupe works),
+  `readGeoCache`/`writeGeoCache` (6h TTL, stale-but-readable), circuit breaker (`registerTrendsFailure`: 429/403 → 24h
+  pause, 3 failures in a row → 15 min; auto-resumes; `registerTrendsSuccess` resets), `mergeTrendMetrics`
+  (history points deduped per date+geo, capped at 14, growth from history).
+- `src/lib/engine/trends.ts` (new, server): kill switch (`GOOGLE_TRENDS_ENABLED` setting → env, default ON), geos
+  (`GOOGLE_TRENDS_GEOS`, default KE,US, max 6), per-geo 6h cache, circuit persisted in `AppSetting`
+  (`GOOGLE_TRENDS_CIRCUIT`), fail-soft `collectTrends` (stale on failure, never throws), borderline queries classified
+  by the model (max 5/run, cached 7 days, no user → dropped), one item per query across geos, `trendsStatus()` for admin.
+- `src/lib/engine/sources.ts`: catalog entry `google-trends` ("Google Trends", RSS, enabled by default) + the
+  boss-approved-exception note.
+- `src/lib/engine/adapters.ts`: `case "google-trends"` (lazy import so pure tests stay alias-free).
+- `src/lib/engine/idea.ts`: Trends items are demand signals — accepted by the idea filter, platform defaults to "both".
+- `src/lib/engine/score.ts`: `google-trends` source weight 16 (boost by growth label lands in T2).
+- `src/lib/settings.ts`: `GOOGLE_TRENDS_ENABLED` + `GOOGLE_TRENDS_GEOS` admin settings (env-backed).
+- `scripts/google-trends-test.mjs` (new, `npm run test:trends`): RSS + legacy JSON fixtures, bucket parsing, growth
+  labels, junk filter (real queries from the KE/US feeds), cache TTL / stale, circuit pause + auto-resume, history merge
+  (dedupe, cap, corrupt input) + source guards.
+- `scripts/engine-test.mjs`: registry now expects 13 sources (12 + google-trends).
+
+**Verified**
+- `node scripts/google-trends-test.mjs` → **ALL PASS**; every `scripts/*-test.mjs` → exit 0; `npx tsc --noEmit` → exit 0.
+- Spike fetch is real network output (table above).
+
