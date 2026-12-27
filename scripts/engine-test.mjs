@@ -201,6 +201,81 @@ try {
 }
 ok("Product Hunt requires a per-user token before fetching", phNeedsToken);
 
+/* ------------------------------------------- stale-run reaper (cleanup guard) */
+
+const { STALE_RUN_MS, STALE_RUN_NOTE, isStaleRunningRun } = await import("../src/lib/engine/reaper-policy.ts");
+const { readFileSync } = await import("node:fs");
+const readSrc = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
+
+const NOW = Date.parse("2026-12-27T12:00:00Z");
+const minsAgo = (m) => new Date(NOW - m * 60_000);
+ok("reaper threshold is 15 minutes", STALE_RUN_MS === 15 * 60 * 1000);
+ok(
+  "running + 16 min old is stale",
+  isStaleRunningRun({ status: "running", startedAt: minsAgo(16) }, NOW) === true
+);
+ok(
+  "running + 5 min old is NOT stale (still in flight)",
+  isStaleRunningRun({ status: "running", startedAt: minsAgo(5) }, NOW) === false
+);
+ok(
+  "exactly 15 min is not stale yet (strictly older than)",
+  isStaleRunningRun({ status: "running", startedAt: minsAgo(15) }, NOW) === false
+);
+ok(
+  "finished runs are never reaped (ok / error)",
+  isStaleRunningRun({ status: "ok", startedAt: minsAgo(600) }, NOW) === false &&
+    isStaleRunningRun({ status: "error", startedAt: minsAgo(600) }, NOW) === false
+);
+ok(
+  "missing / garbage startedAt is ignored, null row is ignored",
+  isStaleRunningRun({ status: "running", startedAt: null }, NOW) === false &&
+    isStaleRunningRun({ status: "running", startedAt: "not a date" }, NOW) === false &&
+    isStaleRunningRun(null, NOW) === false
+);
+ok(
+  "ISO string startedAt works too (API-shaped rows)",
+  isStaleRunningRun({ status: "running", startedAt: minsAgo(20).toISOString() }, NOW) === true
+);
+ok(
+  "reaper note says running / 15 minutes / failed / superseded",
+  /running/i.test(STALE_RUN_NOTE) &&
+    /15 minutes/.test(STALE_RUN_NOTE) &&
+    /marked failed/i.test(STALE_RUN_NOTE) &&
+    /superseded by the next sync/i.test(STALE_RUN_NOTE),
+  STALE_RUN_NOTE
+);
+
+const syncSrc = readSrc("src/lib/engine/sync.ts");
+const reaperSrc = readSrc("src/lib/engine/reaper.ts");
+const reapRoute = readSrc("src/app/api/admin/engine-runs/reap/route.ts");
+ok(
+  "sync runs the reaper BEFORE creating any new run row",
+  syncSrc.includes('import { reapStaleEngineRuns } from "./reaper.ts"') &&
+    syncSrc.includes("await reapStaleEngineRuns({ userId, now: opts.now })") &&
+    syncSrc.indexOf("reapStaleEngineRuns({ userId") < syncSrc.indexOf("prisma.engineSourceRun.create")
+);
+ok(
+  "reaper fails the row (status error + note + finishedAt) and never deletes it",
+  reaperSrc.includes('status: "error", error: note, finishedAt: now') &&
+    reaperSrc.includes("updateMany(") &&
+    !/engineSourceRun\.delete/.test(reaperSrc)
+);
+ok(
+  "reaper is fail-soft (a reaper error never breaks a sync)",
+  reaperSrc.includes("} catch (err) {") &&
+    reaperSrc.includes('"[engine] stale-run reaper failed:"') &&
+    reaperSrc.includes("return { reaped: 0, ids: [], stuckRemaining: -1 }")
+);
+ok(
+  "admin endpoint is admin-only: GET reports stuck runs, POST reaps them",
+  reapRoute.includes("isAdminUser(auth.user.id, auth.user.email)") &&
+    reapRoute.includes("Admin access required.") &&
+    reapRoute.includes("listStuckEngineRuns()") &&
+    reapRoute.includes("reapStaleEngineRuns({ note })") &&
+    reapRoute.includes("stuckCount")
+);
+
 console.log(`\n${passed} passed, ${failed} failed`);
 console.log(failed === 0 ? "ALL PASS" : "FAILURES");
 process.exit(failed === 0 ? 0 : 1);

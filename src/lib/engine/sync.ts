@@ -12,6 +12,7 @@ import {
 } from "./idea.ts";
 import { computeSignalScore } from "./score.ts";
 import { mergeTrendMetrics, parseTrendHistory } from "./trends-parse.ts";
+import { reapStaleEngineRuns } from "./reaper.ts";
 import {
   ENGINE_SOURCE_MAP,
   isEngineSourceKey,
@@ -42,6 +43,10 @@ export async function syncUserEngine(
   userId: string,
   opts: { sourceKeys?: string[]; now?: Date } = {}
 ): Promise<EngineSyncResult> {
+  // Stale-run guard: a run left "running" by a dead request (client abort,
+  // killed function) is failed BEFORE new runs are created, so no row can sit
+  // in "running" forever. The row is kept for the audit trail.
+  await reapStaleEngineRuns({ userId, now: opts.now });
   const configs = await ensureEngineConfigs(userId);
   const requested = Array.isArray(opts.sourceKeys)
     ? opts.sourceKeys.filter(isEngineSourceKey)
