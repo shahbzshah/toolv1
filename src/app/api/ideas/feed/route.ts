@@ -5,6 +5,7 @@ import { poolFor } from "@/lib/scout/files";
 import { ENGINE_SOURCES } from "@/lib/engine/sources";
 import type { FeedCounts, FeedItem, FeedSource } from "@/lib/ideas/types";
 import { trendBadgeForKeyword, type TrendBadge } from "@/lib/engine/trends-parse";
+import { isTrendsEnabled } from "@/lib/engine/trends";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -55,6 +56,8 @@ export async function GET(req: Request) {
 
     const items: FeedItem[] = [];
     let newToday = 0;
+    // Kill switch: when Google Trends is off its items are hidden cleanly.
+    const trendsOn = await isTrendsEnabled().catch(() => true);
 
     // Hunter trend badge (Google Trends Task 4): a cached lookup against this
     // user's own stored trend items only — no live Trends call, bounded to the
@@ -195,6 +198,9 @@ export async function GET(req: Request) {
       orderBy: { fetchedAt: "desc" },
     });
     for (const r of engineRows) {
+      // Kill switch: with Google Trends off, its items are hidden cleanly from
+      // the inbox (other sources untouched).
+      if (r.sourceKey === "google-trends" && !trendsOn) continue;
       if (r.fetchedAt >= startOfDay) newToday += 1;
       const src = sourceForEngine(r.sourceKey);
       let metrics: Record<string, unknown> = {};

@@ -378,6 +378,7 @@ const SETTING_GROUPS: { id: string; label: string; keys: string[] }[] = [
   { id: "cron", label: "Cron", keys: ["CRON_PUBLIC_KEY"] },
   { id: "stitch", label: "Stitch", keys: ["STITCH_API_KEY"] },
   { id: "design", label: "Design pilot", keys: ["DESIGN_PILOT_MODE"] },
+  { id: "trends", label: "Google Trends", keys: ["GOOGLE_TRENDS_ENABLED", "GOOGLE_TRENDS_GEOS"] },
 ];
 
 function SystemVaultPanel() {
@@ -388,6 +389,16 @@ function SystemVaultPanel() {
   const [saving, setSaving] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [deleteKey, setDeleteKey] = useState<string | null>(null);
+  const [trends, setTrends] = useState<{
+    enabled: boolean;
+    geos: string[];
+    paused: boolean;
+    pausedUntil: string | null;
+    reason: string | null;
+    lastStatus: number | null;
+    failStreak: number;
+    cached: Array<{ geo: string; at: string; items: number; fresh: boolean }>;
+  } | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -407,6 +418,14 @@ function SystemVaultPanel() {
     }
   }, []);
   useEffect(() => { void load(); }, [load]);
+
+  // Google Trends source status (on/off, geos, paused, last fetch per geo).
+  useEffect(() => {
+    apiFetch("/api/admin/trends", undefined, { redirectOn401: false })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { trends?: typeof trends } | null) => setTrends(d?.trends ?? null))
+      .catch(() => setTrends(null));
+  }, []);
 
   async function save(key: string, explicit?: string) {
     setSaving(key);
@@ -447,6 +466,36 @@ function SystemVaultPanel() {
         </p>
         {notice && <p role={notice.kind === "error" ? "alert" : "status"} className={`text-sm ${notice.kind === "error" ? "text-score-low" : "text-score-high"}`}>{notice.text}</p>}
       </Card>
+      {trends && (
+        <Card className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="label-caps text-muted-foreground">Google Trends source · status</h3>
+            <span className={`pill ${!trends.enabled ? "bg-muted text-muted-foreground" : trends.paused ? "bg-score-medium/15 text-score-medium" : "bg-score-high/15 text-score-high"}`}>
+              {!trends.enabled ? "Off (kill switch)" : trends.paused ? "Paused" : "On"}
+            </span>
+          </div>
+          <p className="text-sm text-muted-foreground">
+            Geos: <span className="font-mono text-foreground">{trends.geos.join(", ") || "KE, US"}</span>
+            {" · "}HTTP: <span className="font-mono text-foreground">{trends.lastStatus ?? "—"}</span>
+            {trends.paused && trends.pausedUntil ? (
+              <>
+                {" · "}resumes <span className="font-mono text-foreground">{new Date(trends.pausedUntil).toLocaleString()}</span>
+                {trends.reason ? ` (${trends.reason})` : ""}
+              </>
+            ) : null}
+          </p>
+          <ul className="flex flex-col gap-0.5">
+            {trends.cached.map((c) => (
+              <li key={c.geo} className="font-mono text-[11px] text-muted-foreground">
+                {c.geo} · {c.at ? `last fetch ${new Date(c.at).toLocaleTimeString()} · ${c.items} item(s)${c.fresh ? "" : " (stale)"}` : "not fetched yet"}
+              </li>
+            ))}
+          </ul>
+          <p className="text-[11px] text-muted-foreground">
+            On a 429/403 the source pauses itself for 24h and resumes automatically — the crawler, Refine and Hunter keep working on the other sources.
+          </p>
+        </Card>
+      )}
       {SETTING_GROUPS.map((g) => {
         const rows = settings.filter((s) => g.keys.includes(s.key));
         if (rows.length === 0) return null;

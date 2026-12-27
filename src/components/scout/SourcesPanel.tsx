@@ -48,6 +48,8 @@ export default function SourcesPanel({
   const [savingPrefs, setSavingPrefs] = useState(false);
   const [running, setRunning] = useState(false);
   const [busyKey, setBusyKey] = useState("");
+  // Google Trends source state: "" when healthy, the paused/off line otherwise.
+  const [trendNotice, setTrendNotice] = useState("");
 
   const load = useCallback(async () => {
     setLoadFailed(false);
@@ -86,6 +88,15 @@ export default function SourcesPanel({
       }
     } catch {
       /* runs are optional */
+    }
+    try {
+      const res = await fetch("/api/engine/trends/status");
+      if (res.ok) {
+        const data = (await res.json()) as { notice?: string };
+        setTrendNotice(data.notice ?? "");
+      }
+    } catch {
+      /* the notice is advisory */
     }
     try {
       const res = await fetch("/api/me/preferences");
@@ -282,6 +293,14 @@ export default function SourcesPanel({
               ))}
             </ul>
           )}
+          {trendNotice ? (
+            <p
+              role="status"
+              className="rounded-md border border-score-medium/40 bg-score-medium/10 px-3 py-2 text-xs leading-relaxed text-foreground"
+            >
+              {trendNotice}
+            </p>
+          ) : null}
           {runs.length > 0 ? (
             <div className="flex flex-col gap-1 pt-1">
               <span className="label-caps text-muted-foreground">Recent runs</span>

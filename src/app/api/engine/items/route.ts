@@ -9,6 +9,7 @@ import { canonicalHash, normalizeEngineItem } from "@/lib/engine/normalize";
 import { buildIdeaBrief } from "@/lib/engine/idea";
 import { computeSignalScore } from "@/lib/engine/score";
 import { demandPercent, demandBand } from "@/lib/demand";
+import { isTrendsEnabled } from "@/lib/engine/trends";
 import { trackEvent } from "@/lib/analytics";
 
 export const runtime = "nodejs";
@@ -41,7 +42,7 @@ export async function GET(req: Request) {
 
   const where: {
     userId: string;
-    sourceKey?: string;
+    sourceKey?: string | { not: string };
     platformHint?: string | { in: string[] };
     ideaBrief?: { not: null };
     status?: string | { not: string };
@@ -53,6 +54,16 @@ export async function GET(req: Request) {
     platformHint: { in: ["mobile", "web", "both"] },
     ideaBrief: { not: null },
   };
+
+  // Kill switch: with Google Trends off, its items disappear from the feed
+  // (an explicit source filter for it answers with an empty, honest page).
+  const trendsOn = await isTrendsEnabled().catch(() => true);
+  if (!trendsOn) {
+    if (source === "google-trends") {
+      return NextResponse.json({ items: [], total: 0, page, limit, hasMore: false, sourceDisabled: true });
+    }
+    where.sourceKey = { not: "google-trends" };
+  }
 
   if (source === "manual") where.sourceKey = "manual";
   else if (source && isEngineSourceKey(source)) where.sourceKey = source;

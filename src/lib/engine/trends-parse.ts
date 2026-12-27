@@ -244,6 +244,27 @@ export function trendBadgeForKeyword(
   return best.growth === "Breakout" || best.growth === "Rising" ? best : null;
 }
 
+/**
+ * One-line UI notice for the Trends source (Task 5): "" when healthy, the
+ * paused message when the breaker tripped, the off message when the kill
+ * switch is down. Other sources are always called out as unaffected.
+ */
+export function trendSourceNotice(status: {
+  enabled?: boolean;
+  paused?: boolean;
+  reason?: string | null;
+}): string {
+  if (status.enabled === false) {
+    return "Google Trends is off (kill switch) — its items are hidden; other sources unaffected.";
+  }
+  if (status.paused) {
+    return String(status.reason ?? "").toLowerCase().includes("rate limit")
+      ? "Google Trends paused (rate limit) — other sources unaffected. It resumes automatically."
+      : "Google Trends paused after repeated failures — other sources unaffected. It resumes automatically.";
+  }
+  return "";
+}
+
 export type TrendSpikeCandidate = {
   id: string;
   query: string;

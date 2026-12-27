@@ -422,5 +422,80 @@ check(
     ideasFeed.includes("badge: trendBadge")
 );
 
+/* ============================= Task 5: guardrails + 429 pause + status lines */
+const { trendSourceNotice } = await import("../src/lib/engine/trends-parse.ts");
+
+check("notice: healthy source says nothing", trendSourceNotice({ enabled: true, paused: false }) === "");
+check(
+  "notice: rate-limit pause names the reason and reassures other sources",
+  /Google Trends paused \(rate limit\)/.test(trendSourceNotice({ enabled: true, paused: true, reason: "rate limit" })) &&
+    /other sources unaffected/.test(trendSourceNotice({ enabled: true, paused: true, reason: "rate limit" }))
+);
+check(
+  "notice: failure pause explains it resumes automatically",
+  /repeated failures/.test(trendSourceNotice({ enabled: true, paused: true, reason: "HTTP 500" })) &&
+    /resumes automatically/.test(trendSourceNotice({ enabled: true, paused: true, reason: "HTTP 500" }))
+);
+check(
+  "notice: kill switch explains items are hidden",
+  /off \(kill switch\)/.test(trendSourceNotice({ enabled: false, paused: false })) &&
+    /items are hidden/.test(trendSourceNotice({ enabled: false }))
+);
+
+/* simulated 429: pause for 24h, stay paused through the day, then auto-resume */
+const simNow = Date.parse("2026-12-27T09:00:00Z");
+const after429 = registerTrendsFailure(EMPTY_CIRCUIT, { status: 429, message: "HTTP 429 from trends.google.com" }, simNow);
+check(
+  "simulated 429: paused now and still paused 23h later, resumed at 24h",
+  isCircuitPaused(after429, simNow + 1) &&
+    isCircuitPaused(after429, simNow + 23 * 3600 * 1000) &&
+    !isCircuitPaused(after429, simNow + 24 * 3600 * 1000 + 1)
+);
+
+const statusRoute = read("src/app/api/engine/trends/status/route.ts");
+const adminTrendsRoute = read("src/app/api/admin/trends/route.ts");
+const adminSettingsSrc = read("src/components/settings/AdminSettings.tsx");
+const sourcesPanel = read("src/components/scout/SourcesPanel.tsx");
+const itemsRoute = read("src/app/api/engine/items/route.ts");
+const trendsLibSrc = read("src/lib/engine/trends.ts");
+
+check(
+  "status endpoint returns the honest notice for the Sources panel",
+  statusRoute.includes("trendsStatus()") &&
+    statusRoute.includes("trendSourceNotice(status)") &&
+    statusRoute.includes("requireUser(req)")
+);
+check(
+  "admin trends endpoint is admin-only and reports status + geos + last fetch",
+  adminTrendsRoute.includes('requireUser(req, { allowBypass: false })') &&
+    adminTrendsRoute.includes("isAdminUser(auth.user.id, auth.user.email)") &&
+    adminTrendsRoute.includes("trendsStatus()") &&
+    adminTrendsRoute.includes("Admin access required.")
+);
+check(
+  "Admin Settings: Google Trends group (on/off + geos) and the status card",
+  adminSettingsSrc.includes('id: "trends"') &&
+    adminSettingsSrc.includes('keys: ["GOOGLE_TRENDS_ENABLED", "GOOGLE_TRENDS_GEOS"]') &&
+    adminSettingsSrc.includes("Google Trends source · status") &&
+    adminSettingsSrc.includes("/api/admin/trends")
+);
+check(
+  "Sources panel shows the paused/off notice",
+  sourcesPanel.includes("/api/engine/trends/status") && sourcesPanel.includes("{trendNotice}")
+);
+check(
+  "kill switch hides Trends items cleanly from the inbox and the feed",
+  read("src/app/api/ideas/feed/route.ts").includes('if (r.sourceKey === "google-trends" && !trendsOn) continue;') &&
+    itemsRoute.includes('where.sourceKey = { not: "google-trends" }') &&
+    itemsRoute.includes("sourceDisabled: true")
+);
+check(
+  "fail-soft: Trends failures are caught per geo and the paused branch returns no items",
+  trendsLibSrc.includes("} catch (err) {") &&
+    trendsLibSrc.includes("if (isCircuitPaused(cur, nowMs)) {") &&
+    trendsLibSrc.includes("return empty({ geos, paused: true, reason: cur.reason });") &&
+    trendsLibSrc.includes("export async function fetchTrendsItems")
+);
+
 console.log(`\n${fails === 0 ? "ALL PASS" : `${fails} FAILED`}`);
 process.exitCode = fails === 0 ? 0 : 1;
