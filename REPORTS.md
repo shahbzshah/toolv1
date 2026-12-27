@@ -2634,3 +2634,26 @@ Plan: `BUILD-PLAN-CLINE-GOOGLE-TRENDS.md` (RSS-only route approved by Megah 2026
 | 6 | Kill switch off (Settings → Admin → System vault → `GOOGLE_TRENDS_ENABLED=off`) hides the source cleanly | not run live (code path tested) |
 | 7 | Simulated 429 pauses the source for 24h without breaking the crawl | circuit proven in the unit test; live run not done |
 
+
+---
+
+## FIX — "My Repos" nav icon rendered as `_2` (2026-12-27)
+
+**Commit**: `17f2d1a` — My Repos nav icon fix.
+
+**Root cause**: the nav item used the Material Symbols ligature `inventory_2`, and the self-hosted
+`/fonts/material-symbols-outlined.woff2` subset has **no ligature for it** — the browser fell back to drawing the raw
+text, so the sidebar showed `inventory_2` clipped to `_2` next to the label. Measured live in Brave on
+`https://thetool.megahent.cv/login`: `inventory_2` laid out at **60px** at 24px font (raw text) while real icons lay out
+at ~24px.
+
+**Verified in the same live run** (all icons used across the 11 tasks, plus the nav): `inventory`, `folder_open`, `hub`,
+`storage`, `source`, `deployed_code`, `widgets`, `download`, `code`, `folder`, `monitoring`, `bookmarks`, `workspaces`,
+`merge`, `trending_up`, `folder_off`, `open_in_new`, `alt_route`, `call_merge`, `insights`, `bar_chart`, `task_alt`,
+`history`, `policy`, `speed`, `toggle_on`, `note_add`, `auto_awesome`, `drive_folder_upload` → 24px (real glyphs).
+**Only `inventory_2`** (and unused `pull_request`) are missing.
+
+**Fix**: both nav spots (desktop sidebar + mobile drawer) now use `inventory`. Added a guard to
+`scripts/repo-import-test.mjs` so `inventory_2` cannot come back. `scripts/repo-import-test.mjs` → ALL PASS,
+`npx tsc --noEmit` → exit 0.
+
