@@ -2342,3 +2342,44 @@ Plan: `BUILD-PLAN-CLINE-REPO-IMPORT.md` (boss decisions: docs + redevelop, PR-br
   real repo → Docs page shows the analysis panel → **Refresh analysis** re-reads it; a private repo with `.env` shows
   "secrets file present" and no secret value anywhere.
 
+
+## REPO-IMPORT T4 — Reverse documentation (2026-12-27)
+
+**Commit**: `7eafb8a` — REPO-IMPORT T4: reverse docs.
+
+**What changed**
+- `src/lib/repo-docs.ts` (new, pure): `reverseMarker` / `hasReverseMarker` / `applyReverseMarker` (idempotent
+  `> **Reverse-engineered from existing repo <owner/repo> on <date> — verify before trusting.**`), `repoDocsContext`
+  (prompt block: "this app ALREADY EXISTS" + brief facts + required marker + no invention), `deriveStackLock`,
+  `deriveTechDecisions` (only what the manifests actually pin: frontend/backend/database/auth — absent keys stay absent),
+  `mapRepoDocPathToKind` (docs/PRD.md, TECH_SPEC→TECHNICAL_SPEC, PRD_v2→PRD, aliases), `planRepoDocImport` (longest
+  document wins per kind; other paths reported as duplicates; unmapped reported), `gapAnalysisSection` (facts only),
+  `appendGapSection` (idempotent), `finalizeImportedDocContent`.
+- `src/lib/repo-analysis.ts`: `parseManifestEntries` (name + version spec) + `pinnedVersions`; brief manifests now carry
+  `pinned: ["next@14.2.0", …]` so the gap section can list pinned versions without claiming they are outdated.
+- `src/lib/docgen.ts`: `buildDocMessages` injects the repo block + marker into every doc prompt for imported projects;
+  `generateDocForIdea` finalizes content deterministically on BOTH paths (AI and the deterministic DECISIONS doc):
+  marker always, gap section on TASKS. Repair validation still runs before saving.
+- `src/app/api/github/repos/docs/route.ts` (new): `POST { projectId, packOnly? }` — owner-scoped; builds the brief if
+  missing; reads `docs/*.md` (≤20 files, ≤200 KB each, redacted) and saves each as its canonical doc through
+  `saveDocWithSnapshot` **only when the project has no doc of that kind yet** (existing → `skippedExisting`, never
+  overwritten); derives `stackLock`/`techDecisions` only where the project has none; then runs `runDocPack` (existing
+  Finish-pack runner, same 18-doc contract, same AI gate). `packOnly: true` = follow-up slices for the client loop.
+  Reads GitHub only — no push, no write.
+- `src/components/RepoAnalysisPanel.tsx`: **Generate docs from repo** button — loops the pack slices, reports
+  "N docs imported from the repo, X/Y docs ready".
+- `scripts/repo-import-test.mjs`: Task 4 tests (marker format + idempotency, prompt context content, stack/decision
+  derivation incl. "no fake auth", path→kind mapping, import plan with duplicate handling, gap facts, idempotent gap
+  append, TASKS-only gap) + guards (docgen wiring on both paths, owner-scoped no-overwrite route, pack reuse + AI gate,
+  no GitHub writes, derived values never overwrite user edits, panel action).
+- `scripts/docgen-recovery-test.mjs`: test 8o's saved-variable literal updated from `result.content` to `finalContent`
+  (same invariant: validated before saving).
+
+**Verified**
+- `node scripts/repo-import-test.mjs` → **ALL PASS** (`exit 0`).
+- **Every** `scripts/*-test.mjs` → exit 0 (full sweep, incl. `docgen-recovery-test`).
+- `npx tsc --noEmit` → exit 0.
+- Finish-pack contract: imported projects go through the same `runDocPack` (applicable kinds, 18-doc banner) — no
+  parallel doc system was added.
+- Not verified live: an actual doc generation run against a real imported repo (needs Megah's token + DB + AI key).
+
