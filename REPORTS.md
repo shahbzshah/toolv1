@@ -2570,3 +2570,27 @@ Plan: `BUILD-PLAN-CLINE-GOOGLE-TRENDS.md` (RSS-only route approved by Megah 2026
 - `node scripts/google-trends-test.mjs` → **ALL PASS**; every `scripts/*-test.mjs` → exit 0; `npx tsc --noEmit` → exit 0.
 - Not verified live: the panel against a real trending keyword and a real PRD citing it (needs DB + AI key).
 
+
+## TRENDS T4 — Hunter badge + Auto-Pilot spike alerts (2026-12-27)
+
+**Commit**: `faeb4e9` — TRENDS T4: Hunter trend badge + Trend spike cards.
+
+**What changed**
+- `src/lib/engine/trends-parse.ts`: `trendBadgeForKeyword` (matched against STORED trend items only; only `Breakout`
+  or `Rising` earns a badge; loudest label wins; keyword-in-query matches allowed) and `selectTrendSpikes` (Breakout
+  only, deduped by query, KE-first ordering then score, hard cap 3/day).
+- `src/app/api/engine/trends/spikes/route.ts` (new): `GET` the Auto-Pilot "Trend spike" cards from today's stored
+  trend rows (fetchedAt ≥ 24h, take 50, score order) — **no live Trends call**, fail-soft `{ spikes: [] }`, respects the
+  kill switch.
+- `src/app/api/ideas/feed/route.ts` (Hunter): loads the user's stored trend items once (14 days, 120 rows), then badges
+  Play Store opportunities whose keyword is rising/breakout — bounded to **20 keyword lookups per feed call**, fail-soft.
+  The badge reuses the existing `badge` field so the inbox renders Rising quietly and Breakout loudly.
+- `src/app/feed/page.tsx`: **Trend spikes** section above the feed (Breakout pill, geo pills, query, summary) with
+  one-tap **Refine this idea** → the existing `/api/engine/items/[id]/to-refine` handoff (`buildThis`).
+- `scripts/google-trends-test.mjs`: Task 4 fixtures (badge match/no-badge for steady+falling, substring match, loudest
+  wins; spike selection: only Breakout, max 3, KE first, dedupe, cap can't be raised, no-breakout → none) + guards
+  (spikes endpoint cached-only + fail-soft; feed page card + handoff; Hunter bounded lookup).
+
+**Verified**: `node scripts/google-trends-test.mjs` → ALL PASS; every `scripts/*-test.mjs` → exit 0; `tsc --noEmit` → 0.
+**Not verified live**: a real crawl producing a Breakout card and a keyword badge (needs DB + a run).
+
