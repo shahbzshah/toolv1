@@ -208,6 +208,81 @@ export function trendAppAngle(query: string): TrendAngle {
   return "borderline";
 }
 
+/* ------------------------------------------- T4: Hunter badge + spike cards */
+
+export type TrendBadge = { query: string; growth: TrendGrowthLabel; geos: string[] };
+
+function normKeyword(value: string): string {
+  return String(value ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Hunter badge (Task 4): a Play Store keyword whose trend is rising or in
+ * breakout. Cached lookup against stored trend items only (no network), and
+ * only the two loud labels earn a badge.
+ */
+export function trendBadgeForKeyword(
+  keyword: string,
+  trends: TrendBadge[]
+): TrendBadge | null {
+  const k = normKeyword(keyword);
+  if (k.length < 3) return null;
+  let best: TrendBadge | null = null;
+  for (const t of trends ?? []) {
+    const q = normKeyword(t.query);
+    if (q.length < 3) continue;
+    const matched =
+      q === k || (q.length >= 4 && k.includes(q)) || (k.length >= 4 && q.includes(k));
+    if (!matched) continue;
+    if (!best || (GROWTH_RANK[t.growth] ?? 0) > (GROWTH_RANK[best.growth] ?? 0)) best = t;
+  }
+  if (!best) return null;
+  return best.growth === "Breakout" || best.growth === "Rising" ? best : null;
+}
+
+export type TrendSpikeCandidate = {
+  id: string;
+  query: string;
+  growth: string;
+  geos: string[];
+  score: number;
+  url?: string | null;
+  summary?: string | null;
+  fetchedAt?: string | null;
+};
+
+/**
+ * Auto-Pilot "Trend spike" cards (Task 4): breakout queries with an app angle,
+ * deduped by query, KE first, capped at `max` per day (3).
+ */
+export function selectTrendSpikes(
+  rows: TrendSpikeCandidate[],
+  opts: { max?: number } = {}
+): TrendSpikeCandidate[] {
+  const max = Math.max(1, Math.min(3, opts.max ?? 3));
+  const seen = new Set<string>();
+  const picked: TrendSpikeCandidate[] = [];
+  const sorted = [...(rows ?? [])].sort((a, b) => {
+    const aKe = (a.geos ?? []).map((g) => g.toUpperCase()).includes("KE") ? 1 : 0;
+    const bKe = (b.geos ?? []).map((g) => g.toUpperCase()).includes("KE") ? 1 : 0;
+    if (aKe !== bKe) return bKe - aKe; // KE first
+    return (b.score ?? 0) - (a.score ?? 0);
+  });
+  for (const row of sorted) {
+    if (String(row.growth ?? "") !== "Breakout") continue;
+    const key = normKeyword(row.query);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    picked.push(row);
+    if (picked.length >= max) break;
+  }
+  return picked;
+}
+
 
 /* -------------------------------------------------------- cache + circuit -- */
 

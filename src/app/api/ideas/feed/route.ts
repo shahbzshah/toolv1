@@ -4,6 +4,7 @@ import { prisma } from "@/lib/db";
 import { poolFor } from "@/lib/scout/files";
 import { ENGINE_SOURCES } from "@/lib/engine/sources";
 import type { FeedCounts, FeedItem, FeedSource } from "@/lib/ideas/types";
+import { trendBadgeForKeyword, type TrendBadge } from "@/lib/engine/trends-parse";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -55,6 +56,43 @@ export async function GET(req: Request) {
     const items: FeedItem[] = [];
     let newToday = 0;
 
+    // Hunter trend badge (Google Trends Task 4): a cached lookup against this
+    // user's own stored trend items only — no live Trends call, bounded to the
+    // first 20 keywords, fail-soft (no badge on any error).
+    let trendBadges: TrendBadge[] = [];
+    try {
+      const trendRows = await prisma.engineItem.findMany({
+        where: {
+          userId,
+          sourceKey: "google-trends",
+          fetchedAt: { gte: new Date(Date.now() - 14 * 86_400_000) },
+        },
+        select: { title: true, metrics: true },
+        orderBy: { fetchedAt: "desc" },
+        take: 120,
+      });
+      trendBadges = trendRows
+        .map((row) => {
+          let metrics: Record<string, unknown> = {};
+          try {
+            const parsed = row.metrics ? JSON.parse(row.metrics) : {};
+            if (parsed && typeof parsed === "object") metrics = parsed as Record<string, unknown>;
+          } catch {
+            metrics = {};
+          }
+          const growth = String(metrics.growth ?? "");
+          if (!growth) return null;
+          const geos = String(metrics.geos ?? metrics.geo ?? "")
+            .split(",")
+            .map((g) => g.trim().toUpperCase())
+            .filter(Boolean);
+          return { query: row.title, growth, geos } as TrendBadge;
+        })
+        .filter((b): b is TrendBadge => !!b);
+    } catch {
+      trendBadges = [];
+    }
+
     // 1. Play Store opportunities (this user's scans only; one row per app + keyword).
     const oppRows = await prisma.opportunity.findMany({
       where: { scanJob: { userId } },
@@ -83,9 +121,18 @@ export async function GET(req: Request) {
         best.set(key, r);
       }
     }
+    let trendLookups = 0;
     for (const r of best.values()) {
       if (r.scanJob && r.scanJob.createdAt >= startOfDay) newToday += 1;
       const sc = Math.round(r.score);
+      // Trend badge on the Hunter opportunity when its keyword is rising or in
+      // breakout — at most 20 keyword lookups per feed call.
+      let trendBadge: string | null = null;
+      const keyword = r.scanJob?.keyword ?? "";
+      if (keyword && trendLookups < 20 && trendBadges.length > 0) {
+        trendLookups += 1;
+        trendBadge = trendBadgeForKeyword(keyword, trendBadges)?.growth ?? null;
+      }
       items.push({
         id: `ps:${r.id}`,
         kind: "playstore",
@@ -101,6 +148,7 @@ export async function GET(req: Request) {
         saved: r.isBookmarked,
         refId: r.id,
         keyword: r.scanJob?.keyword ?? undefined,
+        badge: trendBadge,
       });
     }
 

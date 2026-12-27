@@ -361,5 +361,66 @@ check(
     read("src/lib/rate-limit.ts").includes('pathname === "/api/trends/demand"')
 );
 
+/* ================================== Task 4: Hunter badge + Trend spike cards */
+const { trendBadgeForKeyword, selectTrendSpikes } = await import("../src/lib/engine/trends-parse.ts");
+
+const badgeTrends = [
+  { query: "invoice generator", growth: "Breakout", geos: ["KE", "US"] },
+  { query: "budget planner", growth: "Rising", geos: ["KE"] },
+  { query: "weather app", growth: "Steady", geos: ["US"] },
+  { query: "note app", growth: "Falling", geos: ["US"] },
+];
+check("hunter badge: exact trend match on a Breakout keyword", trendBadgeForKeyword("invoice generator", badgeTrends)?.growth === "Breakout");
+check("hunter badge: Rising keyword earns a badge", trendBadgeForKeyword("budget planner", badgeTrends)?.growth === "Rising");
+check("hunter badge: Steady/Falling keywords get NO badge", trendBadgeForKeyword("weather app", badgeTrends) === null && trendBadgeForKeyword("note app", badgeTrends) === null);
+check("hunter badge: keyword inside the trend query matches ('invoice' → 'invoice generator')", trendBadgeForKeyword("invoice", badgeTrends)?.query === "invoice generator");
+check("hunter badge: unrelated keyword → null", trendBadgeForKeyword("photo editor", badgeTrends) === null);
+check("hunter badge: empty/short keyword → null", trendBadgeForKeyword("", badgeTrends) === null && trendBadgeForKeyword("a", badgeTrends) === null);
+check(
+  "hunter badge: the loudest label wins when two trends match",
+  trendBadgeForKeyword("invoice generator and budget planner", [{ query: "budget planner", growth: "Rising", geos: ["KE"] }, { query: "invoice generator", growth: "Breakout", geos: ["KE"] }])?.growth === "Breakout"
+);
+
+const spikeRows = [
+  { id: "u1", query: "receipt scanner", growth: "Breakout", geos: ["US"], score: 80 },
+  { id: "k1", query: "invoice generator", growth: "Breakout", geos: ["KE"], score: 70 },
+  { id: "k2", query: "Invoice Generator", growth: "Breakout", geos: ["KE"], score: 65 },
+  { id: "r1", query: "budget planner", growth: "Rising", geos: ["KE"], score: 90 },
+  { id: "k3", query: "pos software", growth: "Breakout", geos: ["KE", "US"], score: 60 },
+  { id: "k4", query: "qr menu", growth: "Breakout", geos: ["KE"], score: 55 },
+];
+const spikes = selectTrendSpikes(spikeRows, { max: 3 });
+check("spikes: only Breakout rows become cards", spikes.every((s) => s.growth === "Breakout"));
+check("spikes: max 3 per day", spikes.length === 3);
+check("spikes: KE first, then by score", spikes[0].geos.includes("KE") && spikes.every((s) => s.geos.includes("KE")));
+check("spikes: deduped by query (case-insensitive)", spikes.filter((s) => s.query.toLowerCase() === "invoice generator").length === 1);
+check("spikes: cap cannot be raised above 3", selectTrendSpikes(spikeRows, { max: 10 }).length === 3);
+check("spikes: no breakout → no cards", selectTrendSpikes([spikeRows[3]], { max: 3 }).length === 0);
+
+const spikesRoute = read("src/app/api/engine/trends/spikes/route.ts");
+const feedPage = read("src/app/feed/page.tsx");
+const ideasFeed = read("src/app/api/ideas/feed/route.ts");
+check(
+  "spikes endpoint is cached-only (no live Trends fetch) and fail-soft",
+  spikesRoute.includes("selectTrendSpikes(") &&
+    spikesRoute.includes("fetchedAt: { gte: since }") &&
+    !/collectTrends|fetchTrendsItems|trends.google.com/.test(spikesRoute) &&
+    spikesRoute.includes("spikes: []")
+);
+check(
+  'Auto-Pilot feed shows a "Trend spike" card with one-tap Refine (existing handoff)',
+  feedPage.includes("Trend spikes") &&
+    feedPage.includes("/api/engine/trends/spikes") &&
+    feedPage.includes("Refine this idea") &&
+    feedPage.includes("void buildThis(s.id)")
+);
+check(
+  "Hunter badge: cached lookup bounded to 20 keywords, fail-soft, only rising/breakout",
+  ideasFeed.includes("trendBadgeForKeyword(keyword, trendBadges)") &&
+    ideasFeed.includes("trendLookups < 20") &&
+    ideasFeed.includes("trendBadges = [];") &&
+    ideasFeed.includes("badge: trendBadge")
+);
+
 console.log(`\n${fails === 0 ? "ALL PASS" : `${fails} FAILED`}`);
 process.exitCode = fails === 0 ? 0 : 1;

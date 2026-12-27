@@ -23,6 +23,16 @@ type FeedItem = {
   ideaBrief: { idea?: string; category?: string; problem?: string } | null;
 };
 
+type TrendSpike = {
+  id: string;
+  query: string;
+  growth: string;
+  geos: string[];
+  score: number;
+  summary?: string | null;
+  fetchedAt?: string | null;
+};
+
 const BAND_CLASS: Record<DemandBand, string> = {
   booming: "text-score-high",
   rising: "text-score-medium",
@@ -54,6 +64,7 @@ export default function FeedPage() {
   usePageTitle("Auto-Pilot Feed");
   const router = useRouter();
   const [items, setItems] = useState<FeedItem[]>([]);
+  const [spikes, setSpikes] = useState<TrendSpike[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [filter, setFilter] = useState<"all" | "web" | "mobile">("all");
@@ -61,9 +72,16 @@ export default function FeedPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiFetch("/api/engine/items?limit=30");
+      const [res, spikeRes] = await Promise.all([
+        apiFetch("/api/engine/items?limit=30"),
+        apiFetch("/api/engine/trends/spikes", undefined, { redirectOn401: false }),
+      ]);
       const data = (await readJson(res)) as { items?: FeedItem[] } | null;
       setItems(data?.items ?? []);
+      if (spikeRes.ok) {
+        const spikeData = (await readJson(spikeRes)) as { spikes?: TrendSpike[] } | null;
+        setSpikes(spikeData?.spikes ?? []);
+      }
     } catch {
       toast("Could not load the feed", "error");
     } finally {
@@ -154,6 +172,37 @@ export default function FeedPage() {
           </button>
         ))}
       </div>
+
+      {spikes.length > 0 && (
+        <section className="mt-5" aria-label="Trend spikes">
+          <div className="flex flex-wrap items-center gap-2">
+            <span aria-hidden className="material-symbols text-[18px] leading-none text-primary">trending_up</span>
+            <h2 className="font-serif text-lg font-semibold">Trend spikes</h2>
+            <span className="font-mono text-[11px] text-muted-foreground">Google Trends · breakout today · max 3/day</span>
+          </div>
+          <div className="mt-2 flex flex-col gap-2">
+            {spikes.map((s) => (
+              <Card key={s.id} className="flex flex-wrap items-center justify-between gap-3 border-primary/30 p-3.5">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="pill bg-primary text-primary-foreground">▲ Breakout</span>
+                    {s.geos.map((g) => (
+                      <span key={g} className="pill bg-muted text-muted-foreground">{g}</span>
+                    ))}
+                    <h3 className="truncate font-serif text-base font-semibold">{s.query}</h3>
+                  </div>
+                  {s.summary && (
+                    <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-muted-foreground">{s.summary}</p>
+                  )}
+                </div>
+                <Button size="sm" loading={busyId === s.id} onClick={() => void buildThis(s.id)}>
+                  Refine this idea
+                </Button>
+              </Card>
+            ))}
+          </div>
+        </section>
+      )}
 
       {loading ? (
         <LoadingState />
