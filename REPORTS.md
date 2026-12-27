@@ -2229,3 +2229,46 @@ card with manual Retry, cached review stays visible, no 502 spam in the console/
   password `type={…"password"…}`. `npx tsc --noEmit` exit 0; `review-retry-test` ALL PASS.
 
 
+
+---
+
+# BUILD-PLAN-CLINE-REPO-IMPORT — Import existing GitHub repos
+
+Plan: `BUILD-PLAN-CLINE-REPO-IMPORT.md` (boss decisions: docs + redevelop, PR-branch only, private repos included).
+
+## REPO-IMPORT T1 — My Repos list (2026-12-27)
+
+**Commit**: `882b065` — REPO-IMPORT T1: My Repos list.
+
+**What changed**
+- `src/lib/github-repos.ts` (new, pure): `mapRepoRow` / `mapRepoRows` whitelist the twelve fields the list shows
+  (`fullName, name, owner, private, description, language, defaultBranch, pushedAt, htmlUrl, archived, fork, size`) and drop
+  everything else from GitHub's payload (permissions, clone URLs, counts); `filterRepos` (multi-term, name/description/language),
+  `parseNextPage` (Link header `rel="next"`), `prettifyRepoName` (repo slug → project name).
+- `src/lib/github.ts`: new `listGitHubRepos(token, page)` — `GET /user/repos?per_page=100&sort=pushed&affiliation=owner,collaborator,organization_member`
+  with `cache: "no-store"`, returning the rows plus the next page parsed from GitHub's `Link` header (`gh()` drops headers).
+  Same auth/headers as `gh()`; the token never leaves the server.
+- `src/app/api/github/repos/route.ts` (new): `GET /api/github/repos?q=&page=`. Real session required
+  (`requireUser(req, { allowBypass: false })`). No connection (or GitHub 401 on the stored token) → `200 { needsReconnect: true }`
+  (same convention as build-progress), never a 500. No `q` → one page + `nextPage`; with `q` → scans up to 3 pages and filters
+  server-side (the endpoint has no text filter). 403 → honest rate-limit message (429), other GitHub errors → 502 with the reason.
+  Owner-scoped `Project` lookup marks `imported`, `projectId`, `ideaId` per repo (only this user's imports count).
+- `src/lib/rate-limit.ts`: new `github-repos` bucket (30/min) covering `/api/github/repos/**` (list, and the import/analysis/PR
+  endpoints added in later tasks).
+- `src/app/repos/page.tsx` (new): search box (debounced, resets to page 1), private/public pill, archived/fork pills,
+  language dot + name, "last push <ago>", branch, **Imported ✓** badge with **Open project** (→ `/docs/<ideaId>`) or **Import**,
+  honest loading (skeleton state), empty (no repos / no search hit + Clear search), error (with Retry) and reconnect states
+  (Connect GitHub → `/api/github/auth?returnTo=/repos`). Previous/Next pagination.
+- `src/components/AppHeader.tsx`: **My Repos** nav item in the desktop sidebar and the mobile drawer (same pattern as Build Progress).
+- `scripts/repo-import-test.mjs` (new, `npm run test:repos`): fixture-driven mapping/filter/pagination/naming tests plus source
+  guards (real session, needsReconnect, paginate+filter, owner-scoped import marks, `cache: "no-store"` + affiliation, rate-limit
+  bucket, page affordances, nav in both places).
+- `package.json`: `test:repos` script.
+
+**Verified**
+- `node scripts/repo-import-test.mjs` → 29 checks, **ALL PASS** (`exit 0`).
+- `npx tsc --noEmit` → exit 0.
+- Not verified live: GitHub OAuth connection + a real `/user/repos` call need Megah's connected account (no `.env`/DB locally);
+  the fetch itself is the documented GitHub endpoint with the user's own token. Live step for Ziggy: open **My Repos** →
+  private + public repos listed, search filters, badge state correct.
+
