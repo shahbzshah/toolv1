@@ -2594,3 +2594,43 @@ Plan: `BUILD-PLAN-CLINE-GOOGLE-TRENDS.md` (RSS-only route approved by Megah 2026
 **Verified**: `node scripts/google-trends-test.mjs` → ALL PASS; every `scripts/*-test.mjs` → exit 0; `tsc --noEmit` → 0.
 **Not verified live**: a real crawl producing a Breakout card and a keyword badge (needs DB + a run).
 
+
+## TRENDS T5 — Guardrails + live proof (2026-12-27)
+
+**Commit**: `d8afbfd` — TRENDS T5: guardrails.
+
+**What changed**
+- `src/lib/engine/trends-parse.ts`: `trendSourceNotice({enabled, paused, reason})` — "" when healthy;
+  "Google Trends paused (rate limit) — other sources unaffected. It resumes automatically."; the repeated-failure
+  variant; "Google Trends is off (kill switch) — its items are hidden; other sources unaffected."
+- `src/app/api/engine/trends/status/route.ts` (new): signed-in status line for the Sources panel.
+- `src/app/api/admin/trends/route.ts` (new): admin-only (`isAdminUser`, 403 otherwise) status — on/off, geos, paused +
+  resume time, last HTTP status, per-geo cache (last fetch time, item count, fresh/stale).
+- `src/components/settings/AdminSettings.tsx`: **Google Trends** group in the System vault (source on/off +
+  geos list via the existing encrypted settings) and a **Google Trends source · status** card (On / Paused / Off pill,
+  geos, HTTP status, resume time, per-geo last fetch, and the "pauses 24h on 429/403, resumes automatically" note).
+- `src/components/scout/SourcesPanel.tsx`: shows the paused/off notice above the source list.
+- Kill switch hides the source cleanly: `/api/ideas/feed` skips `google-trends` rows when off; `/api/engine/items`
+  excludes it from the Auto-Pilot feed (and an explicit `source=google-trends` request answers an honest empty page
+  with `sourceDisabled: true`); the spikes endpoint already returns `[]`; the adapter already fetches nothing.
+- `scripts/google-trends-test.mjs`: Task 5 fixtures (notice wording for healthy / rate-limit / repeated-failure / off;
+  **simulated 429**: paused immediately, still paused at 23h, auto-resumed at 24h) + guards (status + admin routes,
+  Admin Settings group + card, Sources panel notice, kill-switch filters in inbox + feed, per-geo catch + paused branch).
+
+**Verified**
+- `node scripts/google-trends-test.mjs` → **ALL PASS**; every `scripts/*-test.mjs` → exit 0.
+- `npx tsc --noEmit` → exit 0; **`npx next build` → succeeded** (all routes compiled).
+- Live probe `HEAD https://thetool.megahent.cv/` → 200 (old build — T1–T5 are local, not pushed).
+
+**Live proof checklist — NOT RUN (no GitHub token, DB or production deploy in this environment; every step below needs Megah's live session)**
+
+| # | Step | Status |
+|---|---|---|
+| 1 | Crawler run shows Trends items in the inbox with `Google Trends · KE/US` + growth badge | not run live |
+| 2 | A breakout idea (Breakout badge loud) reaches Refine | not run live |
+| 3 | Refine Demand panel shows the numbers and the PRD cites the trend (geo + date) | not run live |
+| 4 | Hunter opportunity shows a trend badge for a rising keyword | not run live |
+| 5 | Auto-Pilot Feed shows a Trend spike card (max 3/day, KE first) | not run live |
+| 6 | Kill switch off (Settings → Admin → System vault → `GOOGLE_TRENDS_ENABLED=off`) hides the source cleanly | not run live (code path tested) |
+| 7 | Simulated 429 pauses the source for 24h without breaking the crawl | circuit proven in the unit test; live run not done |
+
