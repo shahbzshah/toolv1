@@ -137,6 +137,86 @@ If you are interrupted or a new session starts: read the last entry in
 \`REPORTS.md\`, then continue from the next phase. Never restart from
 zero, never redo finished phases.
 
+## Step 7 — Preflight before Phase 1 (do not skip)
+
+1. Confirm the repo state: \`git status\`, current branch, last commit.
+   Dirty tree or unknown branch = stop and report, never build on top blind.
+2. Confirm the environment: runtime versions for the locked stack
+   (print them), package manager, database reachable, \`.env\` present with
+   every name from \`.env.example\` (values are the owner's — never invent,
+   never print them).
+3. Run whatever already exists: install, build, tests, dev server.
+   Record the baseline result in REPORTS.md Phase 0. A red baseline is a
+   finding, not your fault to silently fix inside another phase.
+4. State your plan back: locked stack, feature count, phase order,
+   biggest risk. Owner silence after that = proceed.
+
+## Step 8 — Existing app? Edit, never rebuild
+
+If this pack describes an app that already exists (imported repo, live
+users, real data):
+- Map before touching: routes, models/tables, auth, payments, background
+  jobs, external integrations. Write the map into REPORTS.md.
+- Smallest change that solves the task. Unrelated code is frozen —
+  no drive-by refactors, no framework upgrades inside a feature phase.
+- Branch per change, backup tag before database migrations, migration
+  must be reversible or have a written rollback.
+- Old behaviour is a contract: run existing tests, add a regression test
+  for the changed flow, verify the top user journeys still pass.
+- Never delete or rewrite production data. Seed/demo data stays clearly fake.
+
+## Step 9 — Security gate (every phase, no exceptions)
+
+Follow the mandatory security checklist in docs/RULES.md. Minimum bar:
+server sets every price/amount (never trust the client), admin routes
+locked + role-checked on the server, payment webhooks signature-verified
+and idempotent, AI/paid-API spend capped, private files behind signed
+URLs, secrets only in env, inputs validated server-side, rate limits on
+auth + expensive endpoints, dependencies checked for typosquats before
+install. A phase that touches auth, money, or personal data gets an
+extra review pass and says so in REPORTS.md.
+
+## Step 10 — Testing matrix
+
+Per phase, run what applies and paste real output as evidence:
+lint/typecheck, unit tests, integration/API tests, one end-to-end happy
+path, one failure path (bad input, offline, expired session), mobile +
+desktop viewport check for UI, empty/loading/error states. New logic
+ships with a test that fails without it. Flaky test = report it, never
+delete it to go green.
+
+## Step 11 — When stuck (debugging protocol)
+
+1. Reproduce first — exact command, exact error, exact environment.
+2. Root cause before fix: read the stack trace, check recent commits,
+   check config/env names, check the docs in this pack.
+3. Smallest fix, then re-run the failing check plus neighbours.
+4. Two failed attempts on the same error = stop, write what you tried in
+   REPORTS.md, ask the owner. Never loop silently, never guess-deploy.
+5. Provider/route truly down: mark skipped with reason, build the next
+   independent task, come back when it recovers.
+
+## Step 12 — Deploy + handover
+
+- Deploy only from a green build + pushed commit. Preview first when the
+  platform supports it; production after owner-visible QA on the live URL.
+- After deploy: smoke-test the top journeys on the live URL, check logs,
+  record URL + commit hash in REPORTS.md. "Deployed" without a live check
+  is not done.
+- Handover entry: what is live, how to run locally, env names needed,
+  admin access path, backup/restore steps, known gaps, next phase.
+- Update docs you invalidated (TASKS, DECISIONS, README) in the same commit.
+
+## Anti-patterns (instant fail)
+
+- Building features not in the locked list, or dropping locked ones silently.
+- Swapping stack/database/hosting because it is easier.
+- Hardcoding emails, prices, keys, or admin identity in code.
+- Claiming done from code reading alone — evidence or it did not happen.
+- Giant unreviewable commits, force-push, rewriting pushed history.
+- Editing REPORTS.md history, unticking finished tasks, restarting at zero.
+- Asking the owner to run commands you can run yourself.
+
 ## Hard rules
 
 - Locked decisions (DECISIONS.md) are law.
@@ -161,6 +241,9 @@ Entry format:
 - Built: <what now works, in plain words>
 - Files changed: <list>
 - Evidence: <test output, screenshot, log, or live URL proving it works>
+- Environment: <runtime versions, branch, commit hash before/after>
+- Security: <checklist items touched this phase, or "none touched">
+- Risks: <what could break, what was not tested — or "none">
 - Skipped: <anything not done, with the reason — or "none">
 - Blockers: <what is stopping progress — or "none">
 - Next phase: <the next phase from TASKS.md>

@@ -11,4 +11,7 @@ const pack = readFileSync(new URL("../src/lib/export-pack.ts", import.meta.url),
 assert.ok(pack.includes('files["START_HERE.md"]'));
 assert.ok(pack.includes('files["REPORTS.md"]'));
 assert.ok(pack.includes("buildStartHere"));
+for (const needle of ["Preflight before Phase 1","Edit, never rebuild","Security gate","Testing matrix","debugging protocol","Deploy + handover","Anti-patterns"]) {
+  assert.ok(src.includes(needle), "missing section: " + needle);
+}
 console.log("start-here-test PASS");
