@@ -147,7 +147,7 @@ export default function DecisionsPanel({
                 onChange={(e) =>
                   setDraft((prev) => ({ ...prev, [def.key]: e.target.value }))
                 }
-                placeholder={def.suggestions[0]}
+                placeholder="Not locked — pick a suggestion or type your own"
                 list={`decisions-${def.key}`}
                 className="input-paper !h-10 !py-2"
               />
