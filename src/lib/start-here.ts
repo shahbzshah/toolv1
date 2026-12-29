@@ -43,12 +43,21 @@ export function buildStartHere(opts: {
   ideaTitle: string;
   filePaths: string[];
   missingDocs: string[];
+  /** Folder holding the docs, e.g. "docs" (export pack) or "docs/school" (project bundle). */
+  docDir?: string;
+  /** Path of TASKS.md as the agent should reference it. */
+  tasksPath?: string;
+  /** Path of REPORTS.md as the agent should reference it. */
+  reportsPath?: string;
 }): string {
+  const docDir = (opts.docDir ?? "docs").replace(/\/$/, "");
+  const tasksPath = opts.tasksPath ?? "${tasksPath}";
+  const reportsPath = opts.reportsPath ?? "REPORTS.md";
   const paths = new Set(opts.filePaths);
   const docRows: string[] = [];
   let n = 0;
   for (const label of READ_ORDER) {
-    const path = `docs/${label}`;
+    const path = `${docDir}/${label}`;
     if (!paths.has(path)) continue;
     n++;
     docRows.push(`| ${n} | \`${path}\` | ${DOC_PURPOSE[label] ?? "Project document"} |`);
@@ -56,7 +65,7 @@ export function buildStartHere(opts: {
   const otherFiles = opts.filePaths
     .filter(
       (p) =>
-        !p.startsWith("docs/") &&
+        !p.startsWith(`${docDir}/`) &&
         p !== "START_HERE.md" &&
         p !== "REPORTS.md" &&
         p !== "README.txt"
@@ -66,7 +75,7 @@ export function buildStartHere(opts: {
     opts.missingDocs.length > 0
       ? `\n## Missing documents (NOT in this pack)\n\n${opts.missingDocs
           .map((m) => `- ${m}`)
-          .join("\n")}\n\nDo not invent these. Note the gap in REPORTS.md and ask the owner to regenerate them.\n`
+          .join("\n")}\n\nDo not invent these. Note the gap in ${reportsPath} and ask the owner to regenerate them.\n`
       : "";
 
   return `# START HERE — ${opts.ideaTitle}
@@ -97,11 +106,11 @@ feature count, and the phase you will build first. Then build.
 
 ## Step 2 — Build one phase at a time
 
-Build ONLY the next unfinished phase from \`docs/TASKS.md\`, end to end,
+Build ONLY the next unfinished phase from \`${tasksPath}\`, end to end,
 so the app runs after every phase. Do not jump ahead, do not build
 features outside the locked list, do not add your own extras — pitch
 extras to the owner in one line and wait for a yes. As soon as a task
-is finished, tick its checkbox in \`docs/TASKS.md\` (\`- [ ]\` → \`- [x]\`).
+is finished, tick its checkbox in \`${tasksPath}\` (\`- [ ]\` → \`- [x]\`).
 
 ## Step 3 — Verify with evidence
 
@@ -118,7 +127,7 @@ Report skipped/failed items honestly — a named gap beats a silent one.
 
 ## Step 5 — Commit and push after every phase
 
-Commit the phase's code, the ticked \`docs/TASKS.md\`, and the new
+Commit the phase's code, the ticked \`${tasksPath}\`, and the new
 \`REPORTS.md\` entry, then push to the repo's main branch:
 
 \`\`\`bash
@@ -128,7 +137,7 @@ git push
 \`\`\`
 
 The owner's TheTool Build Progress reads the pushed repo (checked tasks in
-TASKS.md, latest REPORTS.md entry, latest commit). Unpushed work shows no
+TASKS.md, latest ${reportsPath} entry, latest commit). Unpushed work shows no
 progress. Never force-push and never rewrite pushed history.
 
 ## Step 6 — Resume, never restart
@@ -146,7 +155,7 @@ zero, never redo finished phases.
    every name from \`.env.example\` (values are the owner's — never invent,
    never print them).
 3. Run whatever already exists: install, build, tests, dev server.
-   Record the baseline result in REPORTS.md Phase 0. A red baseline is a
+   Record the baseline result in ${reportsPath} Phase 0. A red baseline is a
    finding, not your fault to silently fix inside another phase.
 4. State your plan back: locked stack, feature count, phase order,
    biggest risk. Owner silence after that = proceed.
@@ -167,14 +176,14 @@ users, real data):
 
 ## Step 9 — Security gate (every phase, no exceptions)
 
-Follow the mandatory security checklist in docs/RULES.md. Minimum bar:
+Follow the mandatory security checklist in ${docDir}/RULES.md. Minimum bar:
 server sets every price/amount (never trust the client), admin routes
 locked + role-checked on the server, payment webhooks signature-verified
 and idempotent, AI/paid-API spend capped, private files behind signed
 URLs, secrets only in env, inputs validated server-side, rate limits on
 auth + expensive endpoints, dependencies checked for typosquats before
 install. A phase that touches auth, money, or personal data gets an
-extra review pass and says so in REPORTS.md.
+extra review pass and says so in ${reportsPath}.
 
 ## Step 10 — Testing matrix
 
@@ -201,7 +210,7 @@ delete it to go green.
 - Deploy only from a green build + pushed commit. Preview first when the
   platform supports it; production after owner-visible QA on the live URL.
 - After deploy: smoke-test the top journeys on the live URL, check logs,
-  record URL + commit hash in REPORTS.md. "Deployed" without a live check
+  record URL + commit hash in ${reportsPath}. "Deployed" without a live check
   is not done.
 - Handover entry: what is live, how to run locally, env names needed,
   admin access path, backup/restore steps, known gaps, next phase.
@@ -223,7 +232,7 @@ delete it to go green.
 - Secrets/keys never go in code, docs, or reports — use .env.example names only.
 - One phase, one report. Tick TASKS.md checkboxes. Commit + push after every phase.
 - If docs contradict each other, follow DECISIONS.md + PRD.md, and note
-  the contradiction in REPORTS.md.
+  the contradiction in ${reportsPath}.
 `;
 }
 
@@ -231,7 +240,7 @@ export function buildReportsTemplate(ideaTitle: string): string {
   return `# REPORTS — ${ideaTitle}
 
 Append-only build log. The builder agent appends one entry after every
-phase from docs/TASKS.md. Never edit or delete old entries. A new
+phase from ${tasksPath}. Never edit or delete old entries. A new
 session resumes from the LAST entry.
 
 Entry format:
@@ -257,6 +266,6 @@ Entry format:
 - Evidence: none
 - Skipped: none
 - Blockers: none
-- Next phase: Phase 1 from docs/TASKS.md
+- Next phase: Phase 1 from ${tasksPath}
 `;
 }
