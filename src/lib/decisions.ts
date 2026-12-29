@@ -47,25 +47,25 @@ export const TECH_DECISION_DEFS: {
     key: "database",
     label: "Database",
     hint: "The one database every doc must use.",
-    suggestions: ["PostgreSQL", "Firestore", "SQLite", "MongoDB", "Supabase (PostgreSQL)"],
+    suggestions: ["PostgreSQL", "MySQL / MariaDB", "SQLite", "MongoDB", "Firestore", "Supabase (PostgreSQL)", "Firebase", "SQL Server", "None"],
   },
   {
     key: "frontend",
     label: "Frontend",
     hint: "The one client framework every doc must use.",
-    suggestions: ["React Native + Expo", "Flutter", "Next.js", "React + Vite"],
+    suggestions: ["React Native + Expo", "Flutter", "Next.js", "React + Vite", "Vue / Nuxt", "Angular", "Svelte / SvelteKit", "Blade (server-rendered)", "Django templates (server-rendered)", "Rails views (server-rendered)", "WordPress theme", "Plain HTML/CSS/JS", "Kotlin native", "Swift native", "PWA"],
   },
   {
     key: "backend",
     label: "Backend",
     hint: "The one API/backend stack every doc must use.",
-    suggestions: ["Node.js + Express", "FastAPI", "Next.js route handlers", "Supabase"],
+    suggestions: ["Node.js + Express", "NestJS", "FastAPI", "Django", "Flask", "Laravel (PHP)", "Rails (Ruby)", "Next.js route handlers", "WordPress", "ASP.NET", "Spring Boot", "Go", "Plain PHP", "Supabase", "Firebase"],
   },
   {
     key: "auth",
     label: "App auth",
     hint: "How users sign up and log in to the app itself (not calendar OAuth).",
-    suggestions: ["Email + password (JWT)", "Google OAuth", "Email + password + Google OAuth"],
+    suggestions: ["Email + password (JWT)", "Email + password (session cookie)", "Google OAuth", "Email + password + Google OAuth", "Magic link", "Phone OTP", "Supabase Auth", "Firebase Auth", "None"],
   },
   {
     key: "speech",
@@ -86,13 +86,14 @@ export const TECH_DECISION_DEFS: {
       "Offline-first with outbox + last-write-wins",
       "Offline-first with outbox + field-level merge",
       "Online-only, no offline queue",
+      "Not used — server-rendered, always online",
     ],
   },
   {
     key: "hosting",
     label: "Hosting / deploy",
     hint: "Where the backend and the app ship.",
-    suggestions: ["Vercel", "Render", "Railway", "EAS + Vercel", "AWS"],
+    suggestions: ["Vercel", "Render", "Railway", "Cloudflare", "EAS + Vercel", "AWS", "Google Cloud", "VPS / cPanel shared hosting", "Self-hosted", "Not decided"],
   },
 ];
 
@@ -156,14 +157,20 @@ const DETECTION_PATTERNS: Record<TechDecisionKey, DetectionPattern[]> = {
     { re: /dynamodb|dynamo\s?db\b/i, canonical: "DynamoDB" },
     { re: /mongodb|mongo\b/i, canonical: "MongoDB" },
     { re: /sqlite\b/i, canonical: "SQLite" },
-    { re: /mysql\b/i, canonical: "MySQL" },
+    { re: /mysql|mariadb\b/i, canonical: "MySQL" },
     { re: /supabase\b/i, canonical: "Supabase (PostgreSQL)" },
+    { re: /sql server|mssql\b/i, canonical: "SQL Server" },
   ],
   frontend: [
     { re: /react\s*native|expo\b/i, canonical: "React Native + Expo" },
     { re: /flutter\b/i, canonical: "Flutter" },
     { re: /next\.js\b/i, canonical: "Next.js" },
     { re: /\breact\b/i, canonical: "React" },
+    { re: /\bblade\b/i, canonical: "Blade (server-rendered)" },
+    { re: /\bvue\b|nuxt\b/i, canonical: "Vue" },
+    { re: /angular\b/i, canonical: "Angular" },
+    { re: /svelte\b/i, canonical: "Svelte" },
+    { re: /wordpress\b/i, canonical: "WordPress" },
     { re: /swiftui|\bswift\b/i, canonical: "Swift" },
     { re: /kotlin|jetpack\s*compose/i, canonical: "Kotlin" },
   ],
@@ -175,12 +182,18 @@ const DETECTION_PATTERNS: Record<TechDecisionKey, DetectionPattern[]> = {
     { re: /next\.js.*route handler|route handler/i, canonical: "Next.js route handlers" },
     { re: /supabase\b/i, canonical: "Supabase" },
     { re: /firebase\b/i, canonical: "Firebase" },
+    { re: /\brails\b|ruby on rails/i, canonical: "Rails (Ruby)" },
+    { re: /wordpress\b/i, canonical: "WordPress" },
+    { re: /asp\.net|dotnet\b/i, canonical: "ASP.NET" },
+    { re: /spring boot\b/i, canonical: "Spring Boot" },
   ],
   auth: [
     { re: /email\s*\+\s*password|email\/password|username and password/i, canonical: "Email + password (JWT)" },
     { re: /\bjwt\b/i, canonical: "JWT" },
     { re: /google\s*oauth|sign in with google/i, canonical: "Google OAuth" },
     { re: /magic\s*link/i, canonical: "Magic link" },
+    { re: /session cookie|session-based|laravel breeze|laravel fortify/i, canonical: "Email + password (session cookie)" },
+    { re: /phone otp|sms otp/i, canonical: "Phone OTP" },
   ],
   speech: [
     // Speech claims need speech context: "on-device local cache" is not a
@@ -206,6 +219,7 @@ const DETECTION_PATTERNS: Record<TechDecisionKey, DetectionPattern[]> = {
     { re: /last-write-wins/i, canonical: "Last-write-wins" },
     { re: /field-level (merge|sync)/i, canonical: "Field-level merge" },
     { re: /crdt/i, canonical: "CRDT" },
+    { re: /online-only|always online|server-rendered/i, canonical: "Online-only" },
   ],
   hosting: [
     { re: /vercel\b/i, canonical: "Vercel" },
@@ -216,6 +230,9 @@ const DETECTION_PATTERNS: Record<TechDecisionKey, DetectionPattern[]> = {
     { re: /\beas\b|expo application services/i, canonical: "EAS" },
     { re: /\baws\b|amazon web services/i, canonical: "AWS" },
     { re: /google cloud(?! speech)|gcp\b/i, canonical: "Google Cloud" },
+    { re: /cloudflare\b/i, canonical: "Cloudflare" },
+    { re: /\bvps\b|cpanel|shared hosting/i, canonical: "VPS / cPanel shared hosting" },
+    { re: /self-hosted/i, canonical: "Self-hosted" },
   ],
 };
 
@@ -237,6 +254,7 @@ const SYNC_TOKENS: Record<string, string> = {
   "Last-write-wins": "last-write-wins",
   "Field-level merge": "field-level",
   CRDT: "crdt",
+  "Online-only": "online",
 };
 
 const ENGINE_OF_VALUE = (value: string): string | null => {
@@ -786,6 +804,8 @@ export type ProjectRepairInput = {
   briefText?: string | null;
   stackLock?: string | null;
   techDecisions?: string | null;
+  /** Imported existing app: repo truth wins, never fill new-app defaults. */
+  imported?: boolean;
 };
 
 export type ProjectRepairPlan = {
@@ -821,7 +841,7 @@ export function computeProjectRepair(input: ProjectRepairInput): ProjectRepairPl
     frontend: existing.frontend,
   });
   const platform = repaired.platform;
-  const decisions = mergeDecisions(existing, deriveDecisions(platform, input.briefText));
+  const decisions = input.imported ? existing : mergeDecisions(existing, deriveDecisions(platform, input.briefText));
   const decisionsJson =
     Object.keys(decisions).length > 0 ? JSON.stringify(decisions) : null;
 

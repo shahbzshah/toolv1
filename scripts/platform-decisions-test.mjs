@@ -259,5 +259,22 @@ check(
     applicableKinds(toIdeaLike({ ...voiced, features: JSON.parse(voiced.features) }, { category: voiced.category })).length === 18
 );
 
+// 11. Imported existing app: repair never fills new-app defaults.
+const importedRepair = computeProjectRepair({
+  platform: "web", briefText: "School management system",
+  stackLock: "PHP · Blade · HTML · Laravel",
+  techDecisions: JSON.stringify({ backend: "Laravel (PHP)" }),
+  imported: true,
+});
+check("11a imported repair keeps only repo-derived decisions",
+  importedRepair.decisions.backend === "Laravel (PHP)" &&
+  !importedRepair.decisions.database && !importedRepair.decisions.frontend &&
+  !importedRepair.decisions.hosting);
+check("11b technology options cover Laravel/MySQL/Blade/VPS",
+  TECH_DECISION_DEFS.find(d=>d.key==="backend").suggestions.includes("Laravel (PHP)") &&
+  TECH_DECISION_DEFS.find(d=>d.key==="database").suggestions.includes("MySQL / MariaDB") &&
+  TECH_DECISION_DEFS.find(d=>d.key==="frontend").suggestions.some(v=>/Blade/.test(v)) &&
+  TECH_DECISION_DEFS.find(d=>d.key==="hosting").suggestions.some(v=>/VPS/.test(v)));
+
 console.log(fails === 0 ? "\nALL PASS" : `\n${fails} FAILED`);
 if (fails > 0) process.exit(1);

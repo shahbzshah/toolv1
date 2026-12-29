@@ -186,10 +186,23 @@ export async function POST(req: Request) {
     const currentDecisions = parseTechDecisions(project.techDecisions);
     const mergedDecisions: TechDecisions = { ...currentDecisions };
     let decisionsChanged = false;
+    // Repo truth beats auto-filled new-app defaults (2026-12-29: Laravel
+    // school import kept PostgreSQL/React Native/Vercel defaults and docs
+    // contradicted the app). A value the user typed themselves still wins:
+    // only known auto-defaults are replaced.
+    const AUTO_DEFAULTS = new Set([
+      "PostgreSQL", "React Native + Expo", "Next.js", "Node.js + Express",
+      "Supabase", "Next.js route handlers + Supabase",
+      "Supabase Auth (email + password)", "Email + password (JWT)",
+      "Cloud STT/TTS (Google Cloud)", "On-device STT/TTS",
+      "Offline-first with outbox + last-write-wins",
+      "Online-only, no offline queue", "Vercel", "EAS",
+    ]);
     for (const def of TECH_DECISION_DEFS) {
       const key = def.key;
       const derived = derivedDecisions[key as keyof typeof derivedDecisions];
-      if (!mergedDecisions[key]?.trim() && derived) {
+      const current = mergedDecisions[key]?.trim();
+      if (derived && (!current || (AUTO_DEFAULTS.has(current) && current !== derived))) {
         mergedDecisions[key] = derived;
         decisionsChanged = true;
       }

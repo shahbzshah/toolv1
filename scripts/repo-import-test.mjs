@@ -406,6 +406,19 @@ const pgDecisions = deriveTechDecisions({
   ...brief,
   manifests: [{ path: "package.json", dependencies: ["next", "@prisma/client", "pg", "next-auth"], pinned: [] }],
 });
+const laravelDecisions = deriveTechDecisions({
+  ...brief,
+  stack: ["PHP", "Blade", "HTML", "Laravel"],
+  manifests: [{ path: "composer.json", dependencies: ["laravel/framework"], pinned: [] }],
+});
+check(
+  "Laravel import derives Blade/session/no-voice, never React Native defaults",
+  laravelDecisions.frontend === "Blade (server-rendered)" &&
+    laravelDecisions.backend === "Laravel (PHP)" &&
+    laravelDecisions.auth === "Email + password (session cookie)" &&
+    laravelDecisions.speech === "None — no voice feature" &&
+    /server-rendered/.test(laravelDecisions.sync ?? "")
+);
 check(
   "PostgreSQL + NextAuth detected when the deps say so",
   pgDecisions.database === "PostgreSQL (Prisma)" && pgDecisions.auth === "NextAuth"

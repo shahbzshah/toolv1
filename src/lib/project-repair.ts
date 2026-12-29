@@ -33,6 +33,8 @@ export async function repairProjectDefaults(
             platform: true,
             stackLock: true,
             techDecisions: true,
+            importedAt: true,
+            repoFullName: true,
             stitchPrompt: { select: { platform: true, promptText: true } },
           },
         },
@@ -68,6 +70,7 @@ export async function repairProjectDefaults(
       briefText,
       stackLock: idea.project.stackLock,
       techDecisions: idea.project.techDecisions,
+      imported: !!idea.project.importedAt || !!idea.project.repoFullName,
     });
 
     const patch: {

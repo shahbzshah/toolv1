@@ -61,13 +61,13 @@ export function deriveStackLock(brief: RepoBrief | null | undefined): string {
  */
 export function deriveTechDecisions(
   brief: RepoBrief | null | undefined
-): Partial<Record<"frontend" | "backend" | "database" | "auth", string>> {
+): Partial<Record<"frontend" | "backend" | "database" | "auth" | "speech" | "sync" | "hosting", string>> {
   const deps = new Set(
     (brief?.manifests ?? []).flatMap((m) => m.dependencies.map((d) => d.toLowerCase()))
   );
   const stack = new Set((brief?.stack ?? []).map((s) => s.toLowerCase()));
   const has = (...names: string[]) => names.some((n) => deps.has(n));
-  const out: Partial<Record<"frontend" | "backend" | "database" | "auth", string>> = {};
+  const out: Partial<Record<"frontend" | "backend" | "database" | "auth" | "speech" | "sync" | "hosting", string>> = {};
 
   if (has("next")) out.frontend = "Next.js (React)";
   else if (has("react-native", "expo")) out.frontend = "React Native (Expo)";
@@ -76,6 +76,11 @@ export function deriveTechDecisions(
   else if (has("vue", "nuxt")) out.frontend = "Vue";
   else if (has("svelte", "@sveltejs/kit")) out.frontend = "Svelte";
   else if (has("flutter") || stack.has("flutter")) out.frontend = "Flutter";
+  else if (stack.has("blade") || has("laravel/framework")) out.frontend = "Blade (server-rendered)";
+  else if (has("django")) out.frontend = "Django templates (server-rendered)";
+  else if (has("rails")) out.frontend = "Rails views (server-rendered)";
+  else if (stack.has("wordpress")) out.frontend = "WordPress theme";
+  else if (stack.has("html")) out.frontend = "Plain HTML/CSS/JS";
 
   if (has("express")) out.backend = "Express (Node.js)";
   else if (has("@nestjs/core")) out.backend = "NestJS";
@@ -95,12 +100,25 @@ export function deriveTechDecisions(
   else if (has("pg", "postgres")) out.database = "PostgreSQL";
   else if (has("mysql2", "mysql")) out.database = "MySQL";
   else if (has("@supabase/supabase-js")) out.database = "Supabase (Postgres)";
+  else if (stack.has("mysql") || stack.has("mariadb")) out.database = "MySQL / MariaDB";
+  else if (stack.has("postgresql") || stack.has("postgres")) out.database = "PostgreSQL";
+  else if (stack.has("sqlite")) out.database = "SQLite";
+  else if (stack.has("mongodb")) out.database = "MongoDB";
 
   if (has("next-auth", "@auth/core")) out.auth = "NextAuth";
   else if (has("@supabase/supabase-js")) out.auth = "Supabase Auth";
   else if (has("firebase", "firebase-admin")) out.auth = "Firebase Auth";
   else if (has("passport")) out.auth = "Passport";
+  else if (has("laravel/framework", "laravel/breeze", "laravel/fortify", "laravel/ui"))
+    out.auth = "Email + password (session cookie)";
+  else if (has("django")) out.auth = "Email + password (session cookie)";
 
+  // Existing server-rendered apps: no invented speech/offline stack.
+  const serverRendered = /server-rendered|WordPress|Plain HTML/.test(out.frontend ?? "");
+  if (serverRendered) {
+    out.speech = "None — no voice feature";
+    out.sync = "Not used — server-rendered, always online";
+  }
   return out;
 }
 
