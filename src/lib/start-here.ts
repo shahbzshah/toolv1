@@ -236,7 +236,7 @@ delete it to go green.
 `;
 }
 
-export function buildReportsTemplate(ideaTitle: string): string {
+export function buildReportsTemplate(ideaTitle: string, tasksPath = "docs/TASKS.md"): string {
   return `# REPORTS — ${ideaTitle}
 
 Append-only build log. The builder agent appends one entry after every

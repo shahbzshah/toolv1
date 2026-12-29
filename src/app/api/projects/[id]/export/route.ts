@@ -140,7 +140,7 @@ export async function GET(
           reportsPath: "REPORTS.md",
         })
       );
-      zip.file("REPORTS.md", buildReportsTemplate(primary.title));
+      zip.file("REPORTS.md", buildReportsTemplate(primary.title, `${dir}/TASKS.md`));
       zip.file(
         "AGENTS.md",
         `> FIRST: read START_HERE.md and follow it exactly — it orders you through every document in this bundle, phase by phase, with a REPORTS.md entry after each phase.\n`
