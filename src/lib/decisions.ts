@@ -53,13 +53,13 @@ export const TECH_DECISION_DEFS: {
     key: "frontend",
     label: "Frontend",
     hint: "The one client framework every doc must use.",
-    suggestions: ["React Native + Expo", "Flutter", "Next.js", "React + Vite", "Vue / Nuxt", "Angular", "Svelte / SvelteKit", "Blade (server-rendered)", "Django templates (server-rendered)", "Rails views (server-rendered)", "WordPress theme", "Plain HTML/CSS/JS", "Kotlin native", "Swift native", "PWA"],
+    suggestions: ["React Native + Expo", "Flutter", "Next.js", "React + Vite", "Vue / Nuxt", "Angular", "Svelte / SvelteKit", "Blade (server-rendered)", "Django templates (server-rendered)", "Rails views (server-rendered)", "WordPress theme", "Plain HTML/CSS/JS", "Kotlin native", "Swift native", "PWA", "Blood UI / WASM (pre-alpha)"],
   },
   {
     key: "backend",
     label: "Backend",
     hint: "The one API/backend stack every doc must use.",
-    suggestions: ["Node.js + Express", "NestJS", "FastAPI", "Django", "Flask", "Laravel (PHP)", "Rails (Ruby)", "Next.js route handlers", "WordPress", "ASP.NET", "Spring Boot", "Go", "Plain PHP", "Supabase", "Firebase"],
+    suggestions: ["Node.js + Express", "NestJS", "FastAPI", "Django", "Flask", "Laravel (PHP)", "Rails (Ruby)", "Next.js route handlers", "WordPress", "ASP.NET", "Spring Boot", "Go", "Plain PHP", "Supabase", "Firebase", "Blood (pre-alpha)"],
   },
   {
     key: "auth",
@@ -173,6 +173,7 @@ const DETECTION_PATTERNS: Record<TechDecisionKey, DetectionPattern[]> = {
     { re: /wordpress\b/i, canonical: "WordPress" },
     { re: /swiftui|\bswift\b/i, canonical: "Swift" },
     { re: /kotlin|jetpack\s*compose/i, canonical: "Kotlin" },
+    { re: /\bblood\b|\.blood\b/i, canonical: "Blood UI / WASM (pre-alpha)" },
   ],
   backend: [
     { re: /node\.?js|express\b/i, canonical: "Node.js + Express" },
@@ -186,6 +187,7 @@ const DETECTION_PATTERNS: Record<TechDecisionKey, DetectionPattern[]> = {
     { re: /wordpress\b/i, canonical: "WordPress" },
     { re: /asp\.net|dotnet\b/i, canonical: "ASP.NET" },
     { re: /spring boot\b/i, canonical: "Spring Boot" },
+    { re: /\bblood\b|\.blood\b/i, canonical: "Blood (pre-alpha)" },
   ],
   auth: [
     { re: /email\s*\+\s*password|email\/password|username and password/i, canonical: "Email + password (JWT)" },
