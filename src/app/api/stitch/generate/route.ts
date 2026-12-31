@@ -157,7 +157,8 @@ export async function POST(req: Request) {
       orderBy: { createdAt: "asc" },
       select: { id: true, filename: true },
     });
-    if (existing.length > 0) {
+    const expected = parseExpectedScreens(prompt.screens);
+    if (existing.length > 0 && (expected === 0 || existing.length >= expected)) {
       return NextResponse.json({
         ok: true,
         alreadyGenerated: true,
