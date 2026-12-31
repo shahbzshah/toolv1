@@ -316,7 +316,9 @@ export async function POST(req: Request) {
         ? '- "platform": MUST be "mobile (Android + iOS native app)". This is a Play Store opportunity — a mobile app, not a website.\n'
         : project.platform === "web"
           ? '- "platform": MUST be "web application (responsive website for desktop and mobile browsers — NOT a native app)". Design web screens with a responsive desktop-first layout (sidebar/top-nav navigation, data tables, wide content areas), not phone screens.\n'
-          : '- "platform": mobile or web recommendation that best fits the idea.\n';
+          : project.platform === "desktop"
+            ? '- "platform": MUST be "PC desktop application (wide 1440px desktop layout, sidebar navigation, keyboard/barcode friendly — NOT mobile, NOT a website)". Design desktop screens only: no phone frame, no bottom nav, no FAB.\n'
+            : '- "platform": mobile, web, or PC desktop recommendation that best fits the idea.\n';
 
     const requiredScreensBlock =
       requiredScreens.length > 0
@@ -330,7 +332,7 @@ ${storyList}`
     // Component examples must fit the platform — a bottom nav bar is a
     // phone pattern, not a website one.
     const componentsHint =
-      project.platform === "web"
+      project.platform === "web" || project.platform === "desktop"
         ? `"components": 5-8 key UI components (e.g. "sidebar nav", "data table", "top bar") needed to implement the features.`
         : `"components": 5-8 key UI components (e.g. "bottom nav bar", "line charts", "FAB button") needed to implement the features.`;
 

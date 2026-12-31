@@ -109,7 +109,7 @@ export async function POST(req: Request) {
   // Idempotency: the same prompt + device type must never generate twice.
   // A completed generation for this exact prompt returns its already-
   // imported screens; an in-flight one (claimed <6 min ago) 409s.
-  const deviceType = project.platform === "web" ? "DESKTOP" : "MOBILE";
+  const deviceType = project.platform === "web" || project.platform === "desktop" ? "DESKTOP" : "MOBILE";
   // Keyed by the prompt record + this revision, not by the prompt text:
   // one prompt = one key, each fix set = one revision of it.
   const genKey = generationKeyFor(prompt.id, deviceType, revision);

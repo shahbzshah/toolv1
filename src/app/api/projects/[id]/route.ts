@@ -128,11 +128,11 @@ export async function PATCH(
       const raw = body.platform;
       if (raw === null) {
         data.platform = null;
-      } else if (raw === "mobile" || raw === "web") {
+      } else if (raw === "mobile" || raw === "web" || raw === "desktop") {
         data.platform = raw;
       } else {
         return NextResponse.json(
-          { error: "platform must be 'mobile', 'web', or null." },
+          { error: "platform must be 'mobile', 'web', 'desktop', or null." },
           { status: 400 }
         );
       }

@@ -89,7 +89,7 @@ export async function POST(req: Request) {
     );
 
     if (prompt) {
-      const deviceType = project.platform === "web" ? "DESKTOP" : "MOBILE";
+      const deviceType = project.platform === "web" || project.platform === "desktop" ? "DESKTOP" : "MOBILE";
       await prisma.stitchPrompt
         .update({
           where: { id: prompt.id },

@@ -82,7 +82,7 @@ export async function POST(req: Request) {
     .filter(Boolean)
     .join("\n");
   const explicitPlatform: AppPlatform | null =
-    project.platform === "mobile" || project.platform === "web"
+    project.platform === "mobile" || project.platform === "web" || project.platform === "desktop"
       ? project.platform
       : null;
   const platform: AppPlatform | null =

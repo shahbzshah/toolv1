@@ -467,7 +467,7 @@ export default function StitchPromptPage() {
       setDesignReason(data.designDirectionReason ?? null);
       setDesignSource(data.designDirectionSource ?? null);
       setPlatform(
-        data.platform === "mobile" || data.platform === "web"
+        data.platform === "mobile" || data.platform === "web" || data.platform === "desktop"
           ? data.platform
           : platformFromPrompt(data.promptPlatform ?? null)
       );
@@ -640,7 +640,7 @@ export default function StitchPromptPage() {
       setTechDecisions(parseTechDecisions(data.project?.techDecisions));
       setPlatformConfirm(null);
       setPlatformMessage(
-        `Switched to ${PLATFORM_LABELS[target]}. Stack lock and the Frontend + Hosting decisions now follow it. Regenerate the prompt below for ${target === "web" ? "web" : "mobile"} screens, then re-run Generate All on the Docs page — the docs and designs were made for the old platform. You can switch back the same way.`
+        `Switched to ${PLATFORM_LABELS[target]}. Stack lock and the Frontend + Hosting decisions now follow it. Regenerate the prompt below for ${PLATFORM_LABELS[target]} screens, then re-run Generate All on the Docs page — the docs and designs were made for the old platform. You can switch back the same way.`
       );
     } catch (err) {
       setPlatformError(err instanceof Error ? err.message : "Switch failed.");
@@ -2584,7 +2584,7 @@ export default function StitchPromptPage() {
                 decisions; designs and docs stay until regenerated. */}
             <Card label="Platform">
               <div className="flex flex-wrap gap-2">
-                {(["mobile", "web"] as AppPlatform[]).map((p) => (
+                {(["mobile", "web", "desktop"] as AppPlatform[]).map((p) => (
                   <button
                     key={p}
                     type="button"
@@ -2603,7 +2603,7 @@ export default function StitchPromptPage() {
                     }`}
                   >
                     <span className="material-symbols text-[18px]">
-                      {p === "mobile" ? "smartphone" : "language"}
+                      {p === "mobile" ? "smartphone" : p === "desktop" ? "desktop_windows" : "language"}
                     </span>
                     {PLATFORM_LABELS[p]}
                     {platform === p && (
@@ -2630,7 +2630,9 @@ export default function StitchPromptPage() {
                     becomes{" "}
                     {platformConfirm === "web"
                       ? "Next.js + Supabase on Vercel"
-                      : "React Native + Expo on EAS"}
+                      : platformConfirm === "desktop"
+                        ? "PC desktop, local-first, self-hosted"
+                        : "React Native + Expo on EAS"}
                     , Frontend → {PLATFORM_DECISIONS[platformConfirm].frontend},
                     Hosting → {PLATFORM_DECISIONS[platformConfirm].hosting}.
                     Your other decisions stay as they are.

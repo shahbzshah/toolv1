@@ -452,6 +452,7 @@ export default function AppHeader({ children, className = "" }: { children?: Rea
               <span aria-hidden className="material-symbols text-[18px] leading-none">inventory</span>
               <span className="flex-1 whitespace-nowrap">My Repos</span>
             </Link>
+            <Link href="/edit-existing" className="flex items-center gap-2 rounded-md px-3 py-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"><span aria-hidden className="material-symbols text-[18px] leading-none">design_services</span><span className="flex-1 whitespace-nowrap">Edit Existing</span></Link>
             <Link
               href="/settings"
               aria-current={pathname.startsWith("/settings") ? "page" : undefined}

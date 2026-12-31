@@ -7,11 +7,12 @@
  * need regenerating for the new one.
  */
 
-export type AppPlatform = "mobile" | "web";
+export type AppPlatform = "mobile" | "web" | "desktop";
 
 export const PLATFORM_LABELS: Record<AppPlatform, string> = {
   mobile: "Android + iOS native",
   web: "Web application",
+  desktop: "PC Desktop",
 };
 
 /**
@@ -25,6 +26,7 @@ export const PLATFORM_STACKS: Record<AppPlatform, string> = {
   mobile:
     "React Native + Expo (TypeScript) + Expo Router. Supabase (Postgres + Auth + Storage). Zustand for state. Tailwind via NativeWind. EAS Build for distribution.",
   web: "Next.js 14 (App Router) + TypeScript + Tailwind CSS. Supabase (Postgres + Auth + Storage). API via Next.js route handlers. State: React hooks (no Redux). Deployed on Vercel.",
+  desktop: "PC desktop application (Windows-first, wide desktop layout). Local-first data. Keyboard and barcode-scanner friendly. Self-hosted on the PC.",
 };
 
 /**
@@ -38,6 +40,7 @@ export const PLATFORM_DECISIONS: Record<
 > = {
   mobile: { frontend: "React Native + Expo", hosting: "EAS" },
   web: { frontend: "Next.js", hosting: "Vercel" },
+  desktop: { frontend: "PC Desktop UI", hosting: "Self-hosted" },
 };
 
 const NATIVE_SIGNALS =
@@ -55,6 +58,7 @@ const WEB_SIGNALS =
 export function inferAppPlatform(text: string | null | undefined): AppPlatform | null {
   const t = String(text ?? "").toLowerCase();
   if (!t.trim()) return null;
+  if (/\b(pc desktop|desktop pc|desktop app|windows app|till pc|point.of.sale|\bpos\b)/.test(t)) return "desktop";
   const native = (t.match(NATIVE_SIGNALS) ?? []).length;
   const web = (t.match(WEB_SIGNALS) ?? []).length;
   if (native > web) return "mobile";
@@ -71,6 +75,7 @@ export function platformFromPrompt(value: string | null | undefined): AppPlatfor
   const t = String(value ?? "").toLowerCase();
   if (!t.trim()) return null;
   // Explicit web wording wins even when the sentence mentions "mobile browsers".
+  if (/\b(pc desktop|desktop pc|desktop application|windows desktop)\b/.test(t)) return "desktop";
   if (
     /\b(web application|web app|website|desktop[- ]first|desktop web|responsive website)\b/.test(
       t
@@ -124,7 +129,7 @@ export type PlatformRepair = {
  */
 export function repairPlatform(e: PlatformEvidence): PlatformRepair {
   const current: AppPlatform | null =
-    e.current === "mobile" || e.current === "web" ? e.current : null;
+    e.current === "mobile" || e.current === "web" || e.current === "desktop" ? e.current : null;
   const lockText = `${e.stackLock ?? ""} ${e.frontend ?? ""}`;
   const lockedNative =
     /react native|expo\b|flutter/i.test(lockText) &&
