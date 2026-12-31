@@ -55,7 +55,7 @@ export async function POST(req: Request) {
   if (!projectId || !ideaId) {
     return NextResponse.json({ error: "Missing projectId or ideaId." }, { status: 400 });
   }
-  const revision = typeof addendum === "string" ? addendum.trim().slice(0, 4000) : "";
+  const revision = typeof addendum === "string" ? addendum.trim().slice(0, 12000) : "";
 
   const project = await prisma.project.findFirst({
     where: { id: projectId, userId: auth.user.id },
@@ -196,10 +196,15 @@ export async function POST(req: Request) {
   // regeneration or a manual unlink the prompt's link fields are cleared and
   // stale stitch uploads from the old prompt must not resurrect the old
   // project — the run creates a fresh Stitch project instead.
+  // A fix send (revision) is different: it edits the screens the page is
+  // showing and linting, and those come from the newest imported Stitch
+  // batch. After a theme/prompt regeneration clears the link, the fix send
+  // must still edit that project instead of failing with "no existing
+  // screens to edit".
   const linkStateKnown = Boolean(
     prompt.stitchProjectId || prompt.generationKey || prompt.generatedAt
   );
-  const newestBatch = linkStateKnown
+  const newestBatch = linkStateKnown || revision
     ? await prisma.upload.findFirst({
         where: { projectId, type: "html", batchId: { startsWith: "stitch-" } },
         orderBy: { createdAt: "desc" },
@@ -579,6 +584,8 @@ export async function POST(req: Request) {
         ? "Stitch rejected the API key. Reconnect it in Settings."
         : code === "RATE_LIMITED"
           ? "Stitch rate limit hit. Wait a minute and try again."
+          : raw.includes("STITCH_HTML_UNAVAILABLE")
+            ? "Stitch returned the screens, but one screen file could not be downloaded in time. Nothing was changed — press Send again to import the finished screens without regenerating."
           : raw.includes("STITCH_NO_SCREENS_TO_EDIT")
             ? "There are no existing Stitch screens to edit yet — click “Send to Stitch (auto)” once to generate the first design (one linked Stitch project), then send fixes and they will be applied to those screens in place."
             : raw.includes("STITCH_EXISTING_PROJECT_FAILED")

@@ -246,6 +246,15 @@ export function aiErrorMessage(err: unknown): string {
   }
   // Other config errors are already plain, actionable sentences.
   if (err instanceof AIConfigError) return msg;
+  // Network-level failure (provider unreachable, connection dropped): the
+  // raw "fetch failed" / ECONNREFUSED text means nothing to the user.
+  if (
+    /fetch failed|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|UND_ERR_CONNECT_TIMEOUT|connect timeout|socket hang up/i.test(
+      msg
+    )
+  ) {
+    return "The AI service could not be reached (network error). Wait a moment and try again.";
+  }
   if (/\b(timeout|timed out|aborted due to timeout)\b/i.test(msg) && !/API error/i.test(msg)) {
     return "The AI took too long to answer (request timed out). Try again — slow models often succeed on a second attempt.";
   }

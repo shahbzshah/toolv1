@@ -1460,21 +1460,31 @@ export default function StitchPromptPage() {
     const others = findings.filter((f) => f.ruleId !== "button-without-name");
     const groups = new Map<
       string,
-      { severity: string; message: string; suggestion: string; files: Set<string> }
+      {
+        severity: string;
+        message: string;
+        suggestion: string;
+        spots: { name: string; line?: number; snippet: string }[];
+      }
     >();
     for (const f of others) {
       const key = `${f.severity}|${f.ruleId}|${f.suggestion}`;
       const name = f.file.split(/[\\/]/).pop()?.replace(/\.html?$/i, "") || f.file;
       let g = groups.get(key);
       if (!g) {
-        g = { severity: f.severity, message: f.message, suggestion: f.suggestion, files: new Set() };
+        g = { severity: f.severity, message: f.message, suggestion: f.suggestion, spots: [] };
         groups.set(key, g);
       }
-      g.files.add(name);
+      g.spots.push({
+        name,
+        line: f.line,
+        snippet: (f.snippet ?? "").replace(/\s+/g, " ").trim().slice(0, 160),
+      });
     }
     const all = Array.from(groups.values());
     const lines = [
       "Fix these design-quality issues found by local lint on the current screens:",
+      "Each item names the screen, line number and the exact code to change — edit that code in place.",
     ];
     let n = 0;
     if (buttonFindings.length > 0) {
@@ -1490,9 +1500,18 @@ export default function StitchPromptPage() {
     }
     for (const g of all.slice(0, Math.max(0, 20 - n))) {
       n += 1;
-      lines.push(
-        `${n}. [${g.severity}] ${g.message} ${g.suggestion} (screen${g.files.size === 1 ? "" : "s"}: ${Array.from(g.files).join(", ")})`
-      );
+      lines.push(`${n}. [${g.severity}] ${g.message} ${g.suggestion}`);
+      for (const spot of g.spots.slice(0, 8)) {
+        const where = `Screen "${spot.name}"${spot.line ? `, line ${spot.line}` : ""}`;
+        lines.push(
+          spot.snippet
+            ? `   - ${where}: \`${spot.snippet}\``
+            : `   - ${where}: apply the fix to every match of this issue on that screen.`
+        );
+      }
+      if (g.spots.length > 8) {
+        lines.push(`   - (${g.spots.length - 8} more screen(s) with the same issue)`);
+      }
     }
     if (buttonFindings.length + all.length > 20) {
       const more = buttonFindings.length + all.length - 20;

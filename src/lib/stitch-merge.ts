@@ -103,6 +103,16 @@ export function decideScreenMerge(input: {
   }
 
   if (existingIncomplete && !incomingIncomplete) {
+    // A local row that holds no markup at all is not a partial document
+    // carrying fixes — it is a failed download (the bare Stitch file URL).
+    // A prefix comparison would call both "clean" and keep the broken row,
+    // so replace it with the real incoming document.
+    if (!/<[a-z!]/i.test(existing)) {
+      return {
+        choice: "update",
+        reason: "local copy is not HTML; incoming is a full document",
+      };
+    }
     const prefix = incoming.slice(0, existing.length);
     const prefixReport = lintDesignFiles([{ filename: input.filename, content: prefix }]);
     if (compareLintRank(existingReport, prefixReport) >= 0) {

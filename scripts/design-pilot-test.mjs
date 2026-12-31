@@ -117,6 +117,7 @@ const cleanHtml = `<!doctype html><html><head>
 </style></head><body>
 <label for="email">Email</label><input id="email" type="email">
 <button>Send</button>
+<button class="theme-toggle" aria-label="Switch theme">Theme</button>
 <img src="chart.png" alt="Balance chart">
 <div class="card" style="transition: opacity 0.2s">Balance</div>
 </body></html>`;
@@ -154,6 +155,45 @@ for (const rule of [
   ok(`lint detects ${rule}`, rules.has(rule));
 }
 ok("bad fixture score drops", badReport.score < 100 && badReport.counts.floor > 0 && !badReport.ok);
+
+// --- Engine taste rules ---------------------------------------------------
+const tasteHtml = `<!doctype html><html><head>
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Taste</title>
+<style>
+.hero { background: linear-gradient(90deg, #7c3aed, #a855f7); }
+.glass { backdrop-filter: blur(12px); background: rgba(255,255,255,0.1); }
+.soft { box-shadow: inset 2px 2px 6px rgba(255,255,255,.4), inset -2px -2px 6px rgba(0,0,0,.2); }
+.p1 { background: #ffe4ec; color: #222222; }
+.p2 { background: #e0f2ff; color: #222222; }
+.dark { background: #0b0b0d; }
+.dark .row { border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
+</style></head><body>
+<div class="dark"><p class="row">--</p></div>
+<p>🚀 Launch</p>
+</body></html>`;
+const tasteReport = lintDesignFiles([{ filename: "taste.html", content: tasteHtml }]);
+const tasteRules = new Set(tasteReport.findings.map((f) => f.ruleId));
+for (const rule of [
+  "gradient",
+  "glass-blur",
+  "neumorphism",
+  "emoji-icon",
+  "ai-purple",
+  "pastel-softness",
+  "faint-hairline",
+  "placeholder-copy",
+  "missing-theme-toggle",
+]) {
+  ok(`lint detects ${rule}`, tasteRules.has(rule));
+}
+const cleanTasteReport = lintDesignFiles([{ filename: "taste.html", content: cleanHtml }]);
+ok(
+  "clean fixture passes the engine taste rules",
+  !cleanTasteReport.findings.some((f) =>
+    ["gradient", "glass-blur", "neumorphism", "emoji-icon", "ai-purple", "pastel-softness", "faint-hairline", "placeholder-copy", "missing-theme-toggle"].includes(f.ruleId)
+  ),
+  cleanTasteReport.findings.map((f) => f.ruleId).join(", ")
+);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

@@ -222,6 +222,7 @@ async function downloadScreens(
 ): Promise<GeneratedScreen[]> {
   const out: GeneratedScreen[] = [];
   let downloadBlocked = false;
+  let unresolved = 0;
   for (let i = 0; i < screens.length; i++) {
     const screen = screens[i];
     try {
@@ -233,15 +234,36 @@ async function downloadScreens(
         downloadBlocked = true;
         continue;
       }
+      // getHtml() returns a download URL; the worker fetches it with the
+      // API key and inlines the assets into one self-contained document.
+      // That fetch is flaky (timeouts / 429). Retry, and NEVER store the
+      // bare URL as screen HTML — one transient failure used to replace a
+      // valid screen with the URL text on the next edit/import.
+      let resolved = "";
+      for (let attempt = 0; attempt < 3; attempt++) {
+        resolved = await inlineHtmlAssets(html, apiKey);
+        if (/<[a-z!]/i.test(resolved)) break;
+        if (attempt < 2) await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
+      }
+      if (!/<[a-z!]/i.test(resolved)) {
+        console.warn("[stitch] screen html still a URL after retries:", html.slice(0, 120));
+        unresolved += 1;
+        continue;
+      }
       out.push({
-        filename: screenTitle(screen, html, indexOffset + i),
-        // getHtml() returns a download URL; the worker fetches it with the
-        // API key and inlines the assets into one self-contained document.
-        html: addMissingImgAlt(await inlineHtmlAssets(html, apiKey)),
+        filename: screenTitle(screen, resolved, indexOffset + i),
+        html: addMissingImgAlt(resolved),
       });
     } catch (err) {
       console.warn("[stitch] screen html fetch failed:", err);
     }
+  }
+  if (unresolved > 0) {
+    // Abort instead of importing a partial batch: the caller keeps the
+    // existing screens and the next retry/sync downloads the missing file.
+    throw new Error(
+      `STITCH_HTML_UNAVAILABLE: ${unresolved} screen file(s) could not be downloaded from Stitch.`
+    );
   }
   if (out.length === 0) {
     if (downloadBlocked) throw new Error("STITCH_DOWNLOAD_BLOCKED");

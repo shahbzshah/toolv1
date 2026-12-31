@@ -87,6 +87,23 @@ export function contrastRatio(a: Rgb, b: Rgb): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
+function rgbToHsl(rgb: Rgb): { h: number; s: number; l: number } {
+  const r = rgb.r / 255;
+  const g = rgb.g / 255;
+  const b = rgb.b / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  if (max === min) return { h: 0, s: 0, l };
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h: number;
+  if (max === r) h = ((g - b) / d) % 6;
+  else if (max === g) h = (b - r) / d + 2;
+  else h = (r - g) / d + 4;
+  return { h: ((h * 60) % 360 + 360) % 360, s, l };
+}
+
 function stripTags(html: string): string {
   return html
     .replace(/<script[\s\S]*?<\/script>/gi, " ")
@@ -312,11 +329,21 @@ function lintOne(file: LintFileInput): LintFinding[] {
   }
 
   // --- CSS checks: focus, motion, contrast --------------------------------
+  // Which theme the screen shows by default. Overrides scoped to the OTHER
+  // theme (e.g. `html:not(.dark)` on a `<html class="dark">` screen) are not
+  // on screen, so their contrast pair must not be reported as a finding.
+  const htmlTag = content.match(/<html\b[^>]*>/i)?.[0] ?? "";
+  const defaultDark =
+    /\bclass\s*=\s*["'][^"']*\bdark\b/i.test(htmlTag) ||
+    /<body\b[^>]*class\s*=\s*["'][^"']*\bdark\b/i.test(content);
+  const defaultLight = /\bclass\s*=\s*["'][^"']*\blight\b/i.test(htmlTag);
   // Pair styles inside CSS rules.
   const cssText = content.match(/<style\b[^>]*>[\s\S]*?<\/style>/gi)?.join("\n") ?? "";
   for (const m of cssText.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
     const selector = (m[1] ?? "").trim();
     if (selector.startsWith("@media") || selector.startsWith("@supports") || selector.startsWith("@keyframes")) continue;
+    if (defaultDark && /:not\(\.dark\)/i.test(selector)) continue;
+    if (defaultLight && /:not\(\.light\)/i.test(selector)) continue;
     const decl = parseDeclarations(m[2] ?? "");
     if (!decl.color || !decl.background) continue;
     if (decl.color.includes("inherit") || decl.background.includes("inherit")) continue;
@@ -377,6 +404,190 @@ function lintOne(file: LintFileInput): LintFinding[] {
       line: lineAt(content, motionMatch.index ?? 0),
       suggestion: "Add @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; } }.",
       snippet: snippetAt(content, motionMatch.index ?? 0),
+    });
+  }
+
+  // --- Engine taste checks: solid fills, no glass, no pastel, no AI purple ---
+  // Gradient fills (CSS gradients or Tailwind gradient utilities).
+  const gradientMatch = content.match(/(?:linear|radial|conic)-gradient\s*\(|bg-gradient-to-/i);
+  if (gradientMatch) {
+    findings.push({
+      severity: "floor",
+      ruleId: "gradient",
+      message: "Gradient fill found. Use solid fills only.",
+      file: file.filename,
+      line: lineAt(content, gradientMatch.index ?? 0),
+      suggestion: "Replace gradients with one solid fill per surface; keep the accent for the primary action only.",
+      snippet: snippetAt(content, gradientMatch.index ?? 0),
+    });
+  }
+
+  // Glass blur.
+  const glassMatch = content.match(/backdrop-filter|-webkit-backdrop-filter|backdrop-blur|glassmorphism/i);
+  if (glassMatch) {
+    findings.push({
+      severity: "floor",
+      ruleId: "glass-blur",
+      message: "Glass blur (backdrop-filter) found. Use solid surfaces.",
+      file: file.filename,
+      line: lineAt(content, glassMatch.index ?? 0),
+      suggestion: "Remove backdrop-filter/blur and use a solid surface colour.",
+      snippet: snippetAt(content, glassMatch.index ?? 0),
+    });
+  }
+
+  // Neumorphism (inset shadow pairing or the word itself).
+  const neuWord = content.match(/neumorph/i);
+  const insetShadow =
+    /box-shadow\s*:[^;]*inset/i.test(content) && /box-shadow\s*:[^;]*rgba/i.test(content);
+  if (neuWord || insetShadow) {
+    const idx = neuWord?.index ?? content.search(/box-shadow/i);
+    findings.push({
+      severity: "floor",
+      ruleId: "neumorphism",
+      message: "Neumorphism or inset-only shadow found. Use flat solid surfaces or hard shadows.",
+      file: file.filename,
+      line: lineAt(content, Math.max(0, idx)),
+      suggestion: "Remove inset/soft paired shadows; use a solid fill and a visible 1px border or hard shadow.",
+      snippet: snippetAt(content, Math.max(0, idx)),
+    });
+  }
+
+  // Emoji icons.
+  const emojiRe = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/u;
+  const emojiMatch = content.match(emojiRe);
+  if (emojiMatch) {
+    findings.push({
+      severity: "reflex",
+      ruleId: "emoji-icon",
+      message: "Emoji icon found. Use line/SVG icons only.",
+      file: file.filename,
+      line: lineAt(content, emojiMatch.index ?? 0),
+      suggestion: "Replace emoji with a simple line icon (sun/moon, arrow, check) or plain text.",
+      snippet: snippetAt(content, emojiMatch.index ?? 0),
+    });
+  }
+
+  // AI purple and pastel softness (from colours that actually style the
+  // screen). Script blocks hold theme config JSON (Tailwind/Material tokens
+  // for the runtime) and `html:not(.dark)` rules only apply to the inactive
+  // light theme on a dark screen — scanning those flagged every dark Stitch
+  // screen for pastel/token values it never renders.
+  let styleSource = content
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+    .replace(/\/\*[\s\S]*?\*\//g, " ");
+  if (defaultDark) styleSource = styleSource.replace(/html:not\(\.dark\)[^{}]*\{[^{}]*\}/gi, " ");
+  if (defaultLight) styleSource = styleSource.replace(/html:not\(\.light\)[^{}]*\{[^{}]*\}/gi, " ");
+  const purple = new Set<string>();
+  const pastel = new Set<string>();
+  for (const m of styleSource.matchAll(/#[0-9a-f]{6}\b|#[0-9a-f]{3}\b|rgba?\([^)]*\)/gi)) {
+    const raw = m[0];
+    if (/rgba?\(/i.test(raw) && /,\s*0?\.\d+\s*\)/.test(raw)) continue;
+    const rgb = parseCssColor(raw);
+    if (!rgb) continue;
+    const hsl = rgbToHsl(rgb);
+    if (hsl.h >= 250 && hsl.h <= 305 && hsl.s >= 0.4 && hsl.l >= 0.25 && hsl.l <= 0.78) {
+      purple.add(raw.toLowerCase());
+    }
+  }
+  // Pastel washes are surface fills — a pale mint TEXT colour on a dark
+  // screen is light ink, not a pastel wash, so only backgrounds count.
+  for (const m of styleSource.matchAll(/background(?:-color)?\s*:\s*([^;"'}]+)/gi)) {
+    for (const c of (m[1] ?? "").matchAll(/#[0-9a-f]{6}\b|#[0-9a-f]{3}\b|rgba?\([^)]*\)/gi)) {
+      const raw = c[0];
+      if (/rgba?\(/i.test(raw) && /,\s*0?\.\d+\s*\)/.test(raw)) continue;
+      const rgb = parseCssColor(raw);
+      if (!rgb) continue;
+      const hsl = rgbToHsl(rgb);
+      if (hsl.l >= 0.84 && hsl.l <= 0.97 && hsl.s >= 0.15) {
+        pastel.add(raw.toLowerCase());
+      }
+    }
+  }
+  if (purple.size > 0) {
+    findings.push({
+      severity: "reflex",
+      ruleId: "ai-purple",
+      message: `Violet/purple accent colour found (${[...purple].slice(0, 3).join(", ")}).`,
+      file: file.filename,
+      suggestion: "Replace AI-default purple/violet with the chosen family accent hex.",
+    });
+  }
+  if (pastel.size >= 2) {
+    findings.push({
+      severity: "reflex",
+      ruleId: "pastel-softness",
+      message: `Pastel colour set found (${[...pastel].slice(0, 3).join(", ")}).`,
+      file: file.filename,
+      suggestion: "Use solid high-contrast surfaces from the family tokens; no pastel washes.",
+    });
+  }
+
+  // Faint hairlines on dark surfaces.
+  const hasDarkBg = [...content.matchAll(/background(?:-color)?\s*:\s*(#[0-9a-f]{3,6})/gi)].some((m) => {
+    const rgb = parseCssColor(m[1]);
+    return rgb ? relativeLuminance(rgb) < 0.05 : false;
+  });
+  let faintAt: number | null = null;
+  for (const m of content.matchAll(/border(?:-[a-z]+)?\s*:\s*([^;"'}]+)/gi)) {
+    const val = m[1] ?? "";
+    const rgba = val.match(/rgba\([^)]*,\s*([\d.]+)\s*\)/i);
+    // Alpha under 10% is effectively invisible; 12-14% hairlines are faint
+    // but visible, so they must not be reported as invisible.
+    if (rgba && Number(rgba[1]) < 0.1) {
+      faintAt = m.index ?? 0;
+      break;
+    }
+    const hex = val.match(/#[0-9a-f]{6}\b/i);
+    if (hex && hasDarkBg) {
+      const rgb = parseCssColor(hex[0]);
+      if (rgb && relativeLuminance(rgb) < 0.06) {
+        faintAt = m.index ?? 0;
+        break;
+      }
+    }
+  }
+  if (faintAt !== null) {
+    findings.push({
+      severity: "reflex",
+      ruleId: "faint-hairline",
+      message: "Hairline border is nearly invisible on the dark surface.",
+      file: file.filename,
+      line: lineAt(content, faintAt),
+      suggestion: "Raise the hairline to the secondary text colour, or use alpha 0.30-0.40 on the border colour, so it is visible at 100% zoom.",
+      snippet: snippetAt(content, faintAt),
+    });
+  }
+
+  // Placeholder copy / empty data cells.
+  const bodyText = stripTags(content).toLowerCase();
+  const placeholderHit =
+    bodyText.match(/lorem ipsum|placeholder text|coming soon|\btbd\b|insert text/)?.[0] ??
+    content.match(/>\s*--\s*</i)?.[0] ??
+    null;
+  if (placeholderHit) {
+    findings.push({
+      severity: "reflex",
+      ruleId: "placeholder-copy",
+      message: `Placeholder copy found: "${placeholderHit.trim()}".`,
+      file: file.filename,
+      suggestion: "Fill each metric, row and chart with consistent sample data and one small 'Sample data' note.",
+    });
+  }
+
+  // Real theme toggle on every HTML screen (dark default, toggle to light).
+  if (
+    isHtml &&
+    !/(theme|dark|light)[-_ ]?(toggle|switch)|toggle[-_ ]?(theme|mode)|aria-label\s*=\s*["'][^"']*(theme|dark|light)[^"']*["']|id\s*=\s*["'][^"']*theme[^"']*["']/i.test(
+      content
+    )
+  ) {
+    findings.push({
+      severity: "reflex",
+      ruleId: "missing-theme-toggle",
+      message: "No theme toggle control found on this screen.",
+      file: file.filename,
+      suggestion: "Add one visible theme toggle (sun/moon line icon) in the top bar; it switches dark to light tokens.",
     });
   }
 
