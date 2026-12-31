@@ -17,6 +17,12 @@ import {
   screenRefId,
 } from "@/lib/stitch-merge";
 import {
+  describeStitchOutputShape,
+  extractStitchOutputScreens,
+  stitchRawScreenId,
+  type StitchRawScreen,
+} from "@/lib/stitch-output";
+import {
   isCanvasRetargetApplied,
   pickCanonicalScreenIds,
   pickNewestScreenIds,
@@ -227,7 +233,11 @@ async function downloadScreens(
     const screen = screens[i];
     try {
       const html = await screen.getHtml();
-      if (!html?.trim()) continue;
+      if (!html?.trim()) {
+        console.warn("[stitch] screen getHtml returned empty");
+        unresolved += 1;
+        continue;
+      }
       // Known upstream behavior: API-key clients get redirected to the
       // Google sign-in page instead of the screen HTML.
       if (html.includes("accounts.google.com") || /<title[^>]*>\s*Sign in/i.test(html)) {
@@ -256,6 +266,7 @@ async function downloadScreens(
       });
     } catch (err) {
       console.warn("[stitch] screen html fetch failed:", err);
+      unresolved += 1;
     }
   }
   if (unresolved > 0) {
@@ -993,22 +1004,85 @@ export async function generateWithStitch(
     },
     stitchProjectId: string
   ): Promise<StitchScreen[]> => {
-    let screens: StitchScreen[] = [];
-    try {
-      const raw = await client.callTool("generate_screen_from_text", { projectId: stitchProjectId, prompt: args.promptText, deviceType: args.deviceType }) as { outputComponents?: Array<{ design?: { screens?: unknown[] } }> };
-      const found = (raw.outputComponents ?? []).flatMap((c) => c.design?.screens ?? []);
-      if (!found.length) throw new Error("Incomplete API response from generate_screen_from_text: no screen in outputComponents");
-      const first = { data: found[0], getHtml: async () => "" } as StitchScreen;
+    const listing = project as unknown as StitchProjectListing;
+    const collect = async (): Promise<StitchScreen[]> => {
       try {
-        screens = await collectAllProjectScreens(
-          project as unknown as StitchProjectListing,
-          apiKey,
-          stitchProjectId
-        ).then((r) => r.screens as StitchScreen[]);
-      } catch {
-        screens = [];
+        return (await collectAllProjectScreens(listing, apiKey, stitchProjectId))
+          .screens as StitchScreen[];
+      } catch (err) {
+        console.warn(
+          "[stitch] project screen listing failed:",
+          err instanceof Error ? err.message.slice(0, 180) : err
+        );
+        return [];
       }
-      if (screens.length === 0) screens = [first];
+    };
+    // One handle per raw screen found in the generation response. getHtml()
+    // returns a signed download URL: the one in the response when present,
+    // else a fresh get_screen lookup. It NEVER returns an empty string.
+    const handleFor = (raw: StitchRawScreen): StitchScreen => {
+      const sid = stitchRawScreenId(raw) || rawScreenId(raw);
+      let cached =
+        typeof raw.htmlCode?.downloadUrl === "string" ? raw.htmlCode.downloadUrl.trim() : "";
+      return {
+        data: { ...raw, projectId: stitchProjectId },
+        ...(sid ? { screenId: sid } : {}),
+        getHtml: async () => {
+          if (cached && /^https?:\/\//i.test(cached)) return cached;
+          if (sid) {
+            try {
+              const fresh = (await client.callTool("get_screen", {
+                projectId: stitchProjectId,
+                screenId: sid,
+                name: `projects/${stitchProjectId}/screens/${sid}`,
+              })) as RawEditScreen;
+              const url =
+                typeof fresh?.htmlCode?.downloadUrl === "string"
+                  ? fresh.htmlCode.downloadUrl.trim()
+                  : "";
+              if (url) {
+                cached = url;
+                return url;
+              }
+            } catch (err) {
+              console.warn(
+                `[stitch] get_screen failed for ${sid}:`,
+                err instanceof Error ? err.message.slice(0, 160) : err
+              );
+            }
+          }
+          throw new Error(
+            `STITCH_SCREEN_HTML_MISSING: no HTML download URL for screen ${sid || "(no id)"}`
+          );
+        },
+      } as StitchScreen;
+    };
+    try {
+      // Direct callTool: the SDK projection drops screens after the first.
+      const raw = (await client.callTool("generate_screen_from_text", {
+        projectId: stitchProjectId,
+        prompt: args.promptText,
+        deviceType: args.deviceType,
+      })) as unknown;
+      const found = extractStitchOutputScreens(raw);
+      const generated = found.map(handleFor);
+      const listed = await collect();
+      const seen = new Set<string>();
+      const merged: StitchScreen[] = [];
+      for (const handle of [...generated, ...listed]) {
+        const id = screenIdentity(handle as StitchScreenLike);
+        if (id) {
+          if (seen.has(id)) continue;
+          seen.add(id);
+        }
+        merged.push(handle);
+      }
+      if (merged.length === 0) {
+        throw new Error(
+          `Incomplete API response from generate_screen_from_text: no screen in outputComponents (${describeStitchOutputShape(raw)})`
+        );
+      }
+      return merged;
     } catch (genErr) {
       // A timeout here does NOT mean Stitch failed: generation often
       // completes server-side after our client gives up (verified live —
@@ -1016,17 +1090,28 @@ export async function generateWithStitch(
       // listing the project's screens on a fresh client and importing
       // whatever exists.
       console.warn("[stitch] generate call failed, trying recovery list:", genErr);
-      const recoveryClient = new StitchToolClient({ apiKey, timeout: 60_000 });
-      const recovery = new Stitch(recoveryClient);
-      const listed = (await recovery
-        .project(stitchProjectId)
-        .screens()
-        .catch(() => [])
-        .finally(() => recoveryClient.close().catch(() => {}))) as StitchScreen[];
-      if (listed.length === 0) throw genErr;
-      screens = listed;
+      const listed = await collect();
+      let recovered: StitchScreen[] = [];
+      if (listed.length === 0) {
+        const recoveryClient = new StitchToolClient({ apiKey, timeout: 60_000 });
+        const recovery = new Stitch(recoveryClient);
+        try {
+          const projectArg = recovery.project(
+            stitchProjectId
+          ) as unknown as StitchProjectListing;
+          recovered = (
+            await collectAllProjectScreens(projectArg, apiKey, stitchProjectId)
+          ).screens as StitchScreen[];
+        } catch {
+          recovered = [];
+        } finally {
+          await recoveryClient.close().catch(() => {});
+        }
+      }
+      const all = listed.length > 0 ? listed : recovered;
+      if (all.length === 0) throw genErr;
+      return all;
     }
-    return screens;
   };
 
   try {

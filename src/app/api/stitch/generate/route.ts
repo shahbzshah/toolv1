@@ -9,6 +9,8 @@ import {
   StitchNotConnectedError,
 } from "@/lib/stitch";
 import {
+  decideDeadProjectRelink,
+  decideResumeOutcome,
   decideStitchLinkAction,
   isStitchLinkUnavailable,
   STITCH_LINK_RESET,
@@ -309,11 +311,34 @@ export async function POST(req: Request) {
         resumed = await importScreensFromStitch(auth.user.id, projectId, resumeTargetProjectId, {});
       } catch (err) {
         const raw = err instanceof Error ? err.message : "";
+        const noScreens = raw.includes("has no screens yet");
+        // Dead project with a partial local batch: Stitch reports zero screens
+        // while the app already imported some -> clear the link and create ONE
+        // fresh project. After that relink the fresh project has no local batch
+        // and never matches the old generatedBatchId, so we never loop.
+        const deadProject =
+          noScreens && Boolean(prompt.generatedBatchId)
+            ? decideDeadProjectRelink({
+                linkedProjectId: resumeTargetProjectId,
+                generatedBatchId: prompt.generatedBatchId,
+                localUploadsForLinkedBatch: resumeTargetProjectId
+                  ? await prisma.upload
+                      .count({
+                        where: {
+                          projectId,
+                          batchId: `stitch-${resumeTargetProjectId}`,
+                          type: "html",
+                        },
+                      })
+                      .catch(() => 0)
+                  : 0,
+              })
+            : false;
+        const linkGone = !noScreens && isStitchLinkUnavailable(err);
         // No screens yet is the normal first-run case — fall through and generate.
-        if (!raw.includes("has no screens yet") || Boolean(prompt.generatedBatchId)) {
+        if (linkGone || deadProject) {
           if (
-            decideStitchLinkAction({ revision: false, linkUnavailable: isStitchLinkUnavailable(err) || raw.includes("has no screens yet") }) !==
-            "relink"
+            decideStitchLinkAction({ revision: false, linkUnavailable: true }) !== "relink"
           ) {
             throw err;
           }
@@ -331,6 +356,10 @@ export async function POST(req: Request) {
             .update({ where: { id: jobId }, data: { externalProjectId: null } })
             .catch(() => {});
           stitchTarget = null;
+        } else if (!noScreens || Boolean(prompt.generatedBatchId)) {
+          // Any other read error must surface (never fall through as if the
+          // project were empty).
+          if (!noScreens) throw err;
         }
       }
       if (resumed) {
@@ -342,7 +371,10 @@ export async function POST(req: Request) {
         });
         const expectedScreens = parseExpectedScreens(prompt.screens);
         const haveCount = existing.length;
-        if (expectedScreens === 0 || haveCount >= expectedScreens) {
+        if (
+          decideResumeOutcome({ expected: expectedScreens, existingInBatch: haveCount }) ===
+          "complete"
+        ) {
           const resumeKey = await resolveStitchKey(auth.user.id).catch(() => null);
           await prisma.stitchPrompt.update({
             where: { id: prompt.id },
@@ -591,6 +623,12 @@ export async function POST(req: Request) {
             : raw.includes("STITCH_EXISTING_PROJECT_FAILED")
             ? "Stitch didn't return this update of the prompt's existing design project, so no new Stitch project was created. Your existing screens are unchanged. Stitch can still finish the design in the background — wait a few minutes, then click Send to Stitch (auto) again (it will import them without regenerating) or use Sync from Stitch."
             : "Stitch generation failed. Try again, or use Copy prompt & Open Stitch manually.";
-    return NextResponse.json({ error: `${friendly} (${raw.slice(0,240)})` }, { status: 502 });
+    // Always show the exact Stitch error next to the friendly hint — never a
+    // generic message alone (the raw text is what makes a failure diagnosable).
+    const detail = raw ? ` Stitch error: ${raw.slice(0, 500)}` : "";
+    return NextResponse.json(
+      { error: `${friendly}${detail}`, rawError: raw.slice(0, 1000) },
+      { status: 502 }
+    );
   }
 }

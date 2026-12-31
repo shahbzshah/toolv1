@@ -12,6 +12,7 @@ import type { Palette } from "@/lib/palettes";
 import type { DesignTheme, DesignThemeCandidate } from "@/lib/design-themes";
 import type { DesignLintReport } from "@/lib/design-lint";
 import type { StitchProgress } from "@/lib/stitch-progress";
+import { singleScreenCoverageWarning } from "@/lib/coverage-match";
 import { parseTechDecisions } from "@/lib/decisions";
 import { inlineCss } from "@/lib/preview-html";
 import {
@@ -2055,7 +2056,19 @@ export default function StitchPromptPage() {
     return () => window.removeEventListener("keydown", onKey);
   }, [previewOpen, visibleUploads]);
   const coveredCount = coverage.filter((c) => c.covered).length;
-  const readyForDocs = features.length > 0 && coveredCount === features.length;
+  // One screen matched to many features is not proof the rest are covered:
+  // warn and do not mark coverage as ready for docs while every verdict points
+  // at the same single screen.
+  const coverageWarning = useMemo(
+    () =>
+      singleScreenCoverageWarning({
+        results: coverage.map((c) => ({ covered: c.covered, matchedFile: c.matched })),
+        screenCount: htmlScreenCount,
+      }),
+    [coverage, htmlScreenCount]
+  );
+  const readyForDocs =
+    features.length > 0 && coveredCount === features.length && !coverageWarning;
 
   function toggleOverride(i: number) {
     const feature = features[i];
@@ -3112,7 +3125,9 @@ export default function StitchPromptPage() {
                       </span>
                       {readyForDocs
                         ? "Ready for docs"
-                        : `${features.length - coveredCount} feature${features.length - coveredCount === 1 ? "" : "s"} not yet covered`}
+                        : coverageWarning && coveredCount === features.length
+                          ? "Check coverage — one screen for all"
+                          : `${features.length - coveredCount} feature${features.length - coveredCount === 1 ? "" : "s"} not yet covered`}
                     </span>
                   )}
                   {features.length > 0 && uploads.length > 0 && (
@@ -3168,6 +3183,11 @@ export default function StitchPromptPage() {
                 toggle on each row lets you correct the automatic guess, and
                 Docs stays open either way.
               </p>
+              {coverageWarning && features.length > 0 && uploads.length > 0 && (
+                <p className="mb-4 rounded-md border border-score-medium/40 bg-score-medium/10 px-3 py-2 text-xs text-foreground">
+                  {coverageWarning}
+                </p>
+              )}
               {features.length > 0 && uploads.length > 0 && (
                 <div className="mb-4">
                   {analyzeError && (

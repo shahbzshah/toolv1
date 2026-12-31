@@ -94,6 +94,40 @@ export function decideStitchLinkAction(opts: {
   return opts.revision ? "needs-link" : "relink";
 }
 
+/**
+ * Resume outcome for a base run that already imported some screens for its
+ * linked project: only a batch that holds every prompted screen counts as
+ * "complete" (returns the already-imported screens). A partial batch (1 of
+ * 9) must continue generating the missing screens instead.
+ */
+export function decideResumeOutcome(input: {
+  expected: number;
+  existingInBatch: number;
+}): "complete" | "continue-generation" {
+  if (input.expected <= 0) {
+    return input.existingInBatch > 0 ? "complete" : "continue-generation";
+  }
+  return input.existingInBatch >= input.expected ? "complete" : "continue-generation";
+}
+
+/**
+ * A linked Stitch project that holds ZERO screens while the app already has
+ * imported screens for it (or its recorded batch) is a dead project: the base
+ * run clears the link and creates ONE fresh project. After that first relink
+ * the new project has no local batch and never matches the old recorded batch
+ * id, so a fresh empty project is never relinked again (no loop).
+ */
+export function decideDeadProjectRelink(input: {
+  linkedProjectId: string | null | undefined;
+  generatedBatchId: string | null | undefined;
+  localUploadsForLinkedBatch: number;
+}): boolean {
+  const id = (input.linkedProjectId ?? "").trim();
+  if (!id) return false;
+  if ((input.generatedBatchId ?? "").trim() === `stitch-${id}`) return true;
+  return input.localUploadsForLinkedBatch > 0;
+}
+
 export function stitchKeySourceLabel(source: StitchKeySource | null | undefined): string {
   if (source === "yours") return "your Stitch key";
   if (source === "shared") return "the shared app Stitch key";

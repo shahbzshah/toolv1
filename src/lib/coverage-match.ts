@@ -238,6 +238,35 @@ export function selectCoverageScreens<
 }
 
 /**
+ * Guard against a false "all covered" verdict: when every covered feature is
+ * mapped to the SAME single screen (or no screen is cited at all for any of
+ * them), the coverage is not ready. Returns a warning text, or null when the
+ * matches spread over more than one screen (or fewer than 2 are covered).
+ */
+export function singleScreenCoverageWarning(input: {
+  results: Array<{ covered: boolean; matchedFile?: string | null }>;
+  screenCount?: number;
+}): string | null {
+  const covered = input.results.filter((r) => r.covered);
+  if (covered.length < 2) return null;
+  const files = [
+    ...new Set(
+      covered
+        .map((r) => String(r.matchedFile ?? "").trim())
+        .filter(Boolean)
+    ),
+  ];
+  if (files.length > 1) return null;
+  const screens = Math.max(0, input.screenCount ?? 0);
+  if (files.length === 0) {
+    return `All ${covered.length} covered features cite no matching screen. Check each feature against the ${screens || "imported"} screen${screens === 1 ? "" : "s"} before treating coverage as ready.`;
+  }
+  return `All ${covered.length} covered features are mapped to one screen (${files[0]}). Check the other ${
+    screens > 1 ? `${screens - 1} screen${screens - 1 === 1 ? "" : "s"}` : "screens"
+  } — a feature may be marked covered by mistake.`;
+}
+
+/**
  * Deterministic synonym match of one feature against the screen evidence.
  * Covered when a feature token (4+ chars) hits, or a synonym group was
  * triggered and at least one of its terms hits. Picks the screen with the most

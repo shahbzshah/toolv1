@@ -10,6 +10,7 @@ import {
 } from "@/lib/story-screens";
 import { pickPalette } from "@/lib/palettes";
 import { pickPaletteEngine, describePaletteEngine } from "@/lib/palette-engine";
+import { designMemoryBlock, rememberDesignOnRegenerate } from "@/lib/design-memory";
 import { parseTechDecisions, techDecisionsBlock } from "@/lib/decisions";
 import {
   describeDesignTheme,
@@ -267,13 +268,21 @@ export async function POST(req: Request) {
       manualPrimary,
     });
     const palette = customPalette ?? picked.palette;
-    const remembered = !customPalette && !manualPrimary && !shuffleTheme && !manualThemeId && existingPrompt?.colorScheme ? existingPrompt : null;
+    // Remembered design (colors / style / components) survives an ordinary
+    // regeneration; it resets only when the user picks new colors, a theme id
+    // or shuffles. See src/lib/design-memory.ts.
+    const remembered = rememberDesignOnRegenerate(existingPrompt, {
+      customPalette,
+      manualPrimary,
+      shuffleTheme,
+      manualThemeId,
+    });
     const paletteText = remembered ? remembered.colorScheme : customPalette
       ? `${customPalette.name} (${customPalette.mode}) — background ${customPalette.background}, surface ${customPalette.surface}, primary ${customPalette.primary}, secondary ${customPalette.secondary}, accent ${customPalette.accent}, text ${customPalette.ink}`
       : designSelection
         ? describeDesignTheme(designSelection.theme)
         : describePaletteEngine(picked);
-    const designThemeBlock = remembered ? `\n\nDESIGN MEMORY (existing app/project — keep exactly): color ${remembered.colorScheme}; style ${remembered.style}; components ${remembered.components}. Do not reset colors/theme/buttons.\n` : designSelection
+    const designThemeBlock = remembered ? designMemoryBlock(remembered) : designSelection
       ? `\n\n${themePromptBlock(designSelection.theme)}\n`
       : "";
 

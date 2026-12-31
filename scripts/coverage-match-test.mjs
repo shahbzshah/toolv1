@@ -135,7 +135,7 @@ check("8d legacy screens without batchId group under 'legacy'", (() => {
 
 // 9. Source guards: auto refresh wiring (T3).
 const analyzeRoute = readFileSync(new URL("../src/app/api/design/analyze-coverage/route.ts", import.meta.url), "utf8");
-check("9a analyze-coverage persists verdicts with their signature", analyzeRoute.includes("coverageSignature(") && analyzeRoute.includes("all[storedVersionKey] = {") && analyzeRoute.includes("results: buildByIndex(cap)") && analyzeRoute.includes("return NextResponse.json({ results, sig, versionKey: storedVersionKey })"));
+check("9a analyze-coverage persists verdicts with their signature", analyzeRoute.includes("coverageSignature(") && analyzeRoute.includes("all[storedVersionKey] = {") && analyzeRoute.includes("results: buildByIndex(cap)") && analyzeRoute.includes("return NextResponse.json({ results, sig, versionKey: storedVersionKey, warning })") && analyzeRoute.includes("singleScreenCoverageWarning("));
 const statusRoute = readFileSync(new URL("../src/app/api/design/coverage-status/route.ts", import.meta.url), "utf8");
 check("9b coverage-status compares the stored signature with the live screens", statusRoute.includes("stored.sig === sig") && statusRoute.includes("selectCoverageScreens("));
 const stitchPage = readFileSync(new URL("../src/app/stitch/[projectId]/[ideaId]/page.tsx", import.meta.url), "utf8");

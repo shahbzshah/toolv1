@@ -11,6 +11,7 @@ import {
   matchFeatureDeterministically,
   renderScreenEvidence,
   selectCoverageScreens,
+  singleScreenCoverageWarning,
 } from "@/lib/coverage-match";
 
 export const runtime = "nodejs";
@@ -143,7 +144,7 @@ The deterministic synonym matcher already searched for: ${searched.join(", ") ||
 
 For EACH feature above, determine whether the uploaded UI screens actually implement it. A feature is "covered" if any screen shows UI for it — buttons, forms, lists, charts, settings, headings, or labels that would let a user accomplish that feature. Filenames, titles, headings and aria-labels count as evidence.
 
-Be generous with semantic matching: if a screen's text mentions the concept (e.g. "daily goal", "hydration", "ml"), it covers "customizable daily water intake goals". A feature may be "not covered" ONLY when no screen has any related UI, text, heading, label or filename — when not covered, your reason MUST cite the strongest related thing you found on the screens (or state "nothing related found").
+Be generous with semantic matching: if a screen's text mentions the concept (e.g. "daily goal", "hydration", "ml"), it covers "customizable daily water intake goals". A feature may be "not covered" ONLY when no screen has any related UI, text, heading, label or filename — when not covered, your reason MUST cite the strongest related thing you found on the screens (or state "nothing related found").\n\nPrefer the screen that really shows each feature: if the features live on different screens, cite the distinct screen for each. Do NOT cite one screen for many features unless that single screen truly contains all of them. When a screen has no UI for a feature, that feature is not covered by it.
 
 Respond with ONLY a JSON array, one object per feature, in the same order:
 [{"covered": true/false, "matchedFile": "filename or null", "reason": "one sentence explaining why, naming the screen and the visible text/heading you relied on"}]
@@ -210,6 +211,14 @@ No other text.`;
       };
     });
 
+    // Never report "all covered" when every covered feature was mapped to the
+    // same single screen (or none cited a screen): the page shows this warning
+    // and does not mark coverage as ready for docs.
+    const warning = singleScreenCoverageWarning({
+      results,
+      screenCount: uploads.length,
+    });
+
     await logAiUsage({
       userId: auth.user.id,
       projectId,
@@ -265,7 +274,7 @@ No other text.`;
       console.error("[coverage] persist failed:", err);
     }
 
-    return NextResponse.json({ results, sig, versionKey: storedVersionKey });
+    return NextResponse.json({ results, sig, versionKey: storedVersionKey, warning });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Analysis failed";
     return NextResponse.json({ error: message }, { status: 500 });

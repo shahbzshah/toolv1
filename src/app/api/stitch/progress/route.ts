@@ -66,6 +66,21 @@ export async function GET(req: Request) {
     });
     if (n > imported) imported = n;
   }
+  // A relinked fresh project has no batch of its own yet while the previous
+  // batch's screens are still in the app: count those imported artifacts too
+  // so the counter never reads 0 of N when N>0 screens were imported.
+  if (imported === 0) {
+    const newest = await prisma.upload.findFirst({
+      where: { projectId, type: "html", batchId: { startsWith: "stitch-" } },
+      orderBy: { createdAt: "desc" },
+      select: { batchId: true },
+    });
+    if (newest?.batchId) {
+      imported = await prisma.upload.count({
+        where: { projectId, batchId: newest.batchId, type: "html" },
+      });
+    }
+  }
   // A live job heartbeat is a second "still generating" signal (the prompt
   // claim can be cleared by an earlier partial import).
   const liveJob = await prisma.stitchGenerationJob.findFirst({
