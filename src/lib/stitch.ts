@@ -237,11 +237,44 @@ async function probeScreenDownload(raw: string, apiKey?: string): Promise<string
   }
 }
 
+/**
+ * Direct REST fallback for a screen's HTML download link: GET
+ * /v1/projects/{p}/screens/{s}. Used when the SDK/MCP get_screen tool
+ * rejects the request (e.g. INVALID_ARGUMENT for one screen in a project).
+ */
+async function fetchScreenDownloadUrlRest(
+  apiKey: string | undefined,
+  stitchProjectId: string | undefined,
+  screenId: string
+): Promise<{ url: string; detail: string }> {
+  if (!apiKey || !stitchProjectId || !screenId) {
+    return { url: "", detail: "no screen id for REST fallback" };
+  }
+  try {
+    const res = await fetch(
+      `${stitchRestBase()}/v1/projects/${stitchProjectId}/screens/${encodeURIComponent(screenId)}`,
+      { headers: { "X-Goog-Api-Key": apiKey }, signal: AbortSignal.timeout(30_000) }
+    );
+    if (!res.ok) return { url: "", detail: `REST get screen HTTP ${res.status}` };
+    const raw = (await res.json().catch(() => null)) as {
+      htmlCode?: { downloadUrl?: unknown };
+    } | null;
+    const url = typeof raw?.htmlCode?.downloadUrl === "string" ? raw.htmlCode.downloadUrl.trim() : "";
+    return { url, detail: url ? "" : "REST get screen returned no download link" };
+  } catch (err) {
+    return {
+      url: "",
+      detail: err instanceof Error ? `REST get screen failed: ${err.message.slice(0, 60)}` : "REST get screen failed",
+    };
+  }
+}
+
 /** Download every screen's HTML from an SDK project handle. */
 async function downloadScreens(
   screens: Array<{ data?: unknown; getHtml: () => Promise<string> }>,
   indexOffset = 0,
-  apiKey?: string
+  apiKey?: string,
+  stitchProjectId?: string
 ): Promise<GeneratedScreen[]> {
   const out: GeneratedScreen[] = [];
   let downloadBlocked = false;
@@ -250,12 +283,26 @@ async function downloadScreens(
   for (let i = 0; i < screens.length; i++) {
     const screen = screens[i];
     try {
-      const html = await screen.getHtml();
+      let html = "";
+      let getScreenError = "";
+      try {
+        html = await screen.getHtml();
+      } catch (err) {
+        getScreenError = err instanceof Error ? err.message.slice(0, 100).replace(/\s+/g, " ") : "get_screen failed";
+      }
       if (!html?.trim()) {
-        console.warn("[stitch] screen getHtml returned empty");
-        unresolved += 1;
-        failures.push(`${screenTitle(screen, "", indexOffset + i)}: get_screen returned no download link`);
-        continue;
+        // SDK get_screen failed or gave no link: try the REST screen resource.
+        const rest = await fetchScreenDownloadUrlRest(apiKey, stitchProjectId, screenIdentity(screen));
+        if (rest.url) {
+          html = rest.url;
+        } else {
+          console.warn("[stitch] screen getHtml returned empty");
+          unresolved += 1;
+          failures.push(
+            `${screenTitle(screen, "", indexOffset + i)}: ${getScreenError || "get_screen returned no download link"}${rest.detail ? ` (${rest.detail})` : ""}`
+          );
+          continue;
+        }
       }
       // Known upstream behavior: API-key clients get redirected to the
       // Google sign-in page instead of the screen HTML.
@@ -1171,14 +1218,14 @@ export async function generateWithStitch(
           );
           return {
             stitchProjectId: args.stitchProjectId,
-            screens: await downloadScreens(edited.screens, 0, apiKey),
+            screens: await downloadScreens(edited.screens, 0, apiKey, args.stitchProjectId),
             canvasRetained: edited.canvasRetained,
           };
         }
         const screens = (await runOn(project as never, args.stitchProjectId)) as StitchScreenLike[];
         return {
           stitchProjectId: args.stitchProjectId,
-          screens: await downloadScreens(screens, 0, apiKey),
+          screens: await downloadScreens(screens, 0, apiKey, args.stitchProjectId),
         };
       } catch (err) {
         const originalMessage = err instanceof Error ? err.message : String(err);
@@ -1209,7 +1256,7 @@ export async function generateWithStitch(
     const stitchProjectId = project.projectId;
     await Promise.resolve(args.onProjectCreated?.(stitchProjectId)).catch(() => {});
     const screens = await runOn(project as never, stitchProjectId);
-    return { stitchProjectId, screens: await downloadScreens(screens, 0, apiKey) };
+    return { stitchProjectId, screens: await downloadScreens(screens, 0, apiKey, stitchProjectId) };
   } finally {
     await client.close().catch(() => {});
   }
@@ -1234,7 +1281,7 @@ export async function listProjectScreens(
     if (screens.length === 0) {
       throw new Error("That Stitch project has no screens yet — generate the design there first, then import.");
     }
-    return await downloadScreens(screens, 0, apiKey);
+    return await downloadScreens(screens, 0, apiKey, stitchProjectId);
   } finally {
     await client.close().catch(() => {});
   }
@@ -1384,7 +1431,7 @@ export async function importScreensFromStitch(
       };
       const downloaded: Downloaded[] = [];
       for (const p of pending) {
-        const out = await downloadScreens([p.s as never], p.i, apiKey);
+        const out = await downloadScreens([p.s as never], p.i, apiKey, stitchProjectId);
         for (const g of out) {
           downloaded.push({
             filename: g.filename,
