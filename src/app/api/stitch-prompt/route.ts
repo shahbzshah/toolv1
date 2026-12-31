@@ -228,17 +228,18 @@ export async function POST(req: Request) {
     // a random deal + AI + per-user memory (stable per project). Legacy mode
     // keeps the deterministic catalogue palette engine unchanged.
     const designPilot = await isDesignPilotEnabled();
-    const existingPrompt = designPilot
-      ? await prisma.stitchPrompt.findUnique({
+    const existingPrompt = await prisma.stitchPrompt.findUnique({
           where: { projectId },
           select: {
             designThemeId: true,
             designThemeSnapshot: true,
             designDirectionReason: true,
             designDirectionSource: true,
+            colorScheme: true,
+            style: true,
+            components: true,
           },
-        })
-      : null;
+        });
     const designSelection = designPilot
       ? await chooseDesignTheme({
           userId: auth.user.id,
@@ -264,12 +265,13 @@ export async function POST(req: Request) {
       manualPrimary,
     });
     const palette = customPalette ?? picked.palette;
-    const paletteText = customPalette
+    const remembered = !customPalette && !manualPrimary && !shuffleTheme && !manualThemeId && existingPrompt?.colorScheme ? existingPrompt : null;
+    const paletteText = remembered ? remembered.colorScheme : customPalette
       ? `${customPalette.name} (${customPalette.mode}) — background ${customPalette.background}, surface ${customPalette.surface}, primary ${customPalette.primary}, secondary ${customPalette.secondary}, accent ${customPalette.accent}, text ${customPalette.ink}`
       : designSelection
         ? describeDesignTheme(designSelection.theme)
         : describePaletteEngine(picked);
-    const designThemeBlock = designSelection
+    const designThemeBlock = remembered ? `\n\nDESIGN MEMORY (existing app/project — keep exactly): color ${remembered.colorScheme}; style ${remembered.style}; components ${remembered.components}. Do not reset colors/theme/buttons.\n` : designSelection
       ? `\n\n${themePromptBlock(designSelection.theme)}\n`
       : "";
 
