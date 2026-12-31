@@ -146,9 +146,14 @@ export function stitchLinkUnavailableMessage(source: StitchKeySource | null | un
 }
 
 /** Error text for import-by-link when the pasted project isn't visible to the key. */
-export function stitchImportLinkUnavailableMessage(source: StitchKeySource | null | undefined): string {
+export function stitchImportLinkUnavailableMessage(
+  source: StitchKeySource | null | undefined,
+  projectId?: string | null
+): string {
+  const id = (projectId ?? "").trim();
+  const which = id ? `Stitch project ${id}` : "That Stitch project";
   return (
-    `That Stitch project wasn't found with ${stitchKeySourceLabel(source)}. ` +
+    `${which} wasn't found with ${stitchKeySourceLabel(source)}. ` +
     "Make sure the link is from the Stitch account whose API key is connected " +
     "(Settings → AI → Stitch), or connect the key from the account that owns the project."
   );

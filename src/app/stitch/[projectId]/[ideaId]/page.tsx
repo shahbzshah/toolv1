@@ -3529,7 +3529,7 @@ export default function StitchPromptPage() {
             </div>
             <p className="text-sm leading-relaxed text-muted-foreground">
               {connectIntent === "import"
-                ? "The current Stitch key cannot see this project. Paste the API key from the Stitch account that owns the project — the import starts again as soon as the key is saved."
+                ? `Project ${importUrl.match(/(?:projects?|screens)\/(\d{6,})/)?.[1] ?? "in the link"} cannot be read with the current Stitch key. Paste the API key from the Stitch account that owns the project — the import starts again as soon as the key is saved.`
                 : "Auto-generation runs through Google's Stitch API with your own key — your design is created in your Stitch account, then imported here."}
             </p>
             <ol className="mt-3 list-decimal space-y-1 pl-5 text-sm text-muted-foreground">

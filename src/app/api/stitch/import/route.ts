@@ -129,7 +129,7 @@ export async function POST(req: Request) {
       const resolved = await resolveStitchKey(auth.user.id).catch(() => null);
       return NextResponse.json(
         {
-          error: stitchImportLinkUnavailableMessage(resolved?.source ?? null),
+          error: stitchImportLinkUnavailableMessage(resolved?.source ?? null, stitchProjectId),
           needsLink: true,
           keySource: resolved?.source ?? null,
         },
