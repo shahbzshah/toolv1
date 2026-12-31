@@ -138,11 +138,13 @@ export async function POST(req: Request) {
     }
     const friendly = raw.includes("STITCH_DOWNLOAD_BLOCKED")
       ? "Stitch blocks API-key downloads of screen HTML right now. Download the ZIP in Stitch and drop it in the Artifact Archive below — it imports exactly the same way."
-      : raw.includes("has no screens yet")
-        ? raw
-        : code === "AUTH_FAILED"
-          ? "Stitch rejected the API key. Reconnect it in Settings."
-          : "Import failed. Check the link and try again, or drop the ZIP in the Archive below.";
+      : raw.includes("STITCH_HTML_UNAVAILABLE")
+        ? "Stitch listed the screens, but one or more screen files could not be downloaded right now. Try the import again, or drop the ZIP in the Archive below."
+        : raw.includes("has no screens yet")
+          ? raw
+          : code === "AUTH_FAILED"
+            ? "Stitch rejected the API key. Reconnect it in Settings."
+            : `Import failed. Check the link and try again, or drop the ZIP in the Archive below.${raw ? ` (${code ? `${code}: ` : ""}${raw.slice(0, 180)})` : ""}`;
     return NextResponse.json({ error: friendly }, { status: 502 });
   }
 }
