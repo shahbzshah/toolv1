@@ -136,7 +136,7 @@ export async function POST(req: Request) {
         { status: 409 }
       );
     }
-    const unavailableDetail = raw.replace(/^STITCH_HTML_UNAVAILABLE:\s*/, "").slice(0, 300);
+    const unavailableDetail = raw.replace(/^STITCH_HTML_UNAVAILABLE:\s*/, "").slice(0, 900);
     const friendly = raw.includes("STITCH_DOWNLOAD_BLOCKED")
       ? "Stitch blocks API-key downloads of screen HTML right now. Download the ZIP in Stitch and drop it in the Artifact Archive below — it imports exactly the same way."
       : raw.includes("STITCH_HTML_UNAVAILABLE")

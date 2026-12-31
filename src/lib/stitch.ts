@@ -265,10 +265,9 @@ async function fetchScreenDownloadUrlRest(
     const url = typeof raw?.htmlCode?.downloadUrl === "string" ? raw.htmlCode.downloadUrl.trim() : "";
     const clip = (v: unknown, n: number) => (typeof v === "string" ? v.slice(0, n) : String(typeof v));
     const detail = [
-      `screen.name=${clip(raw?.name, 120)}`,
-      `htmlCode.name=${clip(raw?.htmlCode?.name, 200)}`,
-      `htmlCode.mimeType=${clip(raw?.htmlCode?.mimeType, 40)}`,
-      `sourceUri=${clip(raw?.sourceUri, 200)}`,
+      `htmlCode.name=${clip(raw?.htmlCode?.name, 300)}`,
+      `mime=${clip(raw?.htmlCode?.mimeType, 40)}`,
+      `sourceUri=${clip(raw?.sourceUri, 300)}`,
       `screenType=${clip(raw?.screenType, 40)}`,
     ].join("; ");
     return {
