@@ -257,20 +257,23 @@ async function fetchScreenDownloadUrlRest(
     );
     if (!res.ok) return { url: "", detail: `REST get screen HTTP ${res.status}` };
     const raw = (await res.json().catch(() => null)) as {
-      htmlCode?: { downloadUrl?: unknown };
+      htmlCode?: { downloadUrl?: unknown; name?: unknown; mimeType?: unknown };
+      sourceUri?: unknown;
+      screenType?: unknown;
       [k: string]: unknown;
     } | null;
     const url = typeof raw?.htmlCode?.downloadUrl === "string" ? raw.htmlCode.downloadUrl.trim() : "";
-    const keys = raw ? Object.keys(raw).slice(0, 12).join("+") : "null";
-    const htmlKeys =
-      raw && raw.htmlCode && typeof raw.htmlCode === "object"
-        ? Object.keys(raw.htmlCode as Record<string, unknown>).slice(0, 8).join("+")
-        : raw && "htmlCode" in raw
-          ? String(typeof raw.htmlCode)
-          : "none";
+    const clip = (v: unknown, n: number) => (typeof v === "string" ? v.slice(0, n) : String(typeof v));
+    const detail = [
+      `screen.name=${clip(raw?.name, 120)}`,
+      `htmlCode.name=${clip(raw?.htmlCode?.name, 200)}`,
+      `htmlCode.mimeType=${clip(raw?.htmlCode?.mimeType, 40)}`,
+      `sourceUri=${clip(raw?.sourceUri, 200)}`,
+      `screenType=${clip(raw?.screenType, 40)}`,
+    ].join("; ");
     return {
       url,
-      detail: url ? "" : `REST get screen returned no download link (keys=${keys}; htmlCode=${htmlKeys})`,
+      detail: url ? "" : `REST get screen returned no download link (${detail})`,
     };
   } catch (err) {
     return {
