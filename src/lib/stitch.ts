@@ -258,9 +258,20 @@ async function fetchScreenDownloadUrlRest(
     if (!res.ok) return { url: "", detail: `REST get screen HTTP ${res.status}` };
     const raw = (await res.json().catch(() => null)) as {
       htmlCode?: { downloadUrl?: unknown };
+      [k: string]: unknown;
     } | null;
     const url = typeof raw?.htmlCode?.downloadUrl === "string" ? raw.htmlCode.downloadUrl.trim() : "";
-    return { url, detail: url ? "" : "REST get screen returned no download link" };
+    const keys = raw ? Object.keys(raw).slice(0, 12).join("+") : "null";
+    const htmlKeys =
+      raw && raw.htmlCode && typeof raw.htmlCode === "object"
+        ? Object.keys(raw.htmlCode as Record<string, unknown>).slice(0, 8).join("+")
+        : raw && "htmlCode" in raw
+          ? String(typeof raw.htmlCode)
+          : "none";
+    return {
+      url,
+      detail: url ? "" : `REST get screen returned no download link (keys=${keys}; htmlCode=${htmlKeys})`,
+    };
   } catch (err) {
     return {
       url: "",
