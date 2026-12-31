@@ -305,7 +305,7 @@ export async function POST(req: Request) {
       } catch (err) {
         const raw = err instanceof Error ? err.message : "";
         // No screens yet is the normal first-run case — fall through and generate.
-        if (!raw.includes("has no screens yet") || (prompt.generatedAt && Date.now()-prompt.generatedAt.getTime()>10*60*1000)) {
+        if (!raw.includes("has no screens yet") || Boolean(prompt.generatedBatchId)) {
           if (
             decideStitchLinkAction({ revision: false, linkUnavailable: isStitchLinkUnavailable(err) || raw.includes("has no screens yet") }) !==
             "relink"
