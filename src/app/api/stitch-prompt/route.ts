@@ -135,7 +135,9 @@ export async function GET(req: Request) {
   const manualFromPrompt = picked?.candidates.find((c) =>
     String(prompt?.colorScheme ?? "").toLowerCase().includes(c.palette.primary.toLowerCase())
   );
-  const palette = manualFromPrompt?.palette ?? picked?.palette ?? null;
+  const hexes = String(prompt?.colorScheme ?? "").match(/#[0-9a-fA-F]{6}/g) ?? [];
+  const rememberedPalette = hexes.length >= 3 ? { id:"remembered", name:"Remembered design", mode:"dark" as const, background:hexes[0], surface:hexes[1] ?? hexes[0], primary:hexes[2] ?? hexes[0], secondary:hexes[3] ?? hexes[2] ?? hexes[0], accent:hexes[4] ?? hexes[2] ?? hexes[0], ink:hexes[5] ?? "#f9fbfd", fits:[] } : null;
+  const palette = rememberedPalette ?? manualFromPrompt?.palette ?? picked?.palette ?? null;
   const themeSnapshot = parseDesignThemeSnapshot(prompt?.designThemeSnapshot);
   // The Design page's platform switch needs the project's current
   // platform, stack lock and locked decisions to flip them together.
