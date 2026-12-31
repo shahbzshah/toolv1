@@ -2458,68 +2458,21 @@ export default function StitchPromptPage() {
               <p className="max-h-[420px] min-h-[180px] overflow-y-auto whitespace-pre-wrap rounded-md border border-border bg-background p-4 font-mono text-sm leading-relaxed text-foreground/90">
                 {prompt.promptText}
               </p>
-              <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
-                <button
-                  onClick={async () => {
-                    await copyPrompt();
-                    window.open("https://stitch.withgoogle.com/", "_blank", "noopener");
-                  }}
-                  className="btn-primary min-h-[48px] w-full justify-center sm:w-auto"
-                >
-                  <span className="material-symbols text-[20px]">open_in_new</span>
-                  {copied ? "Copied! Opening Stitch…" : "Copy prompt & Open Stitch"}
-                </button>
-                <button
-                  onClick={async () => {
-                    const connected = stitchConnected ?? (await refreshStitchStatus());
-                    if (!connected) {
-                      setConnectOpen(true);
-                      return;
-                    }
-                    void runAutoGenerate();
-                  }}
-                  disabled={autoGenerating || generationInFlight}
-                  className="btn-secondary min-h-[48px] w-full justify-center sm:w-auto"
-                  title="Generate the design via the Stitch API and import it automatically"
-                >
-                  {autoGenerating ? (
-                    <Spinner className="h-4 w-4" />
-                  ) : (
-                    <span className="material-symbols text-[20px]">sync</span>
-                  )}
+              <div className="mt-4 flex items-center gap-2">
+                <button onClick={async () => { const connected = stitchConnected ?? (await refreshStitchStatus()); if (!connected) { setConnectOpen(true); return; } void runAutoGenerate(); }} disabled={autoGenerating || generationInFlight} className="btn-primary min-h-[48px] flex-1 justify-center sm:flex-none" title="Generate, resume missing screens, or sync automatically">
+                  {autoGenerating ? <Spinner className="h-4 w-4" /> : <span className="material-symbols text-[20px]">sync</span>}
                   {autoGenerating ? "Generating in Stitch…" : "Send to Stitch (auto)"}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setImportOpen(true)}
-                  className="btn-secondary min-h-[48px] w-full justify-center sm:w-auto"
-                  title="Bring an already-generated design in by Stitch link or ZIP"
-                >
-                  <span aria-hidden className="material-symbols text-[20px]">file_download</span>
-                  Import generated UI
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void syncFromStitch(true)}
-                  disabled={syncingStitch}
-                  className="btn-secondary min-h-[48px] w-full justify-center sm:w-auto"
-                  title="Pull any new screens from the linked Stitch project — no regeneration"
-                >
-                  {syncingStitch ? (
-                    <Spinner className="h-4 w-4" />
-                  ) : (
-                    <span aria-hidden className="material-symbols text-[20px]">sync</span>
-                  )}
-                  {syncingStitch ? "Syncing…" : "Sync from Stitch"}
-                </button>
-                <button
-                  onClick={() => void generate()}
-                  disabled={generating}
-                  className="btn-ghost min-h-[44px] w-full justify-center sm:w-auto"
-                >
-                  <span className="material-symbols text-[20px]">refresh</span>
-                  Regenerate
-                </button>
+                <details className="relative">
+                  <summary className="btn-secondary flex min-h-[48px] cursor-pointer list-none items-center px-3" aria-label="More design options">•••</summary>
+                  <div className="absolute right-0 z-20 mt-2 flex w-56 flex-col gap-1 rounded-md border border-border bg-background p-2 shadow-lg">
+                    <button type="button" onClick={() => void syncFromStitch(true)} disabled={syncingStitch} className="btn-ghost justify-start">{syncingStitch ? "Syncing…" : "Sync / Resume"}</button>
+                    <button type="button" onClick={() => void generate()} disabled={generating} className="btn-ghost justify-start">Regenerate prompt</button>
+                    <button type="button" onClick={() => setImportOpen(true)} className="btn-ghost justify-start">Import link / ZIP</button>
+                    <button type="button" onClick={async () => { await copyPrompt(); window.open("https://stitch.withgoogle.com/", "_blank", "noopener"); }} className="btn-ghost justify-start">Copy prompt & Open Stitch</button>
+                    {prompt.stitchProjectId && <button type="button" onClick={() => void unlinkStitchProject()} disabled={unlinkingStitch} className="btn-ghost justify-start text-destructive">Unlink dead project</button>}
+                  </div>
+                </details>
               </div>
               {error && (
                 <p className="mt-3 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
