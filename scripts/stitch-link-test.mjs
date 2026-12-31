@@ -85,6 +85,14 @@ ok(
   !isStitchLinkUnavailable(new Error("That Stitch project has no screens yet — generate the design there first, then import.")),
 );
 ok(
+  "screen html download failure with HTTP 404 detail -> not link gone",
+  !isStitchLinkUnavailable(
+    new Error(
+      "STITCH_HTML_UNAVAILABLE: 1 screen file(s) could not be downloaded from Stitch. sell-cart.html: Tool Call Failed [get_screen]: Request contains an invalid argument. (REST screen HTML fallback failed (file=projects/1/files/node_2; media HTTP 404; file HTTP 404))",
+    ),
+  ),
+);
+ok(
   "download blocked -> not link gone",
   !isStitchLinkUnavailable(new Error("STITCH_DOWNLOAD_BLOCKED: sign-in redirect")),
 );

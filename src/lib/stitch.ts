@@ -256,6 +256,53 @@ function htmlFromFileBody(text: string): string {
   return /<[a-z!]/i.test(t) ? t : "";
 }
 
+/** HTML download URL or document carried by a Stitch screen resource. */
+function screenHtmlFromResource(raw: unknown): string {
+  if (!raw || typeof raw !== "object") return "";
+  const hc = (raw as { htmlCode?: Record<string, unknown> }).htmlCode;
+  if (!hc || typeof hc !== "object") return "";
+  if (typeof hc.downloadUrl === "string" && hc.downloadUrl.trim()) return hc.downloadUrl.trim();
+  if (typeof hc.dataString === "string" && /<[a-z!]/i.test(hc.dataString)) return hc.dataString;
+  if (typeof hc.fileContentBase64 === "string" && hc.fileContentBase64.trim()) {
+    const dec = Buffer.from(hc.fileContentBase64, "base64").toString("utf8");
+    if (/<[a-z!]/i.test(dec)) return dec;
+  }
+  return "";
+}
+
+/**
+ * MCP get_screen with only the resource `name`. The SDK also sends the
+ * deprecated projectId/screenId fields, and Stitch rejects requests for
+ * canvas node screens (`node_...`) with INVALID_ARGUMENT when they are sent.
+ */
+async function fetchScreenViaMcpName(
+  apiKey: string,
+  stitchProjectId: string,
+  screenId: string
+): Promise<{ value: string; detail: string }> {
+  const client = new StitchToolClient({ apiKey, timeout: 60_000 });
+  try {
+    const caller = client as unknown as {
+      callTool: (name: string, args: Record<string, unknown>) => Promise<unknown>;
+    };
+    const raw = await caller.callTool("get_screen", {
+      name: `projects/${stitchProjectId}/screens/${screenId}`,
+    });
+    const value = screenHtmlFromResource(raw);
+    if (value) return { value, detail: "" };
+    return { value: "", detail: "MCP get_screen by name gave no html" };
+  } catch (err) {
+    return {
+      value: "",
+      detail: `MCP get_screen by name failed: ${
+        err instanceof Error ? err.message.slice(0, 80).replace(/\s+/g, " ") : "failed"
+      }`,
+    };
+  } finally {
+    await client.close().catch(() => {});
+  }
+}
+
 /**
  * Direct REST fallback for a screen's HTML: GET /v1/projects/{p}/screens/{s}.
  * Used when the SDK/MCP get_screen tool rejects the request (e.g.
@@ -293,6 +340,10 @@ async function fetchScreenDownloadUrlRest(
     const notes: string[] = [];
     const short = (err: unknown) =>
       err instanceof Error ? err.message.slice(0, 50).replace(/\s+/g, " ") : "failed";
+    // 0) MCP get_screen with only the resource name (no deprecated fields).
+    const mcp = await fetchScreenViaMcpName(apiKey, stitchProjectId, screenId);
+    if (mcp.value) return { value: mcp.value, detail: "" };
+    if (mcp.detail) notes.push(mcp.detail);
     if (fileRef) {
       // 1) Media download of the HTML file.
       try {
@@ -308,7 +359,10 @@ async function fetchScreenDownloadUrlRest(
             `media not html (${(m.headers.get("content-type") || "?").split(";")[0]}, ${text.length} chars)`
           );
         } else {
-          notes.push(`media HTTP ${m.status}`);
+          const body = await m.text().catch(() => "");
+          notes.push(
+            `media HTTP ${m.status}${body ? ` ${body.slice(0, 90).replace(/\s+/g, " ")}` : ""}`
+          );
         }
       } catch (err) {
         notes.push(`media ${short(err)}`);
@@ -327,7 +381,10 @@ async function fetchScreenDownloadUrlRest(
           if (m) return { value: m[1].replace(/\\u003d/g, "=").replace(/\\/g, ""), detail: "" };
           notes.push(`file resource no html (${body.slice(0, 80).replace(/\s+/g, " ")})`);
         } else {
-          notes.push(`file HTTP ${f.status}`);
+          const body = await f.text().catch(() => "");
+          notes.push(
+            `file HTTP ${f.status}${body ? ` ${body.slice(0, 90).replace(/\s+/g, " ")}` : ""}`
+          );
         }
       } catch (err) {
         notes.push(`file ${short(err)}`);

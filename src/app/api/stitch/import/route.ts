@@ -125,7 +125,7 @@ export async function POST(req: Request) {
     console.error("[stitch/import] failed:", err);
     const raw = err instanceof Error ? err.message : "";
     const code = (err as { code?: string })?.code;
-    if (code === "NOT_FOUND" || isStitchLinkUnavailable(err)) {
+    if ((code === "NOT_FOUND" || isStitchLinkUnavailable(err)) && !raw.includes("STITCH_HTML_UNAVAILABLE")) {
       const resolved = await resolveStitchKey(auth.user.id).catch(() => null);
       return NextResponse.json(
         {

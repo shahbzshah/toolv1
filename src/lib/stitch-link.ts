@@ -67,6 +67,11 @@ export function isStitchLinkUnavailable(err: unknown): boolean {
   if (!lower) return false;
   if (lower.includes("has no screens yet")) return false;
   if (lower.includes("download_blocked") || lower.includes("download blocked")) return false;
+  // A screen HTML download failure is never a dead project link, even when
+  // its detail text mentions an HTTP 404 from a file URL.
+  if (lower.includes("stitch_html_unavailable") || lower.includes("could not be downloaded")) {
+    return false;
+  }
   if (lower.includes("api keys are not supported")) return false;
   if (TRANSIENT.test(lower)) return false;
   return (
