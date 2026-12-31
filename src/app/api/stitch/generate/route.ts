@@ -584,6 +584,6 @@ export async function POST(req: Request) {
             : raw.includes("STITCH_EXISTING_PROJECT_FAILED")
             ? "Stitch didn't return this update of the prompt's existing design project, so no new Stitch project was created. Your existing screens are unchanged. Stitch can still finish the design in the background — wait a few minutes, then click Send to Stitch (auto) again (it will import them without regenerating) or use Sync from Stitch."
             : "Stitch generation failed. Try again, or use Copy prompt & Open Stitch manually.";
-    return NextResponse.json({ error: friendly }, { status: 502 });
+    return NextResponse.json({ error: `${friendly} (${raw.slice(0,240)})` }, { status: 502 });
   }
 }
