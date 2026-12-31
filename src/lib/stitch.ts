@@ -973,7 +973,10 @@ export async function generateWithStitch(
   ): Promise<StitchScreen[]> => {
     let screens: StitchScreen[] = [];
     try {
-      const first = (await project.generate(args.promptText, args.deviceType)) as StitchScreen;
+      const raw = await client.callTool("generate_screen_from_text", { projectId: stitchProjectId, prompt: args.promptText, deviceType: args.deviceType }) as { outputComponents?: Array<{ design?: { screens?: unknown[] } }> };
+      const found = (raw.outputComponents ?? []).flatMap((c) => c.design?.screens ?? []);
+      if (!found.length) throw new Error("Incomplete API response from generate_screen_from_text: no screen in outputComponents");
+      const first = { data: found[0], getHtml: async () => "" } as StitchScreen;
       try {
         screens = await collectAllProjectScreens(
           project as unknown as StitchProjectListing,
