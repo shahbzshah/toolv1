@@ -237,46 +237,114 @@ async function probeScreenDownload(raw: string, apiKey?: string): Promise<string
   }
 }
 
+/** HTML from a Stitch file response: raw document, JSON dataString, or base64. */
+function htmlFromFileBody(text: string): string {
+  const t = text.trim();
+  if (!t) return "";
+  if (t.startsWith("{")) {
+    try {
+      const j = JSON.parse(t) as { dataString?: unknown; fileContentBase64?: unknown };
+      if (typeof j.dataString === "string" && /<[a-z!]/i.test(j.dataString)) return j.dataString;
+      if (typeof j.fileContentBase64 === "string") {
+        const dec = Buffer.from(j.fileContentBase64, "base64").toString("utf8");
+        if (/<[a-z!]/i.test(dec)) return dec;
+      }
+    } catch {
+      /* not JSON — treat as a document below */
+    }
+  }
+  return /<[a-z!]/i.test(t) ? t : "";
+}
+
 /**
- * Direct REST fallback for a screen's HTML download link: GET
- * /v1/projects/{p}/screens/{s}. Used when the SDK/MCP get_screen tool
- * rejects the request (e.g. INVALID_ARGUMENT for one screen in a project).
+ * Direct REST fallback for a screen's HTML: GET /v1/projects/{p}/screens/{s}.
+ * Used when the SDK/MCP get_screen tool rejects the request (e.g.
+ * INVALID_ARGUMENT for canvas node screens in a project). The screen's
+ * htmlCode may be only a File reference (projects/{p}/files/{id}), so the
+ * file is fetched directly: ?alt=media, then the file resource itself.
+ * Returns a download URL or the HTML document in `value`.
  */
 async function fetchScreenDownloadUrlRest(
   apiKey: string | undefined,
   stitchProjectId: string | undefined,
   screenId: string
-): Promise<{ url: string; detail: string }> {
+): Promise<{ value: string; detail: string }> {
   if (!apiKey || !stitchProjectId || !screenId) {
-    return { url: "", detail: "no screen id for REST fallback" };
+    return { value: "", detail: "no screen id for REST fallback" };
   }
+  const headers = { "X-Goog-Api-Key": apiKey };
+  const clip = (v: unknown, n: number) => (typeof v === "string" ? v.slice(0, n) : String(typeof v));
   try {
     const res = await fetch(
       `${stitchRestBase()}/v1/projects/${stitchProjectId}/screens/${encodeURIComponent(screenId)}`,
-      { headers: { "X-Goog-Api-Key": apiKey }, signal: AbortSignal.timeout(30_000) }
+      { headers, signal: AbortSignal.timeout(30_000) }
     );
-    if (!res.ok) return { url: "", detail: `REST get screen HTTP ${res.status}` };
+    if (!res.ok) return { value: "", detail: `REST get screen HTTP ${res.status}` };
     const raw = (await res.json().catch(() => null)) as {
       htmlCode?: { downloadUrl?: unknown; name?: unknown; mimeType?: unknown };
       sourceUri?: unknown;
       screenType?: unknown;
       [k: string]: unknown;
     } | null;
-    const url = typeof raw?.htmlCode?.downloadUrl === "string" ? raw.htmlCode.downloadUrl.trim() : "";
-    const clip = (v: unknown, n: number) => (typeof v === "string" ? v.slice(0, n) : String(typeof v));
+    const direct = typeof raw?.htmlCode?.downloadUrl === "string" ? raw.htmlCode.downloadUrl.trim() : "";
+    if (direct) return { value: direct, detail: "" };
+    const fileRef =
+      typeof raw?.htmlCode?.name === "string" ? raw.htmlCode.name.trim().replace(/^\/+/, "") : "";
+    const notes: string[] = [];
+    const short = (err: unknown) =>
+      err instanceof Error ? err.message.slice(0, 50).replace(/\s+/g, " ") : "failed";
+    if (fileRef) {
+      // 1) Media download of the HTML file.
+      try {
+        const m = await fetch(`${stitchRestBase()}/v1/${fileRef}?alt=media`, {
+          headers,
+          signal: AbortSignal.timeout(30_000),
+        });
+        if (m.ok) {
+          const text = await m.text().catch(() => "");
+          const html = htmlFromFileBody(text);
+          if (html) return { value: html, detail: "" };
+          notes.push(
+            `media not html (${(m.headers.get("content-type") || "?").split(";")[0]}, ${text.length} chars)`
+          );
+        } else {
+          notes.push(`media HTTP ${m.status}`);
+        }
+      } catch (err) {
+        notes.push(`media ${short(err)}`);
+      }
+      // 2) File resource metadata (downloadUrl / base64 content).
+      try {
+        const f = await fetch(`${stitchRestBase()}/v1/${fileRef}`, {
+          headers,
+          signal: AbortSignal.timeout(30_000),
+        });
+        if (f.ok) {
+          const body = await f.text().catch(() => "");
+          const html = htmlFromFileBody(body);
+          if (html) return { value: html, detail: "" };
+          const m = /"downloadUrl"\s*:\s*"([^"]+)"/.exec(body);
+          if (m) return { value: m[1].replace(/\\u003d/g, "=").replace(/\\/g, ""), detail: "" };
+          notes.push(`file resource no html (${body.slice(0, 80).replace(/\s+/g, " ")})`);
+        } else {
+          notes.push(`file HTTP ${f.status}`);
+        }
+      } catch (err) {
+        notes.push(`file ${short(err)}`);
+      }
+    } else {
+      notes.push("no htmlCode file ref");
+    }
     const detail = [
-      `htmlCode.name=${clip(raw?.htmlCode?.name, 300)}`,
-      `mime=${clip(raw?.htmlCode?.mimeType, 40)}`,
-      `sourceUri=${clip(raw?.sourceUri, 300)}`,
-      `screenType=${clip(raw?.screenType, 40)}`,
+      `file=${clip(fileRef, 200) || "none"}`,
+      `sourceUri=${clip(raw?.sourceUri, 120)}`,
+      `screenType=${clip(raw?.screenType, 30)}`,
+      ...notes,
     ].join("; ");
-    return {
-      url,
-      detail: url ? "" : `REST get screen returned no download link (${detail})`,
-    };
+    return { value: "", detail: `REST screen HTML fallback failed (${detail})` };
   } catch (err) {
     return {
-      url: "",
+      value: "",
       detail: err instanceof Error ? `REST get screen failed: ${err.message.slice(0, 60)}` : "REST get screen failed",
     };
   }
@@ -306,8 +374,8 @@ async function downloadScreens(
       if (!html?.trim()) {
         // SDK get_screen failed or gave no link: try the REST screen resource.
         const rest = await fetchScreenDownloadUrlRest(apiKey, stitchProjectId, screenIdentity(screen));
-        if (rest.url) {
-          html = rest.url;
+        if (rest.value) {
+          html = rest.value;
         } else {
           console.warn("[stitch] screen getHtml returned empty");
           unresolved += 1;
