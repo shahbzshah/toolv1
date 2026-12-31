@@ -220,6 +220,23 @@ function screenTitle(screen: { data?: unknown }, html: string, i: number): strin
   return `${slug || `screen-${i + 1}`}.html`;
 }
 
+/** Short reason why a screen download URL did not give HTML (for error text). */
+async function probeScreenDownload(raw: string, apiKey?: string): Promise<string> {
+  const trimmed = raw.trim();
+  if (!/^https:\/\/\S+$/.test(trimmed)) return "get_screen returned no download link";
+  try {
+    const headers: Record<string, string> = apiKey ? { "X-Goog-Api-Key": apiKey } : {};
+    const res = await fetch(trimmed, { headers, signal: AbortSignal.timeout(20_000) });
+    const text = await res.text().catch(() => "");
+    if (!res.ok) return `HTTP ${res.status}${text ? ` ${text.slice(0, 70).replace(/\s+/g, " ")}` : ""}`;
+    if (text.includes("accounts.google.com") || /<title[^>]*>\s*Sign in/i.test(text)) return "Stitch sign-in page";
+    if (!text.trim()) return "empty response";
+    return `not HTML (${(res.headers.get("content-type") || "no content-type").split(";")[0]})`;
+  } catch (err) {
+    return err instanceof Error ? `fetch failed: ${err.message.slice(0, 60)}` : "fetch failed";
+  }
+}
+
 /** Download every screen's HTML from an SDK project handle. */
 async function downloadScreens(
   screens: Array<{ data?: unknown; getHtml: () => Promise<string> }>,
@@ -229,6 +246,7 @@ async function downloadScreens(
   const out: GeneratedScreen[] = [];
   let downloadBlocked = false;
   let unresolved = 0;
+  const failures: string[] = [];
   for (let i = 0; i < screens.length; i++) {
     const screen = screens[i];
     try {
@@ -236,12 +254,14 @@ async function downloadScreens(
       if (!html?.trim()) {
         console.warn("[stitch] screen getHtml returned empty");
         unresolved += 1;
+        failures.push(`${screenTitle(screen, "", indexOffset + i)}: get_screen returned no download link`);
         continue;
       }
       // Known upstream behavior: API-key clients get redirected to the
       // Google sign-in page instead of the screen HTML.
       if (html.includes("accounts.google.com") || /<title[^>]*>\s*Sign in/i.test(html)) {
         downloadBlocked = true;
+        failures.push(`${screenTitle(screen, "", indexOffset + i)}: Stitch sign-in page`);
         continue;
       }
       // getHtml() returns a download URL; the worker fetches it with the
@@ -258,6 +278,9 @@ async function downloadScreens(
       if (!/<[a-z!]/i.test(resolved)) {
         console.warn("[stitch] screen html still a URL after retries:", html.slice(0, 120));
         unresolved += 1;
+        failures.push(
+          `${screenTitle(screen, "", indexOffset + i)}: ${await probeScreenDownload(html, apiKey)}`
+        );
         continue;
       }
       out.push({
@@ -267,13 +290,20 @@ async function downloadScreens(
     } catch (err) {
       console.warn("[stitch] screen html fetch failed:", err);
       unresolved += 1;
+      failures.push(
+        `${screenTitle(screen, "", indexOffset + i)}: ${
+          err instanceof Error ? err.message.slice(0, 80).replace(/\s+/g, " ") : "fetch failed"
+        }`
+      );
     }
   }
   if (unresolved > 0) {
     // Abort instead of importing a partial batch: the caller keeps the
     // existing screens and the next retry/sync downloads the missing file.
     throw new Error(
-      `STITCH_HTML_UNAVAILABLE: ${unresolved} screen file(s) could not be downloaded from Stitch.`
+      `STITCH_HTML_UNAVAILABLE: ${unresolved} screen file(s) could not be downloaded from Stitch. ${failures
+        .slice(0, 3)
+        .join("; ")}`
     );
   }
   if (out.length === 0) {

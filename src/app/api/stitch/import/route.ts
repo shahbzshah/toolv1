@@ -136,10 +136,11 @@ export async function POST(req: Request) {
         { status: 409 }
       );
     }
+    const unavailableDetail = raw.replace(/^STITCH_HTML_UNAVAILABLE:\s*/, "").slice(0, 300);
     const friendly = raw.includes("STITCH_DOWNLOAD_BLOCKED")
       ? "Stitch blocks API-key downloads of screen HTML right now. Download the ZIP in Stitch and drop it in the Artifact Archive below — it imports exactly the same way."
       : raw.includes("STITCH_HTML_UNAVAILABLE")
-        ? "Stitch listed the screens, but one or more screen files could not be downloaded right now. Try the import again, or drop the ZIP in the Archive below."
+        ? `Stitch listed the screens, but one or more screen files could not be downloaded right now. Try the import again, or drop the ZIP in the Archive below. (${unavailableDetail})`
         : raw.includes("has no screens yet")
           ? raw
           : code === "AUTH_FAILED"
