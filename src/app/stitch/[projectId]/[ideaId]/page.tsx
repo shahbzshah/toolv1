@@ -177,6 +177,8 @@ export default function StitchPromptPage() {
   const lastSyncRef = useRef(0);
   const autoSyncedForRef = useRef<string | null>(null);
   const [connectOpen, setConnectOpen] = useState(false);
+  // What to resume after a Stitch key is saved: the design generation or an import-by-link.
+  const [connectIntent, setConnectIntent] = useState<"generate" | "import">("generate");
   const [connectKey, setConnectKey] = useState("");
   const [connectBusy, setConnectBusy] = useState(false);
   const [connectError, setConnectError] = useState("");
@@ -972,6 +974,7 @@ export default function StitchPromptPage() {
         canvasRetained?: boolean;
       };
       if (res.status === 409 && json.needsKey) {
+        setConnectIntent("generate");
         setConnectOpen(true);
         return { ok: false, error: "Stitch is not connected — add your key to send fixes." };
       }
@@ -1130,7 +1133,10 @@ export default function StitchPromptPage() {
       if (json.progress) setStitchProgress(json.progress);
       if (res.status === 409) {
         if (json.needsKey) {
-          if (manual) setConnectOpen(true);
+          if (manual) {
+            setConnectIntent("generate");
+            setConnectOpen(true);
+          }
           return null;
         }
         if (json.needsLink && json.staleLink) {
@@ -1279,9 +1285,17 @@ export default function StitchPromptPage() {
       setStitchConnected(true);
       setStitchSource("yours");
       setStitchKeyUnreadable({ own: false, shared: false });
-      toast("Stitch connected. Generating your design…", "success");
-      // Continue automatically — the job the user asked for resumes now.
-      void runAutoGenerate();
+      const intent = connectIntent;
+      setConnectIntent("generate");
+      if (intent === "import") {
+        toast("Stitch connected. Importing the screens…", "success");
+        // Continue automatically — retry the import that asked for the key.
+        void importFromStitchLink();
+      } else {
+        toast("Stitch connected. Generating your design…", "success");
+        // Continue automatically — the job the user asked for resumes now.
+        void runAutoGenerate();
+      }
     } catch (err) {
       setConnectError(err instanceof Error ? err.message : "Could not connect Stitch.");
     } finally {
@@ -1306,11 +1320,22 @@ export default function StitchPromptPage() {
       const json = (await res.json().catch(() => ({}))) as {
         error?: string;
         needsKey?: boolean;
+        needsLink?: boolean;
         imported?: number;
         skipped?: number;
         canvasDedupe?: { collapsed: number; duplicates?: string[] };
       };
-      if (res.status === 409 && json.needsKey) {
+      if (res.status === 409 && (json.needsKey || json.needsLink)) {
+        // No key, or the current key (e.g. the shared app key) cannot see this
+        // project: ask for the Stitch key of the account that owns it and retry
+        // the same import as soon as the key is saved.
+        setImportError(
+          json.error ||
+            (json.needsKey
+              ? "Stitch is not connected yet. Add your Stitch API key to import by link."
+              : "This Stitch project needs the API key of the account that owns it.")
+        );
+        setConnectIntent("import");
         setConnectOpen(true);
         return;
       }
@@ -3503,21 +3528,22 @@ export default function StitchPromptPage() {
               </button>
             </div>
             <p className="text-sm leading-relaxed text-muted-foreground">
-              Auto-generation runs through Google&apos;s Stitch API with your own key —
-              your design is created in your Stitch account, then imported here.
+              {connectIntent === "import"
+                ? "The current Stitch key cannot see this project. Paste the API key from the Stitch account that owns the project — the import starts again as soon as the key is saved."
+                : "Auto-generation runs through Google's Stitch API with your own key — your design is created in your Stitch account, then imported here."}
             </p>
             <ol className="mt-3 list-decimal space-y-1 pl-5 text-sm text-muted-foreground">
               <li>
                 Open{" "}
                 <a
-                  href="https://stitch.withgoogle.com/settings"
+                  href="https://stitch.google.com/settings"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="font-medium text-primary hover:text-primary-hover"
                 >
                   Stitch Settings
                 </a>{" "}
-                (sign in with Google there) and create an API key.
+                (sign in to the Stitch account that owns the project) and create an API key.
               </li>
               <li>Paste it below — it&apos;s stored encrypted and never shown again.</li>
             </ol>
@@ -3554,7 +3580,11 @@ export default function StitchPromptPage() {
                   disabled={connectBusy || !connectKey.trim()}
                   className="btn-primary"
                 >
-                  {connectBusy ? "Connecting…" : "Connect & generate"}
+                  {connectBusy
+                    ? "Connecting…"
+                    : connectIntent === "import"
+                      ? "Connect & import"
+                      : "Connect & generate"}
                 </button>
               </div>
             </form>
