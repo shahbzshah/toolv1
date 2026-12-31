@@ -19,7 +19,7 @@ export type PrdArgs = {
   targetAudience?: string;
   monetization?: string;
   /** Target platform — keeps non-goals from contradicting a native mobile app. */
-  platform?: "mobile" | "web" | null;
+  platform?: "mobile" | "web" | "desktop" | null;
 };
 
 const STOPL = new Set(

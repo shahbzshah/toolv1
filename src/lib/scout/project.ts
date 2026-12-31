@@ -29,7 +29,7 @@ export type CreatePrdArgs = {
   scores?: PrdScores | null;
   ownerName?: string;
   category?: string;
-  platform?: "mobile" | "web" | null;
+  platform?: "mobile" | "web" | "desktop" | null;
 };
 
 export type CreatePrdResult = {
@@ -58,7 +58,7 @@ export function prdMarkdown(args: {
   features?: string[];
   targetAudience?: string;
   monetization?: string;
-  platform?: "mobile" | "web" | null;
+  platform?: "mobile" | "web" | "desktop" | null;
 }): string {
   const ideaText = String(args.idea || "").trim();
   if (!ideaText) throw new Error("Empty idea — nothing to write a PRD for.");
@@ -94,7 +94,7 @@ export async function ensurePrdDoc(
     features?: string[];
     targetAudience?: string;
     monetization?: string;
-    platform?: "mobile" | "web" | null;
+    platform?: "mobile" | "web" | "desktop" | null;
   }
 ): Promise<{ created: boolean; content: string }> {
   const existing = await prisma.document.findUnique({
