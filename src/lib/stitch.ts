@@ -304,6 +304,68 @@ async function fetchScreenViaMcpName(
 }
 
 /**
+ * Find a working HTML download URL for another screen in the project, so the
+ * failing screen's file can be requested with the same URL pattern.
+ */
+async function findTemplateDownloadUrl(
+  apiKey: string,
+  stitchProjectId: string,
+  excludeScreenId: string
+): Promise<{ url: string; screenId: string; fileRef: string } | null> {
+  const headers = { "X-Goog-Api-Key": apiKey };
+  const base = stitchRestBase();
+  let ids: string[] = [];
+  try {
+    const res = await fetch(`${base}/v1/projects/${stitchProjectId}`, {
+      headers,
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (res.ok) {
+      const p = (await res.json().catch(() => null)) as { screenInstances?: unknown } | null;
+      if (Array.isArray(p?.screenInstances)) {
+        ids = canvasScreenIds(p.screenInstances as CanvasInstance[]);
+      }
+    }
+  } catch {
+    /* fall through to empty list */
+  }
+  const candidates = ids
+    .filter((id) => id && id !== excludeScreenId)
+    .sort((a, b) => Number(a.startsWith("node_")) - Number(b.startsWith("node_")));
+  for (const id of candidates.slice(0, 4)) {
+    let url = "";
+    let fileRef = "";
+    try {
+      const res = await fetch(
+        `${base}/v1/projects/${stitchProjectId}/screens/${encodeURIComponent(id)}`,
+        { headers, signal: AbortSignal.timeout(30_000) }
+      );
+      if (res.ok) {
+        const raw = (await res.json().catch(() => null)) as {
+          htmlCode?: { downloadUrl?: unknown; name?: unknown };
+        } | null;
+        if (typeof raw?.htmlCode?.downloadUrl === "string" && /^https?:\/\//i.test(raw.htmlCode.downloadUrl)) {
+          url = raw.htmlCode.downloadUrl;
+        }
+        if (typeof raw?.htmlCode?.name === "string") fileRef = raw.htmlCode.name;
+      }
+    } catch {
+      /* try next candidate */
+    }
+    if (!url) {
+      try {
+        const mcp = await fetchScreenViaMcpName(apiKey, stitchProjectId, id);
+        if (/^https?:\/\//i.test(mcp.value)) url = mcp.value;
+      } catch {
+        /* ignore */
+      }
+    }
+    if (url) return { url, screenId: id, fileRef };
+  }
+  return null;
+}
+
+/**
  * Direct REST fallback for a screen's HTML: GET /v1/projects/{p}/screens/{s}.
  * Used when the SDK/MCP get_screen tool rejects the request (e.g.
  * INVALID_ARGUMENT for canvas node screens in a project). The screen's
@@ -391,6 +453,47 @@ async function fetchScreenDownloadUrlRest(
       }
     } else {
       notes.push("no htmlCode file ref");
+    }
+    // 3) Copy the download URL pattern from another screen in the project.
+    const tpl = await findTemplateDownloadUrl(apiKey, stitchProjectId, screenId);
+    if (tpl) {
+      const tryUrls: string[] = [];
+      const addUrl = (u: string) => {
+        if (u && !tryUrls.includes(u)) tryUrls.push(u);
+      };
+      if (tpl.screenId && tpl.url.includes(tpl.screenId)) {
+        addUrl(tpl.url.split(tpl.screenId).join(screenId));
+      }
+      const tplFileId = tpl.fileRef.split("/").pop() || "";
+      const failFileId = fileRef.split("/").pop() || "";
+      if (tpl.fileRef && fileRef && tpl.url.includes(tpl.fileRef)) {
+        addUrl(tpl.url.split(tpl.fileRef).join(fileRef));
+      }
+      if (tplFileId && failFileId && tpl.url.includes(tplFileId)) {
+        addUrl(tpl.url.split(tplFileId).join(failFileId));
+      }
+      for (const u of tryUrls) {
+        try {
+          const r = await fetch(u, { headers, signal: AbortSignal.timeout(30_000) });
+          if (r.ok) {
+            const text = await r.text().catch(() => "");
+            const html = htmlFromFileBody(text);
+            if (html) return { value: html, detail: "" };
+            notes.push(`template copy not html (${r.status}, ${text.length} chars)`);
+          } else {
+            notes.push(`template copy HTTP ${r.status}`);
+          }
+        } catch (err) {
+          notes.push(`template copy ${short(err)}`);
+        }
+      }
+      try {
+        const u = new URL(tpl.url);
+        notes.push(`template=${u.origin}${u.pathname}?${[...u.searchParams.keys()].join("+")}`);
+      } catch {
+        /* ignore */
+      }
+      if (tryUrls.length === 0) notes.push("template had no screen/file id to replace");
     }
     const detail = [
       `file=${clip(fileRef, 200) || "none"}`,
