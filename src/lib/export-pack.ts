@@ -20,6 +20,7 @@ import { checkConsistency } from "@/lib/consistency";
 import { collectEnvVars, buildEnvExample, buildGitignore } from "@/lib/packfiles";
 import { buildSiteMap, renderSiteMapMarkdown } from "./sitemap";
 import { buildSeoChecklist } from "./seo-checklist";
+import { buildSettingsChecklist } from "./settings-checklist";
 import { resolveUploadContents } from "@/lib/upload-content";
 import { buildStartHere, buildReportsTemplate } from "@/lib/start-here";
 
@@ -121,6 +122,13 @@ export async function buildExportPack(opts: {
 
   // SEO checklist — every site the builder ships must pass it.
   files["docs/SEO_CHECKLIST.md"] = buildSeoChecklist({ ideaTitle: idea.title });
+
+  // Settings checklist — 15 things every app's settings page needs
+  // (Profile / Preferences / Billing / Account), or they become
+  // support emails the owner answers by hand.
+  files["docs/SETTINGS_CHECKLIST.md"] = buildSettingsChecklist({
+    ideaTitle: idea.title,
+  });
 
   // Deterministic consistency report for the README: contradictions must
   // be visible in the pack, never silently shipped.

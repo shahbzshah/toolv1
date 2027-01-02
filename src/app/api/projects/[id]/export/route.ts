@@ -6,6 +6,7 @@ import { DOC_KINDS } from "@/lib/constants";
 import { averageScore, parseJsonField, type IdeaScores } from "@/lib/constants";
 import { attachmentHeader } from "@/lib/download-filename";
 import { buildStartHere, buildReportsTemplate } from "@/lib/start-here";
+import { buildSettingsChecklist } from "@/lib/settings-checklist";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -121,6 +122,12 @@ export async function GET(
           (d) => DOC_KINDS.find((k) => k.kind === d.kind)?.label ?? `${d.kind}.md`
         )
       );
+      // Settings checklist — 15 things every app's settings page needs.
+      zip.file(
+        `${dir}/SETTINGS_CHECKLIST.md`,
+        buildSettingsChecklist({ ideaTitle: primary.title })
+      );
+      labels.add("SETTINGS_CHECKLIST.md");
       zip.file(
         "START_HERE.md",
         buildStartHere({

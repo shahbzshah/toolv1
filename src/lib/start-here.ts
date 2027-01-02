@@ -28,6 +28,7 @@ const DOC_PURPOSE: Record<string, string> = {
   "BUILD_GUIDE.md": "Step-by-step build playbook for this stack",
   "SITE_MAP.md": "Site/screen map derived from the docs",
   "SEO_CHECKLIST.md": "SEO checklist the shipped product must pass",
+  "SETTINGS_CHECKLIST.md": "15 things the settings page must have (Profile/Preferences/Billing/Account)",
 };
 
 const READ_ORDER = [
@@ -36,7 +37,7 @@ const READ_ORDER = [
   "API_SPEC.md", "DESIGN_SYSTEM.md", "UI.md", "SITE_MAP.md",
   "WORKFLOW.md", "USER_STORIES.md", "BRD.md", "VOICE_SPEC.md",
   "SYNC_SPEC.md", "FOLDER_STRUCTURE.md", "MASTER_PROMPT.md",
-  "BUILD_GUIDE.md", "SEO_CHECKLIST.md", "TASKS.md",
+  "BUILD_GUIDE.md", "SEO_CHECKLIST.md", "SETTINGS_CHECKLIST.md", "TASKS.md",
 ];
 
 export function buildStartHere(opts: {
